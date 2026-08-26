@@ -129,6 +129,218 @@ class PaymentService {
       }
     };
   }
+
+  async getPaymentById(paymentId) {
+    const idStr = String(paymentId).trim();
+    if (!/^\d+$/.test(idStr)) {
+      throw new BadRequestError("Invalid payment ID format. ID must be a positive integer");
+    }
+
+    const parsedId = parseInt(idStr, 10);
+    if (parsedId <= 0) {
+      throw new BadRequestError("Payment ID must be greater than zero");
+    }
+
+    const payment = await paymentRepository.findPaymentById(parsedId);
+    if (!payment) {
+      throw new NotFoundError(`Payment with ID ${paymentId} not found`);
+    }
+
+    return {
+      paymentId: payment.paymentId,
+      enrollmentId: payment.enrollmentId,
+      amount: parseFloat(payment.amount),
+      paymentMethod: payment.paymentMethod,
+      transactionRef: payment.transactionRef,
+      status: payment.status,
+      paidAt: payment.paidAt,
+      enrollment: {
+        enrollmentId: payment.enrollment.enrollmentId,
+        studentId: payment.enrollment.studentId,
+        studentName: payment.enrollment.student?.user?.fullName || null,
+        studentEmail: payment.enrollment.student?.user?.email || null,
+        studentCode: payment.enrollment.student?.studentCode || null,
+        batchName: payment.enrollment.batch?.batchName || null,
+        courseName: payment.enrollment.batch?.course?.courseName || null,
+      },
+      paymentInstallments: payment.paymentInstallments.map(inst => ({
+        installmentId: inst.installmentId,
+        installmentNo: inst.installmentNo,
+        amountDue: parseFloat(inst.amountDue),
+        dueDate: inst.dueDate,
+        status: inst.status,
+      })),
+    };
+  }
+
+  async getPayments(filters) {
+    // Helpers for parameter validation and extraction
+    const ensureSingleString = (val, paramName) => {
+      if (val === undefined || val === null) return undefined;
+      if (Array.isArray(val)) {
+        throw new BadRequestError(`Query parameter '${paramName}' must be a single value, not an array`);
+      }
+      if (typeof val !== 'string' && typeof val !== 'number') {
+        throw new BadRequestError(`Query parameter '${paramName}' must be a string or a number`);
+      }
+      return String(val).trim();
+    };
+
+    const ensureInteger = (val, paramName) => {
+      const strVal = ensureSingleString(val, paramName);
+      if (strVal === undefined) return undefined;
+      if (!/^\d+$/.test(strVal)) {
+        throw new BadRequestError(`Query parameter '${paramName}' must be a valid positive integer`);
+      }
+      const parsed = parseInt(strVal, 10);
+      if (parsed <= 0) {
+        throw new BadRequestError(`Query parameter '${paramName}' must be a positive integer greater than zero`);
+      }
+      return parsed;
+    };
+
+    // Extract and validate pagination
+    const pageVal = ensureInteger(filters.page, "page") ?? 1;
+    const limitVal = ensureInteger(filters.limit, "limit") ?? 10;
+
+    const skip = (pageVal - 1) * limitVal;
+    const take = limitVal;
+
+    // Extract and validate sorting
+    const sortByVal = ensureSingleString(filters.sortBy, "sortBy") ?? "paidAt";
+    const sortOrderVal = ensureSingleString(filters.sortOrder, "sortOrder") ?? "desc";
+
+    const allowedSortFields = ["paidAt", "amount", "paymentId"];
+    if (!allowedSortFields.includes(sortByVal)) {
+      throw new BadRequestError(`Invalid sortBy field. Allowed: ${allowedSortFields.join(", ")}`);
+    }
+
+    const order = sortOrderVal.toLowerCase();
+    if (order !== "asc" && order !== "desc") {
+      throw new BadRequestError("sortOrder query parameter must be either 'asc' or 'desc'");
+    }
+    const orderBy = { [sortByVal]: order };
+
+    // Build the query filter
+    const where = {};
+
+    const enrollmentIdVal = ensureInteger(filters.enrollmentId, "enrollmentId");
+    if (enrollmentIdVal) {
+      where.enrollmentId = enrollmentIdVal;
+    }
+
+    const statusVal = ensureSingleString(filters.status, "status");
+    if (statusVal) {
+      const upperStatus = statusVal.toUpperCase();
+      if (!["PENDING", "SUCCESS", "FAILED"].includes(upperStatus)) {
+        throw new BadRequestError("Invalid status. Allowed: PENDING, SUCCESS, FAILED");
+      }
+      where.status = upperStatus;
+    }
+
+    const paymentMethodVal = ensureSingleString(filters.paymentMethod, "paymentMethod");
+    if (paymentMethodVal) {
+      where.paymentMethod = {
+        contains: paymentMethodVal,
+        mode: "insensitive",
+      };
+    }
+
+    const transactionRefVal = ensureSingleString(filters.transactionRef, "transactionRef");
+    if (transactionRefVal) {
+      where.transactionRef = {
+        contains: transactionRefVal,
+        mode: "insensitive",
+      };
+    }
+
+    const startDateVal = ensureSingleString(filters.startDate, "startDate");
+    const endDateVal = ensureSingleString(filters.endDate, "endDate");
+    if (startDateVal || endDateVal) {
+      where.paidAt = {};
+      if (startDateVal) {
+        const start = new Date(startDateVal);
+        if (isNaN(start.getTime())) {
+          throw new BadRequestError("Invalid startDate format. Use an ISO 8601 format (e.g. YYYY-MM-DD)");
+        }
+        where.paidAt.gte = start;
+      }
+      if (endDateVal) {
+        const end = new Date(endDateVal);
+        if (isNaN(end.getTime())) {
+          throw new BadRequestError("Invalid endDate format. Use an ISO 8601 format (e.g. YYYY-MM-DD)");
+        }
+        where.paidAt.lte = end;
+      }
+    }
+
+    const enrollmentFilter = {};
+    const studentIdVal = ensureInteger(filters.studentId, "studentId");
+    if (studentIdVal) {
+      enrollmentFilter.studentId = studentIdVal;
+    }
+
+    const studentCodeVal = ensureSingleString(filters.studentCode, "studentCode");
+    if (studentCodeVal) {
+      enrollmentFilter.student = {
+        studentCode: {
+          contains: studentCodeVal,
+          mode: "insensitive",
+        },
+      };
+    }
+
+    const batchIdVal = ensureInteger(filters.batchId, "batchId");
+    if (batchIdVal) {
+      enrollmentFilter.batchId = batchIdVal;
+    }
+
+    const courseIdVal = ensureInteger(filters.courseId, "courseId");
+    if (courseIdVal) {
+      enrollmentFilter.batch = enrollmentFilter.batch || {};
+      enrollmentFilter.batch.courseId = courseIdVal;
+    }
+
+    if (Object.keys(enrollmentFilter).length > 0) {
+      where.enrollment = enrollmentFilter;
+    }
+
+    const { payments, total } = await paymentRepository.findAndCountPayments({
+      where,
+      skip,
+      take,
+      orderBy,
+    });
+
+    const formattedPayments = payments.map(payment => ({
+      paymentId: payment.paymentId,
+      enrollmentId: payment.enrollmentId,
+      amount: parseFloat(payment.amount),
+      paymentMethod: payment.paymentMethod,
+      transactionRef: payment.transactionRef,
+      status: payment.status,
+      paidAt: payment.paidAt,
+      enrollment: {
+        enrollmentId: payment.enrollment.enrollmentId,
+        studentId: payment.enrollment.studentId,
+        studentName: payment.enrollment.student?.user?.fullName || null,
+        studentEmail: payment.enrollment.student?.user?.email || null,
+        studentCode: payment.enrollment.student?.studentCode || null,
+        batchName: payment.enrollment.batch?.batchName || null,
+        courseName: payment.enrollment.batch?.course?.courseName || null,
+      },
+    }));
+
+    return {
+      payments: formattedPayments,
+      pagination: {
+        total,
+        page: pageVal,
+        limit: limitVal,
+        totalPages: Math.ceil(total / limitVal),
+      },
+    };
+  }
 }
 
 module.exports = new PaymentService();

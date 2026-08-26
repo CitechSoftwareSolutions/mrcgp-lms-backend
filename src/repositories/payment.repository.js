@@ -90,6 +90,70 @@ class PaymentRepository {
       return { payment, updatedInstallments };
     });
   }
+
+  async findPaymentById(paymentId) {
+    return prisma.payment.findUnique({
+      where: { paymentId: parseInt(paymentId, 10) },
+      include: {
+        enrollment: {
+          include: {
+            student: {
+              include: {
+                user: {
+                  select: {
+                    fullName: true,
+                    email: true,
+                    phone: true,
+                  },
+                },
+              },
+            },
+            batch: {
+              include: {
+                course: true,
+              },
+            },
+          },
+        },
+        paymentInstallments: true,
+      },
+    });
+  }
+
+  async findAndCountPayments({ where, skip, take, orderBy }) {
+    const [payments, total] = await Promise.all([
+      prisma.payment.findMany({
+        where,
+        skip,
+        take,
+        orderBy,
+        include: {
+          enrollment: {
+            include: {
+              student: {
+                include: {
+                  user: {
+                    select: {
+                      fullName: true,
+                      email: true,
+                    },
+                  },
+                },
+              },
+              batch: {
+                include: {
+                  course: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.payment.count({ where }),
+    ]);
+
+    return { payments, total };
+  }
 }
 
 module.exports = new PaymentRepository();
