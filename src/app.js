@@ -1,5 +1,6 @@
 const express = require("express");
 const cors = require("cors");
+const paymentRoute = require("./routes/payment.route");
 
 const app = express();
 
@@ -8,6 +9,33 @@ app.use(express.json());
 
 app.get("/", (req, res) => {
   res.json({ message: "MRCGP LMS API is running" });
+});
+
+// Register routes
+app.use("/api/payments", paymentRoute);
+
+// Global Error Handling Middleware
+app.use((err, req, res, next) => {
+  const statusCode = err.statusCode || 500;
+  const status = err.status || "error";
+  
+  const response = {
+    status,
+    message: err.message || "Internal Server Error",
+  };
+
+  // Only expose stacktrace for internal server errors (500) in development mode
+  if (process.env.NODE_ENV === "development" && statusCode === 500) {
+    response.stack = err.stack;
+  }
+
+  if (statusCode === 500) {
+    console.error(`[Internal Error] 500: ${err.message}`, err.stack);
+  } else {
+    console.warn(`[Client Warning] ${statusCode}: ${err.message}`);
+  }
+
+  res.status(statusCode).json(response);
 });
 
 module.exports = app;
