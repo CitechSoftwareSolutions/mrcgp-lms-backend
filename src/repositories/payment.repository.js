@@ -154,6 +154,34 @@ class PaymentRepository {
 
     return { payments, total };
   }
+
+  async findPaymentPlanById(planId) {
+    return prisma.paymentPlan.findUnique({
+      where: { planId: parseInt(planId, 10) },
+      include: {
+        course: true,
+      },
+    });
+  }
+
+  async countInstallmentsByEnrollment(enrollmentId) {
+    return prisma.paymentInstallment.count({
+      where: { enrollmentId: parseInt(enrollmentId, 10) },
+    });
+  }
+
+  async createInstallments(installmentsData) {
+    return prisma.paymentInstallment.createMany({
+      data: installmentsData,
+    });
+  }
+
+  async findInstallmentsByEnrollment(enrollmentId) {
+    return prisma.paymentInstallment.findMany({
+      where: { enrollmentId: parseInt(enrollmentId, 10) },
+      orderBy: { installmentNo: "asc" },
+    });
+  }
 }
 
 module.exports = new PaymentRepository();

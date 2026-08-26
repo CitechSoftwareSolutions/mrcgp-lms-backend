@@ -42,6 +42,22 @@ class PaymentController {
       next(error);
     }
   }
+
+  async setupInstallmentPlan(req, res, next) {
+    try {
+      const { enrollmentId } = req.params;
+      const { planId, startDate } = req.body;
+      const result = await paymentService.setupInstallmentPlan(enrollmentId, planId, startDate);
+
+      return res.status(201).json({
+        status: "success",
+        message: "Installment plan set up successfully",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 module.exports = new PaymentController();

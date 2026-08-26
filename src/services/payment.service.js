@@ -341,6 +341,113 @@ class PaymentService {
       },
     };
   }
+
+  async setupInstallmentPlan(enrollmentId, planId, startDate) {
+    if (enrollmentId === undefined || enrollmentId === null) {
+      throw new BadRequestError("Enrollment ID is required");
+    }
+    if (planId === undefined || planId === null) {
+      throw new BadRequestError("Plan ID is required");
+    }
+
+    const enrollmentIdStr = String(enrollmentId).trim();
+    if (!/^\d+$/.test(enrollmentIdStr)) {
+      throw new BadRequestError("Invalid enrollment ID format. ID must be a positive integer");
+    }
+    const parsedEnrollmentId = parseInt(enrollmentIdStr, 10);
+    if (parsedEnrollmentId <= 0) {
+      throw new BadRequestError("Enrollment ID must be greater than zero");
+    }
+
+    const planIdStr = String(planId).trim();
+    if (!/^\d+$/.test(planIdStr)) {
+      throw new BadRequestError("Plan ID must be a positive integer");
+    }
+    const parsedPlanId = parseInt(planIdStr, 10);
+    if (parsedPlanId <= 0) {
+      throw new BadRequestError("Plan ID must be greater than zero");
+    }
+
+    let parsedStartDate = new Date();
+    if (startDate !== undefined && startDate !== null) {
+      parsedStartDate = new Date(startDate);
+      if (isNaN(parsedStartDate.getTime())) {
+        throw new BadRequestError("Invalid startDate format. Use ISO 8601 format (e.g., YYYY-MM-DD)");
+      }
+    }
+
+    // Verify enrollment existence
+    const enrollment = await paymentRepository.findEnrollmentById(parsedEnrollmentId);
+    if (!enrollment) {
+      throw new NotFoundError(`Enrollment with ID ${parsedEnrollmentId} not found`);
+    }
+
+    // Verify plan existence
+    const plan = await paymentRepository.findPaymentPlanById(parsedPlanId);
+    if (!plan) {
+      throw new NotFoundError(`Payment Plan with ID ${parsedPlanId} not found`);
+    }
+
+    if (plan.status !== "ACTIVE") {
+      throw new BadRequestError("Cannot set up installment plan with an INACTIVE payment plan");
+    }
+
+    // Verify course matching
+    const enrollmentCourseId = enrollment.batch?.courseId;
+    if (plan.courseId !== enrollmentCourseId) {
+      throw new BadRequestError(`Payment Plan with ID ${parsedPlanId} belongs to Course ID ${plan.courseId}, but the student is enrolled in Course ID ${enrollmentCourseId}`);
+    }
+
+    // Verify no existing installments
+    const existingCount = await paymentRepository.countInstallmentsByEnrollment(parsedEnrollmentId);
+    if (existingCount > 0) {
+      throw new ConflictError(`An installment schedule has already been set up for Enrollment ID ${parsedEnrollmentId}`);
+    }
+
+    // Generate installments
+    const totalAmount = parseFloat(plan.totalAmount);
+    const numInstallments = plan.numInstallments;
+    const installmentsData = [];
+
+    const baseAmount = parseFloat((totalAmount / numInstallments).toFixed(2));
+    let accumulated = 0;
+
+    for (let i = 1; i <= numInstallments; i++) {
+      let amountDue;
+      if (i === numInstallments) {
+        amountDue = parseFloat((totalAmount - accumulated).toFixed(2));
+      } else {
+        amountDue = baseAmount;
+        accumulated += baseAmount;
+      }
+
+      const dueDate = new Date(parsedStartDate);
+      dueDate.setMonth(parsedStartDate.getMonth() + (i - 1));
+
+      installmentsData.push({
+        enrollmentId: parsedEnrollmentId,
+        planId: parsedPlanId,
+        installmentNo: i,
+        dueDate,
+        amountDue,
+        status: "UNPAID",
+      });
+    }
+
+    await paymentRepository.createInstallments(installmentsData);
+
+    const generated = await paymentRepository.findInstallmentsByEnrollment(parsedEnrollmentId);
+
+    return generated.map(inst => ({
+      installmentId: inst.installmentId,
+      enrollmentId: inst.enrollmentId,
+      planId: inst.planId,
+      installmentNo: inst.installmentNo,
+      dueDate: inst.dueDate,
+      amountDue: parseFloat(inst.amountDue),
+      status: inst.status,
+    }));
+  }
 }
 
 module.exports = new PaymentService();
