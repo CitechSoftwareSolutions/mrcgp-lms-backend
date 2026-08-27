@@ -1,7 +1,13 @@
-const VALID_TYPES = ["mcq", "true_false", "short_answer"];
+const VALID_TYPES = ["mcq", "sba", "emq", "true_false", "short_answer"];
 
 function validateCreateQuestion(req, res, next) {
     const errors = [];
+
+    // Default created_by to 1 (Default Admin User) if not explicitly provided
+    if (!req.body.created_by) {
+        req.body.created_by = 1;
+    }
+
     const {
         question_type,
         question_text,
@@ -10,7 +16,9 @@ function validateCreateQuestion(req, res, next) {
         created_by,
     } = req.body;
 
-    if (!question_type || !VALID_TYPES.includes(String(question_type).toLowerCase())) {
+    const qTypeLower = String(question_type || "").toLowerCase();
+
+    if (!question_type || !VALID_TYPES.includes(qTypeLower)) {
         errors.push({ field: "question_type", message: "Invalid question type" });
     }
 
@@ -26,12 +34,12 @@ function validateCreateQuestion(req, res, next) {
         errors.push({ field: "created_by", message: "A valid created_by user ID is required" });
     }
 
-    if (String(question_type).toLowerCase() === "mcq") {
+    if (["mcq", "sba", "emq"].includes(qTypeLower)) {
         if (!Array.isArray(options) || options.length < 2) {
-            errors.push({ field: "options", message: "MCQ questions need at least 2 options" });
+            errors.push({ field: "options", message: `${qTypeLower.toUpperCase()} questions need at least 2 options` });
         } else {
-            const hasCorrect = options.some((o) => o.is_correct === true);
-            const hasEmptyText = options.some((o) => !o.option_text || !o.option_text.trim());
+            const hasCorrect = options.some((o) => o.is_correct === true || o.isCorrect === true);
+            const hasEmptyText = options.some((o) => !(o.option_text || o.text) || !(o.option_text || o.text).trim());
             if (!hasCorrect) {
                 errors.push({ field: "options", message: "Select a correct answer" });
             }

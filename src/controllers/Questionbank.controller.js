@@ -6,24 +6,29 @@ const prisma = require("../config/db");
  */
 async function createQuestion(req, res) {
     const courseId = Number(req.params.course_id);
-    const { question_type, question_text, marks, options, created_by } = req.body;
-    const questionType = String(question_type).toUpperCase();
+    const { question_type, question_text, marks, options, created_by, category, module_id } = req.body;
+    const questionType = String(question_type || "mcq").toUpperCase();
 
     try {
+        // Fallback created_by to default admin (user_id 1) if not provided
+        const creatorId = Number(created_by) || 1;
+
         const question = await prisma.questionBank.create({
             data: {
                 courseId,
+                moduleId: module_id ? Number(module_id) : null,
+                category: category || "modular",
                 questionType,
                 questionText: question_text,
-                marks: Number(marks),
-                createdBy: Number(created_by),
+                marks: Number(marks) || 1,
+                createdBy: creatorId,
                 status: "ACTIVE",
                 options:
-                    questionType === "MCQ"
+                    Array.isArray(options) && options.length > 0
                         ? {
                             create: options.map((opt) => ({
-                                optionText: opt.option_text,
-                                isCorrect: !!opt.is_correct,
+                                optionText: opt.option_text || opt.text,
+                                isCorrect: !!(opt.is_correct || opt.isCorrect),
                             })),
                         }
                         : undefined,
@@ -53,13 +58,13 @@ async function listQuestions(req, res) {
     const courseId = Number(req.params.course_id);
     const { search, type } = req.query;
     const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 20;
+    const limit = Number(req.query.limit) || 50;
 
     const where = {
         courseId,
         status: "ACTIVE",
         ...(search && { questionText: { contains: search, mode: "insensitive" } }),
-        ...(type && { questionType: String(type).toUpperCase() }),
+        ...(type && type !== "all" && { questionType: String(type).toUpperCase() }),
     };
 
     try {
@@ -90,21 +95,54 @@ async function listQuestions(req, res) {
     }
 }
 
+/**
+ * DELETE /api/question-bank/:question_id
+ */
+async function deleteQuestion(req, res) {
+    const questionId = Number(req.params.question_id);
+
+    try {
+        await prisma.questionBank.update({
+            where: { questionId },
+            data: { status: "INACTIVE" },
+        });
+
+        return res.json({
+            success: true,
+            message: "Question deleted successfully",
+        });
+    } catch (err) {
+        console.error("deleteQuestion error:", err);
+        return res.status(500).json({ success: false, message: "Failed to delete question" });
+    }
+}
+
 function formatQuestion(q) {
     return {
         question_id: q.questionId,
+        id: String(q.questionId),
+        title: q.questionText?.substring(0, 60) || "Question #" + q.questionId,
+        clinicalStem: q.questionText,
+        type: q.questionType?.toLowerCase(),
         course_id: q.courseId,
+        module_id: q.moduleId,
+        category: q.category,
         question_type: q.questionType,
         question_text: q.questionText,
         marks: q.marks,
-        status: q.status,
+        points: q.marks || 1,
+        status: q.status === "ACTIVE" ? "published" : "draft",
         created_at: q.createdAt,
-        options: q.options?.map((o) => ({
+        options: q.options?.map((o, idx) => ({
             option_id: o.optionId,
+            id: String(o.optionId),
+            label: String.fromCharCode(65 + idx),
             option_text: o.optionText,
+            text: o.optionText,
             is_correct: o.isCorrect,
+            isCorrect: o.isCorrect,
         })),
     };
 }
 
-module.exports = { createQuestion, listQuestions };
+module.exports = { createQuestion, listQuestions, deleteQuestion };

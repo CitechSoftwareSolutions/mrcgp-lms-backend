@@ -1,6 +1,12 @@
 const express = require("express");
 const cors = require("cors");
-const questionBankRoutes = require("./routes/questionBank.routes");
+const { API_URL } = require("./config/env");
+const questionBankRoutes = require("./routes/Questionbank.routes");
+const practiceQuestionsRoutes = require("./routes/practiceQuestions.routes");
+const coursesRoutes = require("./routes/courses.routes");
+const quizzesRoutes = require("./routes/quizzes.routes");
+const batchesRoutes = require("./routes/batches.routes");
+const studentQuizzesRoutes = require("./routes/studentQuizzes.routes");
 
 const app = express();
 
@@ -8,9 +14,14 @@ app.use(cors());
 app.use(express.json());
 
 app.get("/", (req, res) => {
-  res.json({ message: "MRCGP LMS API is running" });
+  res.json({ success: true, data: { service: "MedLMS API", url: API_URL }, message: "API is running" });
 });
 
+app.use("/api", coursesRoutes);
 app.use("/api", questionBankRoutes);
+app.use("/api", practiceQuestionsRoutes);
+app.use("/api/quizzes", quizzesRoutes);
+app.use("/api/batches", batchesRoutes);
+app.use("/api/students", studentQuizzesRoutes);
 
 module.exports = app;
