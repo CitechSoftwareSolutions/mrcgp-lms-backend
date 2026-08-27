@@ -162,6 +162,21 @@ enum InstallmentStatus {
   OVERDUE
 }
 
+enum DiscountValueType {
+  FIXED
+  PERCENTAGE
+}
+
+enum DiscountTriggerType {
+  FULL_PAYMENT
+  SEASONAL
+}
+
+enum DiscountStatus {
+  ACTIVE
+  INACTIVE
+}
+
 // ==========================================
 // MODELS
 // ==========================================
@@ -242,6 +257,7 @@ model Course {
   questionBank        QuestionBank[]
   paymentPlans        PaymentPlan[]
   lecturerAssignments LecturerAssignment[]
+  discountOffers      DiscountOffer[]
 
   @@map("courses")
 }
@@ -609,16 +625,19 @@ model NotificationRecipient {
 }
 
 model Payment {
-  paymentId      Int           @id @default(autoincrement()) @map("payment_id")
-  enrollmentId   Int           @map("enrollment_id")
-  amount         Decimal       @map("amount") @db.Decimal(10, 2)
-  paymentMethod  String        @map("payment_method")
-  transactionRef String        @unique @map("transaction_ref")
-  status         PaymentStatus @map("status")
-  paidAt         DateTime      @default(now()) @map("paid_at")
+  paymentId       Int           @id @default(autoincrement()) @map("payment_id")
+  enrollmentId    Int           @map("enrollment_id")
+  amount          Decimal       @map("amount") @db.Decimal(10, 2)
+  paymentMethod   String        @map("payment_method")
+  transactionRef  String        @unique @map("transaction_ref")
+  status          PaymentStatus @map("status")
+  paidAt          DateTime      @default(now()) @map("paid_at")
+  discountOfferId String?       @map("discount_offer_id")
+  discountAmount  Decimal?      @db.Decimal(10, 2) @map("discount_amount")
 
   enrollment          Enrollment           @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   paymentInstallments PaymentInstallment[]
+  discountOffer       DiscountOffer?       @relation(fields: [discountOfferId], references: [id], onDelete: SetNull)
 
   @@map("payments")
 }
@@ -652,4 +671,25 @@ model PaymentInstallment {
   payment    Payment?    @relation(fields: [paymentId], references: [paymentId], onDelete: SetNull)
 
   @@map("payment_installments")
+}
+
+model DiscountOffer {
+  id          String              @id @default(uuid()) @map("id")
+  name        String              @map("name")
+  courseId    Int?                @map("course_id")
+  triggerType DiscountTriggerType @map("trigger_type")
+  valueType   DiscountValueType   @map("value_type")
+  value       Decimal             @db.Decimal(10, 2) @map("value")
+  maxDiscount Decimal?            @db.Decimal(10, 2) @map("max_discount")
+  validFrom   DateTime?           @map("valid_from")
+  validTo     DateTime?           @map("valid_to")
+  status      DiscountStatus      @default(ACTIVE) @map("status")
+  createdBy   Int                 @map("created_by")
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+
+  course      Course?             @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  payments    Payment[]
+
+  @@map("discount_offers")
 }
