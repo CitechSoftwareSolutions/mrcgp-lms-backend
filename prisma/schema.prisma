@@ -70,8 +70,11 @@ enum MaterialStatus {
 
 enum QuestionType {
   MCQ
+  SBA
+  EMQ
   TRUE_FALSE
   SHORT_ANSWER
+  ESSAY
 }
 
 enum QuestionStatus {
@@ -212,6 +215,7 @@ model Student {
   attendanceRecords     AttendanceRecord[]
   progress              StudentProgress[]
   materialProgress      MaterialProgress[]
+  practiceProgress      StudentPracticeProgress[]
 
   @@map("students")
 }
@@ -313,6 +317,7 @@ model Module {
   assignments        Assignment[]
   attendanceSessions AttendanceSession[]
   studentProgress    StudentProgress[]
+  questionBank       QuestionBank[]
 
   @@map("modules")
 }
@@ -344,6 +349,8 @@ model LectureMaterial {
 model QuestionBank {
   questionId   Int            @id @default(autoincrement()) @map("question_id")
   courseId     Int            @map("course_id")
+  moduleId     Int?           @map("module_id")
+  category     String         @default("modular")
   questionText String         @map("question_text")
   questionType QuestionType   @map("question_type")
   marks        Float          @map("marks")
@@ -352,12 +359,31 @@ model QuestionBank {
   status       QuestionStatus @map("status")
 
   course         Course           @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module         Module?          @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
   creator        User             @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
   options        QuestionOption[]
   examQuestions  ExamQuestion[]
   studentAnswers StudentAnswer[]
+  practiceProgress StudentPracticeProgress[]
 
   @@map("question_bank")
+}
+
+model StudentPracticeProgress {
+  id               Int      @id @default(autoincrement())
+  studentId        Int      @map("student_id")
+  questionId       Int      @map("question_id")
+  selectedOptionId Int?     @map("selected_option_id")
+  answerText       String?  @map("answer_text")
+  isCorrect        Boolean? @map("is_correct")
+  isReviewed       Boolean  @default(false) @map("is_reviewed")
+  reviewedAt       DateTime? @map("reviewed_at")
+
+  student  Student     @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  question QuestionBank @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+
+  @@unique([studentId, questionId])
+  @@map("student_practice_progress")
 }
 
 model QuestionOption {
@@ -373,22 +399,33 @@ model QuestionOption {
 }
 
 model Exam {
-  examId        Int        @id @default(autoincrement()) @map("exam_id")
-  batchId       Int        @map("batch_id")
-  moduleId      Int        @map("module_id")
-  title         String     @map("title")
-  examType      ExamType   @map("exam_type")
-  totalMarks    Float      @map("total_marks")
-  passMarks     Float      @map("pass_marks")
-  durationMins  Int        @map("duration_mins")
-  startAt       DateTime   @map("start_at")
-  endAt         DateTime   @map("end_at")
-  liveStreamUrl String?    @map("live_stream_url")
-  createdBy     Int        @map("created_by")
-  status        ExamStatus @map("status")
+  examId           Int        @id @default(autoincrement()) @map("exam_id")
+  batchId          Int        @map("batch_id")
+  moduleId         Int?       @map("module_id")
+  title            String     @map("title")
+  examType         ExamType   @map("exam_type")
+  category         String     @default("modular") @map("category")
+  totalMarks       Float      @map("total_marks")
+  passMarks        Float      @map("pass_marks")
+  durationMins     Int        @map("duration_mins")
+  startAt          DateTime   @map("start_at")
+  endAt            DateTime   @map("end_at")
+  liveStreamUrl    String?    @map("live_stream_url")
+  createdBy        Int        @map("created_by")
+  status           ExamStatus @map("status")
+
+  selectionMode    String     @default("manual") @map("selection_mode")
+  questionPool     String?    @map("question_pool")
+  randomPerStudent Boolean    @default(false) @map("random_per_student")
+  easyCount        Int?       @map("easy_count")
+  mediumCount      Int?       @map("medium_count")
+  hardCount        Int?       @map("hard_count")
+
+  rescheduleReason String?    @map("reschedule_reason")
+  notifyStudents   Boolean    @default(false) @map("notify_students")
 
   batch             Batch             @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
-  module            Module            @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
+  module            Module?           @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
   creator           User              @relation("CreatedExams", fields: [createdBy], references: [userId], onDelete: Restrict)
   examQuestions     ExamQuestion[]
   examAttempts      ExamAttempt[]
