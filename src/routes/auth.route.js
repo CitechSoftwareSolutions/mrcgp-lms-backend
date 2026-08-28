@@ -1,14 +1,15 @@
 const express = require("express");
 const authController = require("../controllers/auth.controller");
 const { authenticateToken } = require("../middleware/auth.middleware");
+const { validateLogin, validateRefreshToken } = require("../validators/auth.validator");
 
 const router = express.Router();
 
-// POST /api/auth/login - Public user authentication
-router.post("/login", authController.login);
+// POST /api/auth/login - Public user authentication with field validation
+router.post("/login", validateLogin, authController.login);
 
-// POST /api/auth/refresh - Refresh access token using refresh token
-router.post("/refresh", authController.refreshToken);
+// POST /api/auth/refresh - Refresh access token with token format validation
+router.post("/refresh", validateRefreshToken, authController.refreshToken);
 
 // POST /api/auth/logout - Public / Authenticated logout session termination
 router.post("/logout", authController.logout);
@@ -17,3 +18,4 @@ router.post("/logout", authController.logout);
 router.get("/me", authenticateToken, authController.getMe);
 
 module.exports = router;
+

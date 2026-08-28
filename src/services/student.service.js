@@ -425,15 +425,18 @@ async function updateStudent(idParam, inputData, requestingUser) {
 
   // 6. Status update (Admin only)
   if (status !== undefined) {
-    if (requestingUser.role === "ADMIN") {
-      const upperStatus = typeof status === "string" ? status.trim().toUpperCase() : "";
-      if (!ALLOWED_USER_STATUSES.includes(upperStatus)) {
-        const error = new Error(`Invalid status. Allowed values: ${ALLOWED_USER_STATUSES.join(", ")}`);
-        error.statusCode = 400;
-        throw error;
-      }
-      userData.status = upperStatus;
+    if (requestingUser.role !== "ADMIN") {
+      const error = new Error("Access denied: Only administrators can modify account status");
+      error.statusCode = 403;
+      throw error;
     }
+    const upperStatus = typeof status === "string" ? status.trim().toUpperCase() : "";
+    if (!ALLOWED_USER_STATUSES.includes(upperStatus)) {
+      const error = new Error(`Invalid status. Allowed values: ${ALLOWED_USER_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    userData.status = upperStatus;
   }
 
   // 7. DOB

@@ -1,8 +1,7 @@
 const bcrypt = require("bcryptjs");
 const authRepository = require("../repositories/auth.repository");
 const { generateTokenPair, verifyRefreshToken } = require("../middleware/auth.middleware");
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const { isValidEmail, normalizeEmail, isNonEmptyString, isValidJwtFormat } = require("../utils/validation.util");
 
 /**
  * Authenticate user credentials and issue tokens
@@ -19,16 +18,16 @@ async function login(inputData) {
   const { email, password } = inputData;
 
   // 1. Validate email
-  if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+  if (!isValidEmail(email)) {
     const error = new Error("A valid email address is required");
     error.statusCode = 400;
     throw error;
   }
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedEmail = normalizeEmail(email);
 
   // 2. Validate password
-  if (!password || typeof password !== "string" || password.length === 0) {
-    const error = new Error("Password is required");
+  if (!isNonEmptyString(password)) {
+    const error = new Error("Password is required and cannot be empty");
     error.statusCode = 400;
     throw error;
   }
