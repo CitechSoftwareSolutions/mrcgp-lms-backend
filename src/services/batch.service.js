@@ -164,8 +164,203 @@ async function createBatch(inputData) {
   return await batchRepository.createBatch(batchPayload);
 }
 
+/**
+ * Retrieve and filter batches (LMS-BATCH-02)
+ * @param {object} queryParams
+ * @returns {Promise<Array<object>>}
+ */
+async function getBatches(queryParams = {}) {
+  const {
+    search,
+    courseId,
+    status,
+    accessStatus,
+    minCapacity,
+    maxCapacity,
+    startDateFrom,
+    startDateTo,
+    sortBy = "createdAt",
+    sortOrder = "desc",
+  } = queryParams;
+
+  const where = {};
+
+  // 1. Search by batchName (case-insensitive)
+  if (search !== undefined && search !== null && typeof search === "string") {
+    const trimmedSearch = search.trim();
+    if (trimmedSearch.length > 0) {
+      where.batchName = { contains: trimmedSearch, mode: "insensitive" };
+    }
+  }
+
+  // 2. Filter by courseId
+  if (courseId !== undefined && courseId !== null && courseId !== "") {
+    if (!Number.isInteger(Number(courseId)) || Number(courseId) <= 0) {
+      const error = new Error("Course ID filter must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.courseId = Number(courseId);
+  }
+
+  // 3. Filter by status
+  if (status !== undefined && status !== null && status !== "") {
+    if (typeof status !== "string") {
+      const error = new Error(`Invalid batch status. Allowed values are: ${ALLOWED_BATCH_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperStatus = status.trim().toUpperCase();
+    if (!ALLOWED_BATCH_STATUSES.includes(upperStatus)) {
+      const error = new Error(`Invalid batch status. Allowed values are: ${ALLOWED_BATCH_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.status = upperStatus;
+  }
+
+  // 4. Filter by accessStatus
+  if (accessStatus !== undefined && accessStatus !== null && accessStatus !== "") {
+    if (typeof accessStatus !== "string") {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperAccess = accessStatus.trim().toUpperCase();
+    if (!ALLOWED_ACCESS_STATUSES.includes(upperAccess)) {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.accessStatus = upperAccess;
+  }
+
+  // 5. Filter by capacity range (minCapacity / maxCapacity)
+  let numMinCapacity;
+  let numMaxCapacity;
+
+  if (minCapacity !== undefined && minCapacity !== null && minCapacity !== "") {
+    numMinCapacity = Number(minCapacity);
+    if (!Number.isInteger(numMinCapacity) || numMinCapacity < 1) {
+      const error = new Error("minCapacity must be a positive integer (at least 1)");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (maxCapacity !== undefined && maxCapacity !== null && maxCapacity !== "") {
+    numMaxCapacity = Number(maxCapacity);
+    if (!Number.isInteger(numMaxCapacity) || numMaxCapacity < 1) {
+      const error = new Error("maxCapacity must be a positive integer (at least 1)");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (numMinCapacity !== undefined && numMaxCapacity !== undefined && numMinCapacity > numMaxCapacity) {
+    const error = new Error("minCapacity cannot be greater than maxCapacity");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (numMinCapacity !== undefined || numMaxCapacity !== undefined) {
+    where.capacity = {};
+    if (numMinCapacity !== undefined) where.capacity.gte = numMinCapacity;
+    if (numMaxCapacity !== undefined) where.capacity.lte = numMaxCapacity;
+  }
+
+  // 6. Filter by startDate range (startDateFrom / startDateTo)
+  let parsedStartDateFrom;
+  let parsedStartDateTo;
+
+  if (startDateFrom !== undefined && startDateFrom !== null && startDateFrom !== "") {
+    parsedStartDateFrom = new Date(startDateFrom);
+    if (isNaN(parsedStartDateFrom.getTime())) {
+      const error = new Error("startDateFrom must be a valid date");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (startDateTo !== undefined && startDateTo !== null && startDateTo !== "") {
+    parsedStartDateTo = new Date(startDateTo);
+    if (isNaN(parsedStartDateTo.getTime())) {
+      const error = new Error("startDateTo must be a valid date");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (parsedStartDateFrom && parsedStartDateTo && parsedStartDateFrom > parsedStartDateTo) {
+    const error = new Error("startDateFrom cannot be later than startDateTo");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (parsedStartDateFrom || parsedStartDateTo) {
+    where.startDate = {};
+    if (parsedStartDateFrom) where.startDate.gte = parsedStartDateFrom;
+    if (parsedStartDateTo) where.startDate.lte = parsedStartDateTo;
+  }
+
+  // 7. Sorting validation
+  const ALLOWED_SORT_FIELDS = ["createdAt", "batchName", "startDate", "endDate", "capacity", "courseId"];
+  const ALLOWED_SORT_ORDERS = ["asc", "desc"];
+
+  if (!ALLOWED_SORT_FIELDS.includes(sortBy)) {
+    const error = new Error(`Invalid sortBy field. Allowed fields are: ${ALLOWED_SORT_FIELDS.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const normalizedSortOrder = typeof sortOrder === "string" ? sortOrder.trim().toLowerCase() : "desc";
+  if (!ALLOWED_SORT_ORDERS.includes(normalizedSortOrder)) {
+    const error = new Error(`Invalid sortOrder. Allowed values are: ${ALLOWED_SORT_ORDERS.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const orderBy = {
+    [sortBy]: normalizedSortOrder,
+  };
+
+  return await batchRepository.getBatches({ where, orderBy });
+}
+
+/**
+ * Retrieve single batch by ID (LMS-BATCH-02)
+ * @param {string|number} batchIdParam
+ * @returns {Promise<object>}
+ */
+async function getBatchById(batchIdParam) {
+  if (
+    batchIdParam === undefined ||
+    batchIdParam === null ||
+    batchIdParam === "" ||
+    !Number.isInteger(Number(batchIdParam)) ||
+    Number(batchIdParam) <= 0
+  ) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const numericBatchId = Number(batchIdParam);
+  const batch = await batchRepository.getBatchById(numericBatchId);
+
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  return batch;
+}
+
 module.exports = {
   createBatch,
+  getBatches,
+  getBatchById,
   ALLOWED_ACCESS_STATUSES,
   ALLOWED_BATCH_STATUSES,
 };
