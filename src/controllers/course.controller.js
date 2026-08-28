@@ -150,9 +150,55 @@ async function updateCourse(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle deleting a course (LMS-COURSE-04)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function deleteCourse(req, res, next) {
+  try {
+    const deletedCourse = await courseService.deleteCourse(req.params.courseId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Course deleted successfully",
+      data: deletedCourse,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "P2003") {
+      return res.status(409).json({
+        success: false,
+        message: "Cannot delete course: foreign key constraint violation on dependent records",
+      });
+    }
+
+    if (error.code === "P2025") {
+      return res.status(404).json({
+        success: false,
+        message: "Course not found",
+      });
+    }
+
+    console.error("Error deleting course:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
 module.exports = {
   createCourse,
   getCourses,
   getCourseById,
   updateCourse,
+  deleteCourse,
 };

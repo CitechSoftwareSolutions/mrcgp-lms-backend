@@ -393,11 +393,61 @@ async function updateCourse(courseIdParam, inputData) {
   return await courseRepository.updateCourse(numericCourseId, sanitizedPayload);
 }
 
+/**
+ * Delete a course (LMS-COURSE-04)
+ * @param {string|number} courseIdParam
+ * @returns {Promise<object>}
+ */
+async function deleteCourse(courseIdParam) {
+  // 1. Validate courseIdParam
+  if (
+    courseIdParam === undefined ||
+    courseIdParam === null ||
+    courseIdParam === "" ||
+    !Number.isInteger(Number(courseIdParam)) ||
+    Number(courseIdParam) <= 0
+  ) {
+    const error = new Error("Invalid course ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericCourseId = Number(courseIdParam);
+
+  // 2. Check course existence and dependent record counts
+  const courseWithCounts = await courseRepository.getCourseWithDependencyCounts(numericCourseId);
+  if (!courseWithCounts) {
+    const error = new Error("Course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 3. Relational integrity check
+  const { _count } = courseWithCounts;
+  const dependencies = [];
+  if (_count.batches > 0) dependencies.push(`${_count.batches} batch(es)`);
+  if (_count.modules > 0) dependencies.push(`${_count.modules} module(s)`);
+  if (_count.questionBank > 0) dependencies.push(`${_count.questionBank} question bank item(s)`);
+  if (_count.paymentPlans > 0) dependencies.push(`${_count.paymentPlans} payment plan(s)`);
+  if (_count.lecturerAssignments > 0) dependencies.push(`${_count.lecturerAssignments} lecturer assignment(s)`);
+
+  if (dependencies.length > 0) {
+    const error = new Error(
+      `Cannot delete course: dependent records exist (${dependencies.join(", ")}). Please remove or reassign them first.`
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 4. Perform database deletion
+  return await courseRepository.deleteCourse(numericCourseId);
+}
+
 module.exports = {
   createCourse,
   getCourses,
   getCourseById,
   updateCourse,
+  deleteCourse,
   ALLOWED_COURSE_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
