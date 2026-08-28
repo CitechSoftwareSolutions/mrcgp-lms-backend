@@ -32,6 +32,37 @@ async function login(req, res, next) {
 }
 
 /**
+ * Controller to handle refresh token requests
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function refreshToken(req, res, next) {
+  try {
+    const data = await authService.refreshToken(req.body);
+
+    return res.status(200).json({
+      success: true,
+      message: "Token refreshed successfully",
+      data,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error during token refresh:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error during token refresh",
+    });
+  }
+}
+
+/**
  * Controller to handle getting current authenticated user details
  * @param {import("express").Request} req
  * @param {import("express").Response} res
@@ -62,7 +93,32 @@ async function getMe(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle user logout
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function logout(req, res, next) {
+  try {
+    const result = await authService.logout();
+
+    return res.status(200).json({
+      success: true,
+      message: result.message,
+    });
+  } catch (error) {
+    console.error("Error during logout:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error during logout",
+    });
+  }
+}
+
 module.exports = {
   login,
+  refreshToken,
   getMe,
+  logout,
 };

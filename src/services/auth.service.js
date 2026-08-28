@@ -1,11 +1,8 @@
 const bcrypt = require("bcryptjs");
 const authRepository = require("../repositories/auth.repository");
-const { createToken } = require("../middleware/auth.middleware");
-const { JWT_ACCESS_SECRET, JWT_REFRESH_SECRET } = require("../config/env");
+const { generateTokenPair, verifyRefreshToken } = require("../middleware/auth.middleware");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const ACCESS_TOKEN_EXPIRY = 900; // 15 minutes
-const REFRESH_TOKEN_EXPIRY = 604800; // 7 days
 
 /**
  * Authenticate user credentials and issue tokens
@@ -65,21 +62,8 @@ async function login(inputData) {
     throw error;
   }
 
-  // 6. Generate tokens
-  const tokenPayload = {
-    userId: user.userId,
-    email: user.email,
-    role: user.role,
-    studentId: user.student?.studentId || null,
-    instructorId: user.instructor?.instructorId || null,
-  };
-
-  const accessToken = createToken(tokenPayload, JWT_ACCESS_SECRET, ACCESS_TOKEN_EXPIRY);
-  const refreshToken = createToken(
-    { userId: user.userId },
-    JWT_REFRESH_SECRET || JWT_ACCESS_SECRET,
-    REFRESH_TOKEN_EXPIRY
-  );
+  // 6. Generate tokens using pair helper
+  const { accessToken, refreshToken } = generateTokenPair(user);
 
   return {
     user: {
@@ -95,6 +79,65 @@ async function login(inputData) {
     },
     accessToken,
     refreshToken,
+  };
+}
+
+/**
+ * Refresh access and refresh tokens
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function refreshToken(inputData) {
+  if (!inputData || typeof inputData !== "object" || !inputData.refreshToken) {
+    const error = new Error("Refresh token is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const tokenString = String(inputData.refreshToken).trim();
+  const decoded = verifyRefreshToken(tokenString);
+
+  if (!decoded || !decoded.userId) {
+    const error = new Error("Invalid or expired refresh token");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  const user = await authRepository.findUserByIdWithProfile(decoded.userId);
+  if (!user) {
+    const error = new Error("User associated with this token not found");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  if (user.status === "INACTIVE") {
+    const error = new Error("Your account is currently inactive. Please contact administration.");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  if (user.status === "PENDING") {
+    const error = new Error("Your account is pending verification.");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const tokens = generateTokenPair(user);
+
+  return {
+    user: {
+      userId: user.userId,
+      fullName: user.fullName,
+      email: user.email,
+      phone: user.phone,
+      role: user.role,
+      status: user.status,
+      profileImage: user.profileImage,
+      student: user.student || null,
+      instructor: user.instructor || null,
+    },
+    accessToken: tokens.accessToken,
+    refreshToken: tokens.refreshToken,
   };
 }
 
@@ -120,7 +163,17 @@ async function getMe(requestingUser) {
   return user;
 }
 
+/**
+ * Logout handler (acknowledges session termination)
+ * @returns {Promise<object>}
+ */
+async function logout() {
+  return { message: "Logged out successfully" };
+}
+
 module.exports = {
   login,
+  refreshToken,
   getMe,
+  logout,
 };
