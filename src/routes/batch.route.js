@@ -28,4 +28,12 @@ router.get(
   batchController.getBatchById
 );
 
+// POST /api/batches/:batchId/students - Authenticated, ADMIN-only (LMS-BATCH-03)
+router.post(
+  "/:batchId/students",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  batchController.assignStudentToBatch
+);
+
 module.exports = router;
