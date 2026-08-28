@@ -38,8 +38,24 @@ async function getCourseById(courseId) {
   });
 }
 
+/**
+ * Update an existing course record
+ * @param {number} courseId
+ * @param {object} courseData
+ * @returns {Promise<object>}
+ */
+async function updateCourse(courseId, courseData) {
+  return await prisma.course.update({
+    where: {
+      courseId,
+    },
+    data: courseData,
+  });
+}
+
 module.exports = {
   createCourse,
   getCourses,
   getCourseById,
+  updateCourse,
 };
