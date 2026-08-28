@@ -164,6 +164,74 @@ async function findStudentById(studentId) {
   });
 }
 
+/**
+ * Atomically update User and Student profile records
+ * @param {object} params
+ * @param {number} params.studentId
+ * @param {number} params.userId
+ * @param {object} params.userData
+ * @param {object} params.studentData
+ * @returns {Promise<object>}
+ */
+async function updateStudent({ studentId, userId, userData, studentData }) {
+  return await prisma.$transaction(async (tx) => {
+    if (userData && Object.keys(userData).length > 0) {
+      await tx.user.update({
+        where: { userId },
+        data: userData,
+      });
+    }
+
+    if (studentData && Object.keys(studentData).length > 0) {
+      await tx.student.update({
+        where: { studentId },
+        data: studentData,
+      });
+    }
+
+    return await tx.student.findUnique({
+      where: { studentId },
+      include: {
+        user: {
+          select: {
+            userId: true,
+            fullName: true,
+            email: true,
+            phone: true,
+            role: true,
+            profileImage: true,
+            status: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        },
+        enrollments: {
+          select: {
+            enrollmentId: true,
+            batchId: true,
+            accessStatus: true,
+            status: true,
+            enrolledAt: true,
+            batch: {
+              select: {
+                batchId: true,
+                batchName: true,
+                courseId: true,
+                course: {
+                  select: {
+                    courseId: true,
+                    courseName: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+}
+
 module.exports = {
   findUserByEmail,
   findStudentByCode,
@@ -171,4 +239,5 @@ module.exports = {
   findStudents,
   countStudents,
   findStudentById,
+  updateStudent,
 };

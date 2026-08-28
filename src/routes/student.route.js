@@ -22,4 +22,18 @@ router.get(
   studentController.getStudentById
 );
 
+// PUT /api/students/:id - Update student profile (ADMIN or Self)
+router.put(
+  "/:id",
+  authenticateToken,
+  studentController.updateStudent
+);
+
+// PATCH /api/students/:id - Partially update student profile (ADMIN or Self)
+router.patch(
+  "/:id",
+  authenticateToken,
+  studentController.updateStudent
+);
+
 module.exports = router;

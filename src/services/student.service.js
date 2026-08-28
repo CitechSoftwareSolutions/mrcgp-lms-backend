@@ -316,11 +316,160 @@ async function getStudentById(idParam, requestingUser) {
   return student;
 }
 
+/**
+ * Update student profile data and linked user record
+ * @param {string|number} idParam
+ * @param {object} inputData
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function updateStudent(idParam, inputData, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (!inputData || typeof inputData !== "object") {
+    const error = new Error("Request body is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingStudent = await studentRepository.findStudentById(studentId);
+  if (!existingStudent) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // Authorization: Student can only update their own profile; Admin can update any; Instructor cannot modify
+  if (!requestingUser) {
+    const error = new Error("Authentication required");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  if (requestingUser.role === "STUDENT") {
+    if (
+      requestingUser.studentId !== existingStudent.studentId &&
+      requestingUser.userId !== existingStudent.userId
+    ) {
+      const error = new Error("Access denied: You can only update your own student profile");
+      error.statusCode = 403;
+      throw error;
+    }
+  } else if (requestingUser.role === "INSTRUCTOR") {
+    const error = new Error("Access denied: Instructors are not permitted to modify student accounts");
+    error.statusCode = 403;
+    throw error;
+  } else if (requestingUser.role !== "ADMIN") {
+    const error = new Error("Access denied: Insufficient permissions");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const { fullName, email, password, phone, profileImage, status, dob, address } = inputData;
+  const userData = {};
+  const studentData = {};
+
+  // 1. Full name
+  if (fullName !== undefined) {
+    if (typeof fullName !== "string" || fullName.trim().length < 2) {
+      const error = new Error("Full name must be at least 2 characters long");
+      error.statusCode = 400;
+      throw error;
+    }
+    userData.fullName = fullName.trim();
+  }
+
+  // 2. Email update
+  if (email !== undefined) {
+    if (typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+      const error = new Error("A valid email address is required");
+      error.statusCode = 400;
+      throw error;
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail !== existingStudent.user.email) {
+      const duplicateUser = await studentRepository.findUserByEmail(normalizedEmail);
+      if (duplicateUser && duplicateUser.userId !== existingStudent.userId) {
+        const error = new Error("An account with this email address already exists");
+        error.statusCode = 409;
+        throw error;
+      }
+      userData.email = normalizedEmail;
+    }
+  }
+
+  // 3. Password update
+  if (password !== undefined) {
+    if (typeof password !== "string" || password.length < 8) {
+      const error = new Error("Password must be at least 8 characters long");
+      error.statusCode = 400;
+      throw error;
+    }
+    userData.passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+  }
+
+  // 4. Phone
+  if (phone !== undefined) {
+    userData.phone = typeof phone === "string" && phone.trim().length > 0 ? phone.trim() : null;
+  }
+
+  // 5. Profile Image
+  if (profileImage !== undefined) {
+    userData.profileImage = typeof profileImage === "string" && profileImage.trim().length > 0 ? profileImage.trim() : null;
+  }
+
+  // 6. Status update (Admin only)
+  if (status !== undefined) {
+    if (requestingUser.role === "ADMIN") {
+      const upperStatus = typeof status === "string" ? status.trim().toUpperCase() : "";
+      if (!ALLOWED_USER_STATUSES.includes(upperStatus)) {
+        const error = new Error(`Invalid status. Allowed values: ${ALLOWED_USER_STATUSES.join(", ")}`);
+        error.statusCode = 400;
+        throw error;
+      }
+      userData.status = upperStatus;
+    }
+  }
+
+  // 7. DOB
+  if (dob !== undefined) {
+    if (dob === null || dob === "") {
+      studentData.dob = null;
+    } else {
+      const dateObj = new Date(dob);
+      if (isNaN(dateObj.getTime())) {
+        const error = new Error("Invalid date of birth format. Please provide a valid date");
+        error.statusCode = 400;
+        throw error;
+      }
+      studentData.dob = dateObj;
+    }
+  }
+
+  // 8. Address
+  if (address !== undefined) {
+    studentData.address = typeof address === "string" && address.trim().length > 0 ? address.trim() : null;
+  }
+
+  return await studentRepository.updateStudent({
+    studentId,
+    userId: existingStudent.userId,
+    userData,
+    studentData,
+  });
+}
+
 module.exports = {
   registerStudent,
   generateStudentCode,
   getStudents,
   getStudentById,
+  updateStudent,
   ALLOWED_USER_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
