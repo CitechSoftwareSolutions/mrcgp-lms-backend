@@ -4,6 +4,9 @@ const { createToken } = require("../middleware/auth.middleware");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BCRYPT_SALT_ROUNDS = 10;
+const ALLOWED_USER_STATUSES = ["ACTIVE", "INACTIVE", "PENDING"];
+const ALLOWED_SORT_FIELDS = ["createdAt", "fullName", "email", "studentCode"];
+const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
 /**
  * Generate a unique student code in the format STU-YYYY-XXXXX
@@ -160,8 +163,165 @@ async function registerStudent(inputData) {
   };
 }
 
+/**
+ * Get paginated, searched, and filtered list of students
+ * @param {object} queryParams
+ * @returns {Promise<object>}
+ */
+async function getStudents(queryParams = {}) {
+  const {
+    search,
+    status,
+    batchId,
+    courseId,
+    page = 1,
+    limit = 10,
+    sortBy = "createdAt",
+    sortOrder = "desc",
+  } = queryParams;
+
+  // 1. Sanitize pagination parameters
+  const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+  const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
+  const skip = (parsedPage - 1) * parsedLimit;
+
+  // 2. Build where clause
+  const where = {};
+
+  // Search filter (fullName, email, phone, studentCode)
+  if (search && typeof search === "string" && search.trim().length > 0) {
+    const term = search.trim();
+    where.OR = [
+      { studentCode: { contains: term, mode: "insensitive" } },
+      { user: { fullName: { contains: term, mode: "insensitive" } } },
+      { user: { email: { contains: term, mode: "insensitive" } } },
+      { user: { phone: { contains: term, mode: "insensitive" } } },
+    ];
+  }
+
+  // User status filter
+  if (status && typeof status === "string") {
+    const upperStatus = status.trim().toUpperCase();
+    if (ALLOWED_USER_STATUSES.includes(upperStatus)) {
+      where.user = {
+        ...(where.user || {}),
+        status: upperStatus,
+      };
+    } else {
+      const error = new Error(`Invalid status filter. Allowed values: ${ALLOWED_USER_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // Batch ID filter
+  if (batchId !== undefined && batchId !== null && batchId !== "") {
+    const parsedBatchId = parseInt(batchId, 10);
+    if (isNaN(parsedBatchId) || parsedBatchId <= 0) {
+      const error = new Error("batchId must be a valid positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.enrollments = {
+      some: {
+        batchId: parsedBatchId,
+      },
+    };
+  }
+
+  // Course ID filter
+  if (courseId !== undefined && courseId !== null && courseId !== "") {
+    const parsedCourseId = parseInt(courseId, 10);
+    if (isNaN(parsedCourseId) || parsedCourseId <= 0) {
+      const error = new Error("courseId must be a valid positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.enrollments = {
+      ...(where.enrollments || {}),
+      some: {
+        ...(where.enrollments?.some || {}),
+        batch: {
+          courseId: parsedCourseId,
+        },
+      },
+    };
+  }
+
+  // 3. Build sorting
+  const normalizedSortBy = ALLOWED_SORT_FIELDS.includes(sortBy) ? sortBy : "createdAt";
+  const normalizedSortOrder = ALLOWED_SORT_ORDERS.includes(sortOrder?.toLowerCase()) ? sortOrder.toLowerCase() : "desc";
+
+  let orderBy;
+  if (normalizedSortBy === "studentCode") {
+    orderBy = { studentCode: normalizedSortOrder };
+  } else {
+    orderBy = { user: { [normalizedSortBy]: normalizedSortOrder } };
+  }
+
+  // 4. Concurrently fetch students and count total matching
+  const [students, total] = await Promise.all([
+    studentRepository.findStudents({ where, skip, take: parsedLimit, orderBy }),
+    studentRepository.countStudents({ where }),
+  ]);
+
+  const totalPages = Math.ceil(total / parsedLimit);
+
+  return {
+    students,
+    pagination: {
+      total,
+      page: parsedPage,
+      limit: parsedLimit,
+      totalPages,
+      hasNextPage: parsedPage < totalPages,
+      hasPrevPage: parsedPage > 1,
+    },
+  };
+}
+
+/**
+ * Get detailed student profile by ID
+ * @param {string|number} idParam
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function getStudentById(idParam, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const student = await studentRepository.findStudentById(studentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // Authorization: Student can only view their own profile; Admin/Instructor can view any
+  if (
+    requestingUser &&
+    requestingUser.role === "STUDENT" &&
+    requestingUser.studentId !== student.studentId &&
+    requestingUser.userId !== student.userId
+  ) {
+    const error = new Error("Access denied: You can only view your own student profile");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  return student;
+}
+
 module.exports = {
   registerStudent,
   generateStudentCode,
+  getStudents,
+  getStudentById,
+  ALLOWED_USER_STATUSES,
+  ALLOWED_SORT_FIELDS,
+  ALLOWED_SORT_ORDERS,
 };
-

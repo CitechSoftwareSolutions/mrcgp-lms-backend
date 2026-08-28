@@ -46,9 +46,129 @@ async function createStudentWithUser({ userData, studentData }) {
   });
 }
 
+/**
+ * Find paginated list of students with filter and search criteria
+ * @param {object} params
+ * @param {object} params.where
+ * @param {number} params.skip
+ * @param {number} params.take
+ * @param {object} params.orderBy
+ * @returns {Promise<Array<object>>}
+ */
+async function findStudents({ where = {}, skip = 0, take = 10, orderBy = { user: { createdAt: "desc" } } }) {
+  return await prisma.student.findMany({
+    where,
+    skip,
+    take,
+    orderBy,
+    include: {
+      user: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+          phone: true,
+          role: true,
+          profileImage: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      },
+      enrollments: {
+        select: {
+          enrollmentId: true,
+          batchId: true,
+          accessStatus: true,
+          status: true,
+          enrolledAt: true,
+          batch: {
+            select: {
+              batchId: true,
+              batchName: true,
+              courseId: true,
+              course: {
+                select: {
+                  courseId: true,
+                  courseName: true,
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Count total students matching criteria
+ * @param {object} params
+ * @param {object} params.where
+ * @returns {Promise<number>}
+ */
+async function countStudents({ where = {} }) {
+  return await prisma.student.count({
+    where,
+  });
+}
+
+/**
+ * Find single student by studentId with full details
+ * @param {number} studentId
+ * @returns {Promise<object|null>}
+ */
+async function findStudentById(studentId) {
+  return await prisma.student.findUnique({
+    where: { studentId },
+    include: {
+      user: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+          phone: true,
+          role: true,
+          profileImage: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      },
+      enrollments: {
+        select: {
+          enrollmentId: true,
+          batchId: true,
+          accessStatus: true,
+          status: true,
+          enrolledAt: true,
+          batch: {
+            select: {
+              batchId: true,
+              batchName: true,
+              startDate: true,
+              endDate: true,
+              courseId: true,
+              course: {
+                select: {
+                  courseId: true,
+                  courseName: true,
+                  durationWeeks: true,
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   findUserByEmail,
   findStudentByCode,
   createStudentWithUser,
+  findStudents,
+  countStudents,
+  findStudentById,
 };
-
