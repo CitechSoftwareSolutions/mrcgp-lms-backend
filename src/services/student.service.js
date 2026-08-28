@@ -464,12 +464,43 @@ async function updateStudent(idParam, inputData, requestingUser) {
   });
 }
 
+/**
+ * Delete a student record and associated user account
+ * @param {string|number} idParam
+ * @returns {Promise<object>}
+ */
+async function deleteStudent(idParam) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingStudent = await studentRepository.findStudentById(studentId);
+  if (!existingStudent) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  await studentRepository.deleteStudentById(studentId, existingStudent.userId);
+
+  return {
+    studentId: existingStudent.studentId,
+    studentCode: existingStudent.studentCode,
+    fullName: existingStudent.user?.fullName,
+    email: existingStudent.user?.email,
+  };
+}
+
 module.exports = {
   registerStudent,
   generateStudentCode,
   getStudents,
   getStudentById,
   updateStudent,
+  deleteStudent,
   ALLOWED_USER_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,

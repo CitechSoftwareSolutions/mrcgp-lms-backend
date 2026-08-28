@@ -140,9 +140,41 @@ async function updateStudent(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle student deletion
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function deleteStudent(req, res, next) {
+  try {
+    const deletedStudent = await studentService.deleteStudent(req.params.id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Student deleted successfully",
+      data: deletedStudent,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error deleting student:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while deleting student",
+    });
+  }
+}
+
 module.exports = {
   registerStudent,
   getStudents,
   getStudentById,
   updateStudent,
+  deleteStudent,
 };

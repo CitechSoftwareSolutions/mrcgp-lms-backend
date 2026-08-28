@@ -232,6 +232,28 @@ async function updateStudent({ studentId, userId, userData, studentData }) {
   });
 }
 
+/**
+ * Atomically delete student record and linked user account
+ * @param {number} studentId
+ * @param {number} userId
+ * @returns {Promise<object>}
+ */
+async function deleteStudentById(studentId, userId) {
+  return await prisma.$transaction(async (tx) => {
+    const deletedStudent = await tx.student.delete({
+      where: { studentId },
+    });
+
+    if (userId) {
+      await tx.user.delete({
+        where: { userId },
+      });
+    }
+
+    return deletedStudent;
+  });
+}
+
 module.exports = {
   findUserByEmail,
   findStudentByCode,
@@ -240,4 +262,5 @@ module.exports = {
   countStudents,
   findStudentById,
   updateStudent,
+  deleteStudentById,
 };

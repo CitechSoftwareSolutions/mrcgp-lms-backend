@@ -36,4 +36,12 @@ router.patch(
   studentController.updateStudent
 );
 
+// DELETE /api/students/:id - Delete student account (ADMIN only)
+router.delete(
+  "/:id",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  studentController.deleteStudent
+);
+
 module.exports = router;
