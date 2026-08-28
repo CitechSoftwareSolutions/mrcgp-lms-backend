@@ -357,10 +357,61 @@ async function getBatchById(batchIdParam) {
   return batch;
 }
 
+/**
+ * Delete a batch (LMS-BATCH-04)
+ * @param {string|number} batchIdParam
+ * @returns {Promise<object>}
+ */
+async function deleteBatch(batchIdParam) {
+  // 1. Validate batchIdParam
+  if (
+    batchIdParam === undefined ||
+    batchIdParam === null ||
+    batchIdParam === "" ||
+    !Number.isInteger(Number(batchIdParam)) ||
+    Number(batchIdParam) <= 0
+  ) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericBatchId = Number(batchIdParam);
+
+  // 2. Check batch existence and dependent records
+  const batchWithCounts = await batchRepository.getBatchWithDependencyCounts(numericBatchId);
+  if (!batchWithCounts) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 3. Relational integrity check
+  const { _count } = batchWithCounts;
+  const dependencies = [];
+  if (_count.enrollments > 0) dependencies.push(`${_count.enrollments} enrollment(s)`);
+  if (_count.lectureMaterials > 0) dependencies.push(`${_count.lectureMaterials} lecture material(s)`);
+  if (_count.exams > 0) dependencies.push(`${_count.exams} exam(s)`);
+  if (_count.assignments > 0) dependencies.push(`${_count.assignments} assignment(s)`);
+  if (_count.attendanceSessions > 0) dependencies.push(`${_count.attendanceSessions} attendance session(s)`);
+  if (_count.lecturerAssignments > 0) dependencies.push(`${_count.lecturerAssignments} lecturer assignment(s)`);
+
+  if (dependencies.length > 0) {
+    const error = new Error(
+      `Cannot delete batch: dependent records exist (${dependencies.join(", ")}). Please remove or reassign them first.`
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 4. Perform database deletion
+  return await batchRepository.deleteBatch(numericBatchId);
+}
+
 module.exports = {
   createBatch,
   getBatches,
   getBatchById,
+  deleteBatch,
   ALLOWED_ACCESS_STATUSES,
   ALLOWED_BATCH_STATUSES,
 };
