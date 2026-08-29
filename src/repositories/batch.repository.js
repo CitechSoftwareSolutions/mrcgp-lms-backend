@@ -71,6 +71,73 @@ async function getBatchById(batchId) {
 }
 
 /**
+ * Retrieve a student by studentId with user profile
+ * @param {number} studentId
+ * @returns {Promise<object|null>}
+ */
+async function getStudentById(studentId) {
+  return await prisma.student.findUnique({
+    where: {
+      studentId,
+    },
+    include: {
+      user: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+          role: true,
+          status: true,
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Retrieve an existing enrollment by studentId and batchId
+ * @param {number} studentId
+ * @param {number} batchId
+ * @returns {Promise<object|null>}
+ */
+async function getBatchEnrollment(studentId, batchId) {
+  return await prisma.enrollment.findUnique({
+    where: {
+      studentId_batchId: {
+        studentId,
+        batchId,
+      },
+    },
+  });
+}
+
+/**
+ * Count active/occupying enrollments for a batch
+ * @param {number} batchId
+ * @returns {Promise<number>}
+ */
+async function countBatchActiveEnrollments(batchId) {
+  return await prisma.enrollment.count({
+    where: {
+      batchId,
+      status: {
+        in: ["ACTIVE", "SUSPENDED"],
+      },
+    },
+  });
+}
+
+/**
+ * Create a new enrollment record (assign student to batch)
+ * @param {object} enrollmentData
+ * @returns {Promise<object>}
+ */
+async function createEnrollment(enrollmentData) {
+  return await prisma.enrollment.create({
+    data: enrollmentData,
+  });
+}
+
  * Delete a batch by ID
  * @param {number} batchId
  * @returns {Promise<object>}
@@ -113,6 +180,10 @@ module.exports = {
   getCourseById,
   getBatches,
   getBatchById,
+  getStudentById,
+  getBatchEnrollment,
+  countBatchActiveEnrollments,
+  createEnrollment,
   deleteBatch,
   getBatchWithDependencyCounts,
 };

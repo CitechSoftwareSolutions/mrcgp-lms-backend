@@ -115,6 +115,17 @@ async function getBatchById(req, res, next) {
  * @param {import("express").Response} res
  * @param {import("express").NextFunction} next
  */
+async function assignStudentToBatch(req, res, next) {
+  try {
+    const enrollment = await batchService.assignStudentToBatch(
+      req.params.batchId,
+      req.body
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: "Student assigned to batch successfully",
+      data: enrollment,
 async function deleteBatch(req, res, next) {
   try {
     const deletedBatch = await batchService.deleteBatch(req.params.batchId);
@@ -132,6 +143,21 @@ async function deleteBatch(req, res, next) {
       });
     }
 
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        message: "Student is already assigned to this batch",
+      });
+    }
+
+    if (error.code === "P2003") {
+      return res.status(404).json({
+        success: false,
+        message: "Referenced batch or student not found",
+      });
+    }
+
+    console.error("Error assigning student to batch:", error);
     if (error.code === "P2003") {
       return res.status(409).json({
         success: false,
@@ -158,5 +184,6 @@ module.exports = {
   createBatch,
   getBatches,
   getBatchById,
+  assignStudentToBatch,
   deleteBatch,
 };

@@ -357,6 +357,16 @@ async function getBatchById(batchIdParam) {
   return batch;
 }
 
+const ALLOWED_ENROLLMENT_ACCESS_STATUSES = ["OPEN", "CLOSED"];
+const ALLOWED_ENROLLMENT_STATUSES = ["ACTIVE", "SUSPENDED", "COMPLETED"];
+
+/**
+ * Assign a student to a batch (LMS-BATCH-03)
+ * @param {string|number} batchIdParam
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function assignStudentToBatch(batchIdParam, inputData) {
 /**
  * Delete a batch (LMS-BATCH-04)
  * @param {string|number} batchIdParam
@@ -377,6 +387,66 @@ async function deleteBatch(batchIdParam) {
   }
   const numericBatchId = Number(batchIdParam);
 
+  // 2. Validate inputData
+  if (!inputData || typeof inputData !== "object" || Array.isArray(inputData)) {
+    const error = new Error("Request body is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const { studentId, accessStatus, status } = inputData;
+
+  // 3. Validate studentId
+  if (
+    studentId === undefined ||
+    studentId === null ||
+    studentId === "" ||
+    !Number.isInteger(Number(studentId)) ||
+    Number(studentId) <= 0
+  ) {
+    const error = new Error("Student ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericStudentId = Number(studentId);
+
+  // 4. Validate accessStatus
+  let normalizedAccessStatus = "OPEN";
+  if (accessStatus !== undefined && accessStatus !== null && accessStatus !== "") {
+    if (typeof accessStatus !== "string") {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ENROLLMENT_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperAccess = accessStatus.trim().toUpperCase();
+    if (!ALLOWED_ENROLLMENT_ACCESS_STATUSES.includes(upperAccess)) {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ENROLLMENT_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedAccessStatus = upperAccess;
+  }
+
+  // 5. Validate status
+  let normalizedStatus = "ACTIVE";
+  if (status !== undefined && status !== null && status !== "") {
+    if (typeof status !== "string") {
+      const error = new Error(`Invalid enrollment status. Allowed values are: ${ALLOWED_ENROLLMENT_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperStatus = status.trim().toUpperCase();
+    if (!ALLOWED_ENROLLMENT_STATUSES.includes(upperStatus)) {
+      const error = new Error(`Invalid enrollment status. Allowed values are: ${ALLOWED_ENROLLMENT_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedStatus = upperStatus;
+  }
+
+  // 6. Verify Batch exists
+  const batch = await batchRepository.getBatchById(numericBatchId);
+  if (!batch) {
   // 2. Check batch existence and dependent records
   const batchWithCounts = await batchRepository.getBatchWithDependencyCounts(numericBatchId);
   if (!batchWithCounts) {
@@ -385,6 +455,32 @@ async function deleteBatch(batchIdParam) {
     throw error;
   }
 
+  // 7. Verify Student exists and associated user has STUDENT role
+  const student = await batchRepository.getStudentById(numericStudentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (!student.user || student.user.role !== "STUDENT") {
+    const error = new Error("Selected user is not a student");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 8. Prevent duplicate assignment to the same batch
+  const existingEnrollment = await batchRepository.getBatchEnrollment(numericStudentId, numericBatchId);
+  if (existingEnrollment) {
+    const error = new Error("Student is already assigned to this batch");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 9. Enforce Batch capacity
+  const activeEnrollmentCount = await batchRepository.countBatchActiveEnrollments(numericBatchId);
+  if (activeEnrollmentCount >= batch.capacity) {
+    const error = new Error("Batch capacity has been reached");
   // 3. Relational integrity check
   const { _count } = batchWithCounts;
   const dependencies = [];
@@ -403,6 +499,13 @@ async function deleteBatch(batchIdParam) {
     throw error;
   }
 
+  // 10. Create Enrollment record
+  return await batchRepository.createEnrollment({
+    studentId: numericStudentId,
+    batchId: numericBatchId,
+    accessStatus: normalizedAccessStatus,
+    status: normalizedStatus,
+  });
   // 4. Perform database deletion
   return await batchRepository.deleteBatch(numericBatchId);
 }
@@ -411,7 +514,10 @@ module.exports = {
   createBatch,
   getBatches,
   getBatchById,
+  assignStudentToBatch,
   deleteBatch,
   ALLOWED_ACCESS_STATUSES,
   ALLOWED_BATCH_STATUSES,
+  ALLOWED_ENROLLMENT_ACCESS_STATUSES,
+  ALLOWED_ENROLLMENT_STATUSES,
 };
