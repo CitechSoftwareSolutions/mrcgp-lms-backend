@@ -24,7 +24,55 @@ async function getCourseById(courseId) {
   });
 }
 
+/**
+ * Retrieve batches matching query filters and ordering
+ * @param {object} options
+ * @param {object} [options.where]
+ * @param {object} [options.orderBy]
+ * @returns {Promise<Array<object>>}
+ */
+async function getBatches({ where = {}, orderBy = { createdAt: "desc" } } = {}) {
+  return await prisma.batch.findMany({
+    where,
+    orderBy,
+    include: {
+      course: {
+        select: {
+          courseId: true,
+          courseName: true,
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Retrieve a single batch by ID
+ * @param {number} batchId
+ * @returns {Promise<object|null>}
+ */
+async function getBatchById(batchId) {
+  return await prisma.batch.findUnique({
+    where: {
+      batchId,
+    },
+    include: {
+      course: {
+        select: {
+          courseId: true,
+          courseName: true,
+          price: true,
+          durationWeeks: true,
+          status: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   createBatch,
   getCourseById,
+  getBatches,
+  getBatchById,
 };

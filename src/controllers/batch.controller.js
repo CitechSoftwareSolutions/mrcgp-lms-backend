@@ -47,6 +47,70 @@ async function createBatch(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle listing and filtering batches (LMS-BATCH-02)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getBatches(req, res, next) {
+  try {
+    const batches = await batchService.getBatches(req.query);
+
+    return res.status(200).json({
+      success: true,
+      message: "Batches retrieved successfully",
+      data: batches,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error retrieving batches:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
+/**
+ * Controller to handle retrieving a single batch by ID (LMS-BATCH-02)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getBatchById(req, res, next) {
+  try {
+    const batch = await batchService.getBatchById(req.params.batchId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Batch retrieved successfully",
+      data: batch,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error retrieving batch details:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
 module.exports = {
   createBatch,
+  getBatches,
+  getBatchById,
 };
