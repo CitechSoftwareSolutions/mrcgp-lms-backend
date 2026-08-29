@@ -28,4 +28,12 @@ router.get(
   courseController.getCourseById
 );
 
+// PATCH /api/courses/:courseId - Authenticated, ADMIN-only (LMS-COURSE-03)
+router.patch(
+  "/:courseId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  courseController.updateCourse
+);
+
 module.exports = router;

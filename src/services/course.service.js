@@ -254,10 +254,150 @@ async function getCourseById(courseIdParam) {
   return course;
 }
 
+/**
+ * Update an existing course (LMS-COURSE-03)
+ * @param {string|number} courseIdParam
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function updateCourse(courseIdParam, inputData) {
+  // 1. Validate courseId
+  if (
+    courseIdParam === undefined ||
+    courseIdParam === null ||
+    courseIdParam === "" ||
+    !Number.isInteger(Number(courseIdParam)) ||
+    Number(courseIdParam) <= 0
+  ) {
+    const error = new Error("Invalid course ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericCourseId = Number(courseIdParam);
+
+  // 2. Validate inputData existence and non-emptiness
+  if (!inputData || typeof inputData !== "object" || Array.isArray(inputData)) {
+    const error = new Error("Request body is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const inputKeys = Object.keys(inputData);
+  if (inputKeys.length === 0) {
+    const error = new Error("At least one valid field must be provided for update");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 3. Reject immutable / disallowed fields
+  const ALLOWED_UPDATE_FIELDS = ["courseName", "description", "price", "durationWeeks", "status"];
+  for (const key of inputKeys) {
+    if (key === "courseId" || key === "createdAt") {
+      const error = new Error(`Field '${key}' is immutable and cannot be updated`);
+      error.statusCode = 400;
+      throw error;
+    }
+    if (!ALLOWED_UPDATE_FIELDS.includes(key)) {
+      const error = new Error(`Unknown or unsupported field: '${key}'`);
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  const sanitizedPayload = {};
+
+  // 4. Validate & Normalize courseName
+  if (inputData.courseName !== undefined) {
+    if (
+      inputData.courseName === null ||
+      typeof inputData.courseName !== "string" ||
+      inputData.courseName.trim().length === 0
+    ) {
+      const error = new Error("Course name cannot be empty");
+      error.statusCode = 400;
+      throw error;
+    }
+    sanitizedPayload.courseName = inputData.courseName.trim();
+  }
+
+  // 5. Validate & Normalize description
+  if (inputData.description !== undefined) {
+    if (inputData.description === null) {
+      sanitizedPayload.description = null;
+    } else if (typeof inputData.description === "string") {
+      const trimmed = inputData.description.trim();
+      sanitizedPayload.description = trimmed.length > 0 ? trimmed : null;
+    } else {
+      const error = new Error("Description must be a string or null");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // 6. Validate & Normalize price
+  if (inputData.price !== undefined) {
+    if (inputData.price === null || inputData.price === "" || isNaN(Number(inputData.price))) {
+      const error = new Error("Price must be a valid number");
+      error.statusCode = 400;
+      throw error;
+    }
+    const numericPrice = Number(inputData.price);
+    if (numericPrice < 0) {
+      const error = new Error("Price must be a valid non-negative number");
+      error.statusCode = 400;
+      throw error;
+    }
+    sanitizedPayload.price = numericPrice;
+  }
+
+  // 7. Validate & Normalize durationWeeks
+  if (inputData.durationWeeks !== undefined) {
+    if (
+      inputData.durationWeeks === null ||
+      inputData.durationWeeks === "" ||
+      !Number.isInteger(Number(inputData.durationWeeks)) ||
+      Number(inputData.durationWeeks) < 1
+    ) {
+      const error = new Error("Duration in weeks must be a positive integer (at least 1)");
+      error.statusCode = 400;
+      throw error;
+    }
+    sanitizedPayload.durationWeeks = Number(inputData.durationWeeks);
+  }
+
+  // 8. Validate & Normalize status
+  if (inputData.status !== undefined) {
+    if (inputData.status === null || typeof inputData.status !== "string") {
+      const error = new Error(`Invalid course status. Allowed values are: ${ALLOWED_COURSE_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperStatus = inputData.status.trim().toUpperCase();
+    if (!ALLOWED_COURSE_STATUSES.includes(upperStatus)) {
+      const error = new Error(`Invalid course status. Allowed values are: ${ALLOWED_COURSE_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    sanitizedPayload.status = upperStatus;
+  }
+
+  // 9. Verify course existence
+  const existingCourse = await courseRepository.getCourseById(numericCourseId);
+  if (!existingCourse) {
+    const error = new Error("Course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 10. Execute update in repository
+  return await courseRepository.updateCourse(numericCourseId, sanitizedPayload);
+}
+
 module.exports = {
   createCourse,
   getCourses,
   getCourseById,
+  updateCourse,
   ALLOWED_COURSE_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
