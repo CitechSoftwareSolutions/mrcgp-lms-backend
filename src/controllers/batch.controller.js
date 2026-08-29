@@ -110,7 +110,7 @@ async function getBatchById(req, res, next) {
 }
 
 /**
- * Controller to handle assigning a student to a batch (LMS-BATCH-03)
+ * Controller to handle deleting a batch (LMS-BATCH-04)
  * @param {import("express").Request} req
  * @param {import("express").Response} res
  * @param {import("express").NextFunction} next
@@ -126,6 +126,14 @@ async function assignStudentToBatch(req, res, next) {
       success: true,
       message: "Student assigned to batch successfully",
       data: enrollment,
+async function deleteBatch(req, res, next) {
+  try {
+    const deletedBatch = await batchService.deleteBatch(req.params.batchId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Batch deleted successfully",
+      data: deletedBatch,
     });
   } catch (error) {
     if (error.statusCode) {
@@ -150,6 +158,21 @@ async function assignStudentToBatch(req, res, next) {
     }
 
     console.error("Error assigning student to batch:", error);
+    if (error.code === "P2003") {
+      return res.status(409).json({
+        success: false,
+        message: "Cannot delete batch: foreign key constraint violation on dependent records",
+      });
+    }
+
+    if (error.code === "P2025") {
+      return res.status(404).json({
+        success: false,
+        message: "Batch not found",
+      });
+    }
+
+    console.error("Error deleting batch:", error);
     return res.status(500).json({
       success: false,
       message: "Internal server error",
@@ -162,4 +185,5 @@ module.exports = {
   getBatches,
   getBatchById,
   assignStudentToBatch,
+  deleteBatch,
 };

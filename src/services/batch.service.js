@@ -367,6 +367,12 @@ const ALLOWED_ENROLLMENT_STATUSES = ["ACTIVE", "SUSPENDED", "COMPLETED"];
  * @returns {Promise<object>}
  */
 async function assignStudentToBatch(batchIdParam, inputData) {
+/**
+ * Delete a batch (LMS-BATCH-04)
+ * @param {string|number} batchIdParam
+ * @returns {Promise<object>}
+ */
+async function deleteBatch(batchIdParam) {
   // 1. Validate batchIdParam
   if (
     batchIdParam === undefined ||
@@ -441,6 +447,9 @@ async function assignStudentToBatch(batchIdParam, inputData) {
   // 6. Verify Batch exists
   const batch = await batchRepository.getBatchById(numericBatchId);
   if (!batch) {
+  // 2. Check batch existence and dependent records
+  const batchWithCounts = await batchRepository.getBatchWithDependencyCounts(numericBatchId);
+  if (!batchWithCounts) {
     const error = new Error("Batch not found");
     error.statusCode = 404;
     throw error;
@@ -472,6 +481,20 @@ async function assignStudentToBatch(batchIdParam, inputData) {
   const activeEnrollmentCount = await batchRepository.countBatchActiveEnrollments(numericBatchId);
   if (activeEnrollmentCount >= batch.capacity) {
     const error = new Error("Batch capacity has been reached");
+  // 3. Relational integrity check
+  const { _count } = batchWithCounts;
+  const dependencies = [];
+  if (_count.enrollments > 0) dependencies.push(`${_count.enrollments} enrollment(s)`);
+  if (_count.lectureMaterials > 0) dependencies.push(`${_count.lectureMaterials} lecture material(s)`);
+  if (_count.exams > 0) dependencies.push(`${_count.exams} exam(s)`);
+  if (_count.assignments > 0) dependencies.push(`${_count.assignments} assignment(s)`);
+  if (_count.attendanceSessions > 0) dependencies.push(`${_count.attendanceSessions} attendance session(s)`);
+  if (_count.lecturerAssignments > 0) dependencies.push(`${_count.lecturerAssignments} lecturer assignment(s)`);
+
+  if (dependencies.length > 0) {
+    const error = new Error(
+      `Cannot delete batch: dependent records exist (${dependencies.join(", ")}). Please remove or reassign them first.`
+    );
     error.statusCode = 409;
     throw error;
   }
@@ -483,6 +506,8 @@ async function assignStudentToBatch(batchIdParam, inputData) {
     accessStatus: normalizedAccessStatus,
     status: normalizedStatus,
   });
+  // 4. Perform database deletion
+  return await batchRepository.deleteBatch(numericBatchId);
 }
 
 module.exports = {
@@ -490,6 +515,7 @@ module.exports = {
   getBatches,
   getBatchById,
   assignStudentToBatch,
+  deleteBatch,
   ALLOWED_ACCESS_STATUSES,
   ALLOWED_BATCH_STATUSES,
   ALLOWED_ENROLLMENT_ACCESS_STATUSES,
