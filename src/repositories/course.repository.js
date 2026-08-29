@@ -53,9 +53,48 @@ async function updateCourse(courseId, courseData) {
   });
 }
 
+/**
+ * Delete a course by ID
+ * @param {number} courseId
+ * @returns {Promise<object>}
+ */
+async function deleteCourse(courseId) {
+  return await prisma.course.delete({
+    where: {
+      courseId,
+    },
+  });
+}
+
+/**
+ * Get course with counts of related dependent records
+ * @param {number} courseId
+ * @returns {Promise<object|null>}
+ */
+async function getCourseWithDependencyCounts(courseId) {
+  return await prisma.course.findUnique({
+    where: { courseId },
+    select: {
+      courseId: true,
+      courseName: true,
+      _count: {
+        select: {
+          batches: true,
+          modules: true,
+          questionBank: true,
+          paymentPlans: true,
+          lecturerAssignments: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   createCourse,
   getCourses,
   getCourseById,
   updateCourse,
+  deleteCourse,
+  getCourseWithDependencyCounts,
 };

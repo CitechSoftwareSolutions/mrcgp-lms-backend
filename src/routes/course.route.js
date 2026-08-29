@@ -36,4 +36,12 @@ router.patch(
   courseController.updateCourse
 );
 
+// DELETE /api/courses/:courseId - Authenticated, ADMIN-only (LMS-COURSE-04)
+router.delete(
+  "/:courseId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  courseController.deleteCourse
+);
+
 module.exports = router;
