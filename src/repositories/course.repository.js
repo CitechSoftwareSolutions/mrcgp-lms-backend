@@ -11,6 +11,35 @@ async function createCourse(courseData) {
   });
 }
 
+/**
+ * Retrieve courses matching query filters and ordering
+ * @param {object} options
+ * @param {object} [options.where]
+ * @param {object} [options.orderBy]
+ * @returns {Promise<Array<object>>}
+ */
+async function getCourses({ where = {}, orderBy = { createdAt: "desc" } } = {}) {
+  return await prisma.course.findMany({
+    where,
+    orderBy,
+  });
+}
+
+/**
+ * Retrieve a single course by its ID
+ * @param {number} courseId
+ * @returns {Promise<object|null>}
+ */
+async function getCourseById(courseId) {
+  return await prisma.course.findUnique({
+    where: {
+      courseId,
+    },
+  });
+}
+
 module.exports = {
   createCourse,
+  getCourses,
+  getCourseById,
 };
