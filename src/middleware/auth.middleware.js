@@ -1,5 +1,8 @@
 const crypto = require("crypto");
-const { JWT_ACCESS_SECRET } = require("../config/env");
+const { JWT_ACCESS_SECRET, JWT_REFRESH_SECRET } = require("../config/env");
+
+const ACCESS_TOKEN_EXPIRY = 900; // 15 minutes
+const REFRESH_TOKEN_EXPIRY = 604800; // 7 days
 
 /**
  * Verify HMAC-SHA256 JWT token using Node crypto
@@ -13,7 +16,6 @@ function verifyToken(token, secret = JWT_ACCESS_SECRET) {
     if (!token || typeof token !== "string") return null;
     const parts = token.split(".");
     if (parts.length !== 3) return null;
-
 
     const [headerB64, payloadB64, signature] = parts;
     const expectedSignature = crypto
@@ -42,15 +44,24 @@ function verifyToken(token, secret = JWT_ACCESS_SECRET) {
 }
 
 /**
+ * Verify refresh token specifically using refresh secret
+ * @param {string} token
+ * @returns {object|null}
+ */
+function verifyRefreshToken(token) {
+  return verifyToken(token, JWT_REFRESH_SECRET || JWT_ACCESS_SECRET);
+}
+
+/**
  * Create HMAC-SHA256 JWT token helper
  * @param {object} payload
  * @param {string} secret
  * @param {number} expiresInSeconds
  * @returns {string}
  */
-function createToken(payload, secret = JWT_ACCESS_SECRET, expiresInSeconds = 900) {
+function createToken(payload, secret = JWT_ACCESS_SECRET, expiresInSeconds = ACCESS_TOKEN_EXPIRY) {
   if (!secret) {
-    throw new Error("JWT_ACCESS_SECRET environment variable is required to create tokens.");
+    throw new Error("JWT secret is required to create tokens.");
   }
   const header = { alg: "HS256", typ: "JWT" };
 
@@ -69,6 +80,30 @@ function createToken(payload, secret = JWT_ACCESS_SECRET, expiresInSeconds = 900
     .digest("base64url");
 
   return `${headerB64}.${payloadB64}.${signature}`;
+}
+
+/**
+ * Generate standard access and refresh token pair for a user
+ * @param {object} user
+ * @returns {{accessToken: string, refreshToken: string}}
+ */
+function generateTokenPair(user) {
+  const tokenPayload = {
+    userId: user.userId,
+    email: user.email,
+    role: user.role,
+    studentId: user.student?.studentId || null,
+    instructorId: user.instructor?.instructorId || null,
+  };
+
+  const accessToken = createToken(tokenPayload, JWT_ACCESS_SECRET, ACCESS_TOKEN_EXPIRY);
+  const refreshToken = createToken(
+    { userId: user.userId },
+    JWT_REFRESH_SECRET || JWT_ACCESS_SECRET,
+    REFRESH_TOKEN_EXPIRY
+  );
+
+  return { accessToken, refreshToken };
 }
 
 /**
@@ -136,5 +171,9 @@ module.exports = {
   authorize: authorizeRoles,
   requireAdmin: authorizeRoles("ADMIN"),
   verifyToken,
+  verifyRefreshToken,
   createToken,
+  generateTokenPair,
+  ACCESS_TOKEN_EXPIRY,
+  REFRESH_TOKEN_EXPIRY,
 };
