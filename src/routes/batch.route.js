@@ -28,4 +28,12 @@ router.get(
   batchController.getBatchById
 );
 
+// DELETE /api/batches/:batchId - Authenticated, ADMIN-only (LMS-BATCH-04)
+router.delete(
+  "/:batchId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  batchController.deleteBatch
+);
+
 module.exports = router;

@@ -70,9 +70,49 @@ async function getBatchById(batchId) {
   });
 }
 
+/**
+ * Delete a batch by ID
+ * @param {number} batchId
+ * @returns {Promise<object>}
+ */
+async function deleteBatch(batchId) {
+  return await prisma.batch.delete({
+    where: {
+      batchId,
+    },
+  });
+}
+
+/**
+ * Get batch with counts of related dependent records
+ * @param {number} batchId
+ * @returns {Promise<object|null>}
+ */
+async function getBatchWithDependencyCounts(batchId) {
+  return await prisma.batch.findUnique({
+    where: { batchId },
+    select: {
+      batchId: true,
+      batchName: true,
+      _count: {
+        select: {
+          enrollments: true,
+          lectureMaterials: true,
+          exams: true,
+          assignments: true,
+          attendanceSessions: true,
+          lecturerAssignments: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   createBatch,
   getCourseById,
   getBatches,
   getBatchById,
+  deleteBatch,
+  getBatchWithDependencyCounts,
 };
