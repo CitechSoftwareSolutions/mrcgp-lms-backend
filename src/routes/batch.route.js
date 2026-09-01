@@ -28,4 +28,20 @@ router.get(
   batchController.getBatchById
 );
 
+// POST /api/batches/:batchId/students - Authenticated, ADMIN-only (LMS-BATCH-03)
+router.post(
+  "/:batchId/students",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  batchController.assignStudentToBatch
+);
+
+// DELETE /api/batches/:batchId - Authenticated, ADMIN-only (LMS-BATCH-04)
+router.delete(
+  "/:batchId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  batchController.deleteBatch
+);
+
 module.exports = router;

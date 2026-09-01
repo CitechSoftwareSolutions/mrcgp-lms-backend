@@ -70,9 +70,121 @@ async function getBatchById(batchId) {
   });
 }
 
+/**
+ * Retrieve a student by studentId with user profile
+ * @param {number} studentId
+ * @returns {Promise<object|null>}
+ */
+async function getStudentById(studentId) {
+  return await prisma.student.findUnique({
+    where: {
+      studentId,
+    },
+    include: {
+      user: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+          role: true,
+          status: true,
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Retrieve an existing enrollment by studentId and batchId
+ * @param {number} studentId
+ * @param {number} batchId
+ * @returns {Promise<object|null>}
+ */
+async function getBatchEnrollment(studentId, batchId) {
+  return await prisma.enrollment.findUnique({
+    where: {
+      studentId_batchId: {
+        studentId,
+        batchId,
+      },
+    },
+  });
+}
+
+/**
+ * Count active/occupying enrollments for a batch
+ * @param {number} batchId
+ * @returns {Promise<number>}
+ */
+async function countBatchActiveEnrollments(batchId) {
+  return await prisma.enrollment.count({
+    where: {
+      batchId,
+      status: {
+        in: ["ACTIVE", "SUSPENDED"],
+      },
+    },
+  });
+}
+
+/**
+ * Create a new enrollment record (assign student to batch)
+ * @param {object} enrollmentData
+ * @returns {Promise<object>}
+ */
+async function createEnrollment(enrollmentData) {
+  return await prisma.enrollment.create({
+    data: enrollmentData,
+  });
+}
+
+/**
+ * Delete a batch by ID
+ * @param {number} batchId
+ * @returns {Promise<object>}
+ */
+async function deleteBatch(batchId) {
+  return await prisma.batch.delete({
+    where: {
+      batchId,
+    },
+  });
+}
+
+/**
+ * Get batch with counts of related dependent records
+ * @param {number} batchId
+ * @returns {Promise<object|null>}
+ */
+async function getBatchWithDependencyCounts(batchId) {
+  return await prisma.batch.findUnique({
+    where: { batchId },
+    select: {
+      batchId: true,
+      batchName: true,
+      _count: {
+        select: {
+          enrollments: true,
+          lectureMaterials: true,
+          exams: true,
+          assignments: true,
+          attendanceSessions: true,
+          lecturerAssignments: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   createBatch,
   getCourseById,
   getBatches,
   getBatchById,
+  getStudentById,
+  getBatchEnrollment,
+  countBatchActiveEnrollments,
+  createEnrollment,
+  deleteBatch,
+  getBatchWithDependencyCounts,
 };
