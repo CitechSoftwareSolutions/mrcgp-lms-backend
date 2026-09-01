@@ -497,6 +497,337 @@ async function deleteStudent(idParam) {
   };
 }
 
+/**
+ * Assign an individual student to a course batch
+ * @param {string|number} idParam
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function assignStudentToBatch(idParam, payload, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const batchId = parseInt(payload.batchId, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 1. Verify student exists and is active
+  const student = await studentRepository.findStudentById(studentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (student.user?.status !== "ACTIVE") {
+    const error = new Error(`Cannot assign batch to student with account status: ${student.user?.status || "UNKNOWN"}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 2. Verify batch exists and is active/open
+  const batch = await studentRepository.findBatchById(batchId);
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (batch.status !== "ACTIVE") {
+    const error = new Error(`Cannot enroll into batch with status: ${batch.status}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (batch.accessStatus !== "OPEN") {
+    const error = new Error("Cannot enroll into batch whose registration access is CLOSED");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 3. Verify batch capacity
+  const currentEnrollmentCount = await studentRepository.countBatchEnrollments(batchId, ["ACTIVE", "SUSPENDED"]);
+  if (currentEnrollmentCount >= batch.capacity) {
+    const error = new Error(`Batch capacity of ${batch.capacity} students has been reached`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 4. Check for duplicate enrollment
+  const existingEnrollment = await studentRepository.findEnrollment(studentId, batchId);
+  if (existingEnrollment) {
+    const error = new Error("Student is already enrolled in this batch");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 5. Create enrollment
+  const accessStatus = payload.accessStatus || "OPEN";
+  const status = payload.status || "ACTIVE";
+
+  const enrollment = await studentRepository.createEnrollment({
+    studentId,
+    batchId,
+    accessStatus,
+    status,
+  });
+
+  return enrollment;
+}
+
+/**
+ * Bulk assign multiple students to a batch
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function bulkAssignStudentsToBatch(payload, requestingUser) {
+  const batchId = parseInt(payload.batchId, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const rawStudentIds = Array.isArray(payload.studentIds) ? payload.studentIds : [];
+  const uniqueStudentIds = [...new Set(rawStudentIds.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id) && id > 0))];
+
+  if (uniqueStudentIds.length === 0) {
+    const error = new Error("studentIds must contain at least one valid positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 1. Verify batch exists and is active/open
+  const batch = await studentRepository.findBatchById(batchId);
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (batch.status !== "ACTIVE") {
+    const error = new Error(`Cannot enroll into batch with status: ${batch.status}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (batch.accessStatus !== "OPEN") {
+    const error = new Error("Cannot enroll into batch whose registration access is CLOSED");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 2. Verify all students exist and are active
+  const students = await studentRepository.findStudentsByIds(uniqueStudentIds);
+  const foundStudentIds = new Set(students.map((s) => s.studentId));
+  const missingStudentIds = uniqueStudentIds.filter((id) => !foundStudentIds.has(id));
+
+  if (missingStudentIds.length > 0) {
+    const error = new Error(`Students not found for IDs: ${missingStudentIds.join(", ")}`);
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const inactiveStudents = students.filter((s) => s.user?.status !== "ACTIVE");
+  if (inactiveStudents.length > 0) {
+    const inactiveIds = inactiveStudents.map((s) => s.studentId);
+    const error = new Error(`Cannot enroll students with inactive account status. Student IDs: ${inactiveIds.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 3. Filter out students already enrolled in this batch
+  const existingEnrollments = await Promise.all(
+    uniqueStudentIds.map(async (sId) => {
+      const enrollment = await studentRepository.findEnrollment(sId, batchId);
+      return enrollment ? sId : null;
+    })
+  );
+  const alreadyEnrolledSet = new Set(existingEnrollments.filter(Boolean));
+  const eligibleStudentIds = uniqueStudentIds.filter((id) => !alreadyEnrolledSet.has(id));
+
+  if (eligibleStudentIds.length === 0) {
+    const error = new Error("All specified students are already enrolled in this batch");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 4. Verify capacity can accommodate eligible students
+  const currentEnrollmentCount = await studentRepository.countBatchEnrollments(batchId, ["ACTIVE", "SUSPENDED"]);
+  const availableSlots = batch.capacity - currentEnrollmentCount;
+
+  if (eligibleStudentIds.length > availableSlots) {
+    const error = new Error(
+      `Cannot enroll ${eligibleStudentIds.length} students. Only ${availableSlots} slots remaining in batch capacity (${batch.capacity}).`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 5. Create bulk enrollments
+  const accessStatus = payload.accessStatus || "OPEN";
+  const status = payload.status || "ACTIVE";
+
+  const enrollmentsData = eligibleStudentIds.map((studentId) => ({
+    studentId,
+    batchId,
+    accessStatus,
+    status,
+  }));
+
+  const createdEnrollments = await studentRepository.createBulkEnrollments({ enrollmentsData });
+
+  return {
+    batch: {
+      batchId: batch.batchId,
+      batchName: batch.batchName,
+      capacity: batch.capacity,
+    },
+    totalRequested: uniqueStudentIds.length,
+    totalAssigned: createdEnrollments.length,
+    alreadyEnrolledCount: alreadyEnrolledSet.size,
+    enrollments: createdEnrollments,
+  };
+}
+
+/**
+ * Get all batch enrollments for a student
+ * @param {string|number} idParam
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function getStudentBatches(idParam, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const student = await studentRepository.findStudentById(studentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // RBAC Guard: Student can only view their own batches; Admin/Instructor can view any
+  if (
+    requestingUser &&
+    requestingUser.role === "STUDENT" &&
+    requestingUser.studentId !== student.studentId &&
+    requestingUser.userId !== student.userId
+  ) {
+    const error = new Error("Access denied: You can only view your own batch assignments");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const enrollments = await studentRepository.findStudentEnrollments(studentId);
+
+  return {
+    student: {
+      studentId: student.studentId,
+      studentCode: student.studentCode,
+      fullName: student.user?.fullName,
+      email: student.user?.email,
+    },
+    totalBatches: enrollments.length,
+    enrollments,
+  };
+}
+
+/**
+ * Update accessStatus (give/block LMS access) or status for a student's batch enrollment
+ * @param {string|number} idParam
+ * @param {string|number} batchIdParam
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function updateStudentBatchEnrollment(idParam, batchIdParam, payload, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const batchId = parseInt(batchIdParam, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingEnrollment = await studentRepository.findEnrollment(studentId, batchId);
+  if (!existingEnrollment) {
+    const error = new Error("Enrollment record not found for this student and batch");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const updateData = {};
+  if (payload.accessStatus !== undefined) {
+    updateData.accessStatus = payload.accessStatus;
+  }
+  if (payload.status !== undefined) {
+    updateData.status = payload.status;
+  }
+
+  const updatedEnrollment = await studentRepository.updateEnrollment(studentId, batchId, updateData);
+  return updatedEnrollment;
+}
+
+/**
+ * Unenroll/remove a student from a batch
+ * @param {string|number} idParam
+ * @param {string|number} batchIdParam
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function removeStudentFromBatch(idParam, batchIdParam, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const batchId = parseInt(batchIdParam, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingEnrollment = await studentRepository.findEnrollment(studentId, batchId);
+  if (!existingEnrollment) {
+    const error = new Error("Enrollment record not found for this student and batch");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  await studentRepository.deleteEnrollment(studentId, batchId);
+
+  return {
+    studentId,
+    batchId,
+    studentCode: existingEnrollment.student?.studentCode,
+    fullName: existingEnrollment.student?.user?.fullName,
+    batchName: existingEnrollment.batch?.batchName,
+  };
+}
+
 module.exports = {
   registerStudent,
   generateStudentCode,
@@ -504,7 +835,13 @@ module.exports = {
   getStudentById,
   updateStudent,
   deleteStudent,
+  assignStudentToBatch,
+  bulkAssignStudentsToBatch,
+  getStudentBatches,
+  updateStudentBatchEnrollment,
+  removeStudentFromBatch,
   ALLOWED_USER_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
 };
+

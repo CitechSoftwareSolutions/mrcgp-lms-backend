@@ -1,11 +1,25 @@
 const express = require("express");
 const studentController = require("../controllers/student.controller");
 const { authenticateToken, authorizeRoles } = require("../middleware/auth.middleware");
+const {
+  validateBatchAssignment,
+  validateBulkBatchAssignment,
+  validateUpdateEnrollment,
+} = require("../validators/student.validator");
 
 const router = express.Router();
 
 // POST /api/students/register - Public student/doctor registration
 router.post("/register", studentController.registerStudent);
+
+// POST /api/students/batches/bulk-assign - Bulk assign multiple students to a batch (ADMIN only)
+router.post(
+  "/batches/bulk-assign",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  validateBulkBatchAssignment,
+  studentController.bulkAssignStudentsToBatch
+);
 
 // GET /api/students - List, search, and filter students (ADMIN and INSTRUCTOR)
 router.get(
@@ -44,4 +58,38 @@ router.delete(
   studentController.deleteStudent
 );
 
+// POST /api/students/:id/batches - Assign student to a batch (ADMIN only)
+router.post(
+  "/:id/batches",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  validateBatchAssignment,
+  studentController.assignStudentToBatch
+);
+
+// GET /api/students/:id/batches - Get all batch enrollments for a student (ADMIN, INSTRUCTOR, or Self)
+router.get(
+  "/:id/batches",
+  authenticateToken,
+  studentController.getStudentBatches
+);
+
+// PATCH /api/students/:id/batches/:batchId - Give/block LMS access or update status (ADMIN only)
+router.patch(
+  "/:id/batches/:batchId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  validateUpdateEnrollment,
+  studentController.updateStudentBatchEnrollment
+);
+
+// DELETE /api/students/:id/batches/:batchId - Unenroll student from a batch (ADMIN only)
+router.delete(
+  "/:id/batches/:batchId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  studentController.removeStudentFromBatch
+);
+
 module.exports = router;
+

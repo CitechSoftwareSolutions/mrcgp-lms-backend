@@ -254,6 +254,324 @@ async function deleteStudentById(studentId, userId) {
   });
 }
 
+/**
+ * Find batch by batchId including course details and enrollment count
+ * @param {number} batchId
+ * @returns {Promise<object|null>}
+ */
+async function findBatchById(batchId) {
+  return await prisma.batch.findUnique({
+    where: { batchId },
+    include: {
+      course: {
+        select: {
+          courseId: true,
+          courseName: true,
+          status: true,
+        },
+      },
+      _count: {
+        select: {
+          enrollments: true,
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Count enrollments for a specific batch with optional status filter
+ * @param {number} batchId
+ * @param {string|Array<string>} [statusFilter]
+ * @returns {Promise<number>}
+ */
+async function countBatchEnrollments(batchId, statusFilter = null) {
+  const where = { batchId };
+  if (statusFilter) {
+    where.status = typeof statusFilter === "string" ? statusFilter : { in: statusFilter };
+  }
+  return await prisma.enrollment.count({ where });
+}
+
+/**
+ * Find existing enrollment by studentId and batchId
+ * @param {number} studentId
+ * @param {number} batchId
+ * @returns {Promise<object|null>}
+ */
+async function findEnrollment(studentId, batchId) {
+  return await prisma.enrollment.findUnique({
+    where: {
+      studentId_batchId: {
+        studentId,
+        batchId,
+      },
+    },
+    include: {
+      student: {
+        select: {
+          studentId: true,
+          studentCode: true,
+          user: {
+            select: {
+              userId: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              status: true,
+            },
+          },
+        },
+      },
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          startDate: true,
+          endDate: true,
+          capacity: true,
+          accessStatus: true,
+          status: true,
+          courseId: true,
+          course: {
+            select: {
+              courseId: true,
+              courseName: true,
+              durationWeeks: true,
+              status: true,
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Create a new student enrollment into a batch
+ * @param {object} params
+ * @param {number} params.studentId
+ * @param {number} params.batchId
+ * @param {string} [params.accessStatus]
+ * @param {string} [params.status]
+ * @returns {Promise<object>}
+ */
+async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE" }) {
+  return await prisma.enrollment.create({
+    data: {
+      studentId,
+      batchId,
+      accessStatus,
+      status,
+    },
+    include: {
+      student: {
+        select: {
+          studentId: true,
+          studentCode: true,
+          user: {
+            select: {
+              userId: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              status: true,
+            },
+          },
+        },
+      },
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          startDate: true,
+          endDate: true,
+          capacity: true,
+          accessStatus: true,
+          status: true,
+          courseId: true,
+          course: {
+            select: {
+              courseId: true,
+              courseName: true,
+              durationWeeks: true,
+              status: true,
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Find multiple students by array of studentIds
+ * @param {Array<number>} studentIds
+ * @returns {Promise<Array<object>>}
+ */
+async function findStudentsByIds(studentIds) {
+  return await prisma.student.findMany({
+    where: {
+      studentId: { in: studentIds },
+    },
+    include: {
+      user: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+          status: true,
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Atomically create multiple enrollments in a single transaction
+ * @param {object} params
+ * @param {Array<object>} params.enrollmentsData
+ * @returns {Promise<Array<object>>}
+ */
+async function createBulkEnrollments({ enrollmentsData }) {
+  return await prisma.$transaction(
+    async (tx) => {
+      const createdList = await Promise.all(
+        enrollmentsData.map((item) =>
+          tx.enrollment.create({
+            data: item,
+            include: {
+              student: {
+                select: {
+                  studentId: true,
+                  studentCode: true,
+                  user: {
+                    select: {
+                      userId: true,
+                      fullName: true,
+                      email: true,
+                    },
+                  },
+                },
+              },
+            },
+          })
+        )
+      );
+      return createdList;
+    },
+    { maxWait: 10000, timeout: 20000 }
+  );
+}
+
+/**
+ * Find all batch enrollments for a specific student
+ * @param {number} studentId
+ * @returns {Promise<Array<object>>}
+ */
+async function findStudentEnrollments(studentId) {
+  return await prisma.enrollment.findMany({
+    where: { studentId },
+    orderBy: { enrolledAt: "desc" },
+    include: {
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          startDate: true,
+          endDate: true,
+          capacity: true,
+          accessStatus: true,
+          status: true,
+          courseId: true,
+          course: {
+            select: {
+              courseId: true,
+              courseName: true,
+              description: true,
+              durationWeeks: true,
+              status: true,
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Update an existing student batch enrollment (accessStatus, status)
+ * @param {number} studentId
+ * @param {number} batchId
+ * @param {object} updateData
+ * @returns {Promise<object>}
+ */
+async function updateEnrollment(studentId, batchId, updateData) {
+  return await prisma.enrollment.update({
+    where: {
+      studentId_batchId: {
+        studentId,
+        batchId,
+      },
+    },
+    data: updateData,
+    include: {
+      student: {
+        select: {
+          studentId: true,
+          studentCode: true,
+          user: {
+            select: {
+              userId: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              status: true,
+            },
+          },
+        },
+      },
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          startDate: true,
+          endDate: true,
+          capacity: true,
+          accessStatus: true,
+          status: true,
+          courseId: true,
+          course: {
+            select: {
+              courseId: true,
+              courseName: true,
+              durationWeeks: true,
+              status: true,
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Delete an enrollment record
+ * @param {number} studentId
+ * @param {number} batchId
+ * @returns {Promise<object>}
+ */
+async function deleteEnrollment(studentId, batchId) {
+  return await prisma.enrollment.delete({
+    where: {
+      studentId_batchId: {
+        studentId,
+        batchId,
+      },
+    },
+  });
+}
+
 module.exports = {
   findUserByEmail,
   findStudentByCode,
@@ -263,4 +581,14 @@ module.exports = {
   findStudentById,
   updateStudent,
   deleteStudentById,
+  findBatchById,
+  countBatchEnrollments,
+  findEnrollment,
+  createEnrollment,
+  findStudentsByIds,
+  createBulkEnrollments,
+  findStudentEnrollments,
+  updateEnrollment,
+  deleteEnrollment,
 };
+
