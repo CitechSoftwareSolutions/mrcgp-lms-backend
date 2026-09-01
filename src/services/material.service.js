@@ -934,12 +934,67 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
   }
 }
 
+/**
+ * Delete a material record from database and Cloudflare R2 (LMS-MAT-05)
+ * @param {string|number} materialIdParam
+ * @returns {Promise<object>}
+ */
+async function deleteMaterial(materialIdParam) {
+  // 1. Validate materialIdParam
+  if (
+    materialIdParam === undefined ||
+    materialIdParam === null ||
+    materialIdParam === "" ||
+    !Number.isInteger(Number(materialIdParam)) ||
+    Number(materialIdParam) <= 0
+  ) {
+    const error = new Error("Invalid material ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericMaterialId = Number(materialIdParam);
+
+  // 2. Fetch material with dependency counts
+  const materialWithCounts = await materialRepository.getMaterialWithDependencyCounts(numericMaterialId);
+  if (!materialWithCounts) {
+    const error = new Error("Material not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 3. Relational integrity check: check materialProgress dependencies
+  if (materialWithCounts._count && materialWithCounts._count.materialProgress > 0) {
+    const error = new Error(
+      `Cannot delete material: dependent student progress records exist (${materialWithCounts._count.materialProgress} record(s)). Please remove or archive them first.`
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 4. Determine if an R2 object should be deleted after DB delete
+  let r2KeyToDelete = null;
+  if (materialWithCounts.materialType !== "LINK" && materialWithCounts.fileUrl) {
+    r2KeyToDelete = storageService.extractKeyFromUrl(materialWithCounts.fileUrl);
+  }
+
+  // 5. Delete database record
+  const deletedMaterial = await materialRepository.deleteMaterial(numericMaterialId);
+
+  // 6. Delete managed R2 storage object only after successful database deletion
+  if (r2KeyToDelete) {
+    await storageService.deleteFile(r2KeyToDelete);
+  }
+
+  return deletedMaterial;
+}
+
 module.exports = {
   createMaterial,
   getMaterials,
   getMaterialById,
   getMaterialForDownload,
   updateMaterial,
+  deleteMaterial,
   ALLOWED_MATERIAL_TYPES,
   ALLOWED_VISIBILITY_VALUES,
   ALLOWED_STATUS_VALUES,

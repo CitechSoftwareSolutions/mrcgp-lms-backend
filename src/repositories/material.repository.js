@@ -184,6 +184,62 @@ async function updateMaterial(materialId, data) {
   });
 }
 
+/**
+ * Retrieve a single material by ID including dependency counts (LMS-MAT-05)
+ * @param {number} materialId
+ * @returns {Promise<object|null>}
+ */
+async function getMaterialWithDependencyCounts(materialId) {
+  return await prisma.lectureMaterial.findUnique({
+    where: {
+      materialId,
+    },
+    include: {
+      _count: {
+        select: {
+          materialProgress: true,
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Delete a LectureMaterial record from database (LMS-MAT-05)
+ * @param {number} materialId
+ * @returns {Promise<object>}
+ */
+async function deleteMaterial(materialId) {
+  return await prisma.lectureMaterial.delete({
+    where: {
+      materialId,
+    },
+    include: {
+      module: {
+        select: {
+          moduleId: true,
+          moduleName: true,
+          courseId: true,
+        },
+      },
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          courseId: true,
+        },
+      },
+      uploader: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   getModuleById,
   getBatchById,
@@ -191,4 +247,6 @@ module.exports = {
   getMaterials,
   getMaterialById,
   updateMaterial,
+  getMaterialWithDependencyCounts,
+  deleteMaterial,
 };

@@ -82,4 +82,12 @@ router.patch(
   materialController.updateMaterial
 );
 
+// DELETE /api/materials/:materialId - Authenticated, ADMIN-only (LMS-MAT-05)
+router.delete(
+  "/:materialId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  materialController.deleteMaterial
+);
+
 module.exports = router;
