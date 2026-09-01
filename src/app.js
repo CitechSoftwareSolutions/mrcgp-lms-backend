@@ -1,5 +1,6 @@
 const express = require("express");
 const cors = require("cors");
+const courseRoutes = require("./routes/course.route");
 const paymentRoute = require("./routes/payment.route");
 const discountRoute = require("./routes/discount.route");
 
@@ -12,7 +13,8 @@ app.get("/", (req, res) => {
   res.json({ message: "MRCGP LMS API is running" });
 });
 
-// Register routes
+// API Routes
+app.use("/api/courses", courseRoutes);
 app.use("/api/payments", paymentRoute);
 app.use("/api/discount-offers", discountRoute);
 
@@ -41,3 +43,4 @@ app.use((err, req, res, next) => {
 });
 
 module.exports = app;
+
