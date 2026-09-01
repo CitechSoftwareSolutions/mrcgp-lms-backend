@@ -49,4 +49,28 @@ router.post(
   materialController.createMaterial
 );
 
+// GET /api/materials - Authenticated, ADMIN-only (LMS-MAT-03)
+router.get(
+  "/",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  materialController.getMaterials
+);
+
+// GET /api/materials/:materialId/download - Authenticated, ADMIN-only (LMS-MAT-03)
+router.get(
+  "/:materialId/download",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  materialController.downloadMaterial
+);
+
+// GET /api/materials/:materialId - Authenticated, ADMIN-only (LMS-MAT-03)
+router.get(
+  "/:materialId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  materialController.getMaterialById
+);
+
 module.exports = router;

@@ -73,8 +73,83 @@ async function createMaterial(materialData) {
   });
 }
 
+/**
+ * Retrieve materials with filters and ordering
+ * @param {object} options
+ * @param {object} [options.where]
+ * @param {object} [options.orderBy]
+ * @returns {Promise<Array<object>>}
+ */
+async function getMaterials({ where = {}, orderBy = { uploadedAt: "desc" } } = {}) {
+  return await prisma.lectureMaterial.findMany({
+    where,
+    orderBy,
+    include: {
+      module: {
+        select: {
+          moduleId: true,
+          moduleName: true,
+          courseId: true,
+        },
+      },
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          courseId: true,
+        },
+      },
+      uploader: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+        },
+      },
+    },
+  });
+}
+
+/**
+ * Retrieve a single material by ID
+ * @param {number} materialId
+ * @returns {Promise<object|null>}
+ */
+async function getMaterialById(materialId) {
+  return await prisma.lectureMaterial.findUnique({
+    where: {
+      materialId,
+    },
+    include: {
+      module: {
+        select: {
+          moduleId: true,
+          moduleName: true,
+          courseId: true,
+        },
+      },
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          courseId: true,
+        },
+      },
+      uploader: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   getModuleById,
   getBatchById,
   createMaterial,
+  getMaterials,
+  getMaterialById,
 };

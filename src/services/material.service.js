@@ -303,10 +303,304 @@ async function createMaterial(inputData, file, uploaderId) {
   }
 }
 
+const ALLOWED_SORT_FIELDS = [
+  "uploadedAt",
+  "title",
+  "deadlineAt",
+  "version",
+  "materialType",
+];
+const ALLOWED_SORT_ORDERS = ["asc", "desc"];
+
+/**
+ * Retrieve materials matching query filters and sorting (LMS-MAT-03)
+ * @param {object} queryParams
+ * @returns {Promise<Array<object>>}
+ */
+async function getMaterials(queryParams = {}) {
+  const {
+    search,
+    moduleId,
+    batchId,
+    materialType,
+    visibility,
+    status,
+    uploadedBy,
+    uploadedFrom,
+    uploadedTo,
+    deadlineFrom,
+    deadlineTo,
+    sortBy,
+    sortOrder,
+  } = queryParams;
+
+  const where = {};
+
+  // 1. Search by title (case-insensitive)
+  if (search !== undefined && search !== null && search !== "") {
+    if (typeof search !== "string") {
+      const error = new Error("search query must be a string");
+      error.statusCode = 400;
+      throw error;
+    }
+    const trimmedSearch = search.trim();
+    if (trimmedSearch.length > 0) {
+      where.title = {
+        contains: trimmedSearch,
+        mode: "insensitive",
+      };
+    }
+  }
+
+  // 2. Filter by moduleId
+  if (moduleId !== undefined && moduleId !== null && moduleId !== "") {
+    const num = Number(moduleId);
+    if (!Number.isInteger(num) || num <= 0) {
+      const error = new Error("Invalid moduleId. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.moduleId = num;
+  }
+
+  // 3. Filter by batchId
+  if (batchId !== undefined && batchId !== null && batchId !== "") {
+    const num = Number(batchId);
+    if (!Number.isInteger(num) || num <= 0) {
+      const error = new Error("Invalid batchId. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.batchId = num;
+  }
+
+  // 4. Filter by materialType
+  if (materialType !== undefined && materialType !== null && materialType !== "") {
+    if (typeof materialType !== "string") {
+      const error = new Error(`Invalid material type filter. Allowed values are: ${ALLOWED_MATERIAL_TYPES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperType = materialType.trim().toUpperCase();
+    if (!ALLOWED_MATERIAL_TYPES.includes(upperType)) {
+      const error = new Error(`Invalid material type filter. Allowed values are: ${ALLOWED_MATERIAL_TYPES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.materialType = upperType;
+  }
+
+  // 5. Filter by visibility
+  if (visibility !== undefined && visibility !== null && visibility !== "") {
+    if (typeof visibility !== "string") {
+      const error = new Error(`Invalid visibility filter. Allowed values are: ${ALLOWED_VISIBILITY_VALUES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperVis = visibility.trim().toUpperCase();
+    if (!ALLOWED_VISIBILITY_VALUES.includes(upperVis)) {
+      const error = new Error(`Invalid visibility filter. Allowed values are: ${ALLOWED_VISIBILITY_VALUES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.visibility = upperVis;
+  }
+
+  // 6. Filter by status
+  if (status !== undefined && status !== null && status !== "") {
+    if (typeof status !== "string") {
+      const error = new Error(`Invalid status filter. Allowed values are: ${ALLOWED_STATUS_VALUES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperStatus = status.trim().toUpperCase();
+    if (!ALLOWED_STATUS_VALUES.includes(upperStatus)) {
+      const error = new Error(`Invalid status filter. Allowed values are: ${ALLOWED_STATUS_VALUES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.status = upperStatus;
+  }
+
+  // 7. Filter by uploadedBy
+  if (uploadedBy !== undefined && uploadedBy !== null && uploadedBy !== "") {
+    const num = Number(uploadedBy);
+    if (!Number.isInteger(num) || num <= 0) {
+      const error = new Error("Invalid uploadedBy. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.uploadedBy = num;
+  }
+
+  // 8. Filter by uploaded date range
+  if (
+    (uploadedFrom !== undefined && uploadedFrom !== null && uploadedFrom !== "") ||
+    (uploadedTo !== undefined && uploadedTo !== null && uploadedTo !== "")
+  ) {
+    const dateFilter = {};
+    if (uploadedFrom !== undefined && uploadedFrom !== null && uploadedFrom !== "") {
+      const fromDate = new Date(uploadedFrom);
+      if (isNaN(fromDate.getTime())) {
+        const error = new Error("uploadedFrom must be a valid date");
+        error.statusCode = 400;
+        throw error;
+      }
+      dateFilter.gte = fromDate;
+    }
+    if (uploadedTo !== undefined && uploadedTo !== null && uploadedTo !== "") {
+      const toDate = new Date(uploadedTo);
+      if (isNaN(toDate.getTime())) {
+        const error = new Error("uploadedTo must be a valid date");
+        error.statusCode = 400;
+        throw error;
+      }
+      dateFilter.lte = toDate;
+    }
+    if (dateFilter.gte && dateFilter.lte && dateFilter.gte > dateFilter.lte) {
+      const error = new Error("uploadedFrom cannot be after uploadedTo");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.uploadedAt = dateFilter;
+  }
+
+  // 9. Filter by deadline date range
+  if (
+    (deadlineFrom !== undefined && deadlineFrom !== null && deadlineFrom !== "") ||
+    (deadlineTo !== undefined && deadlineTo !== null && deadlineTo !== "")
+  ) {
+    const deadlineFilter = {};
+    if (deadlineFrom !== undefined && deadlineFrom !== null && deadlineFrom !== "") {
+      const fromDate = new Date(deadlineFrom);
+      if (isNaN(fromDate.getTime())) {
+        const error = new Error("deadlineFrom must be a valid date");
+        error.statusCode = 400;
+        throw error;
+      }
+      deadlineFilter.gte = fromDate;
+    }
+    if (deadlineTo !== undefined && deadlineTo !== null && deadlineTo !== "") {
+      const toDate = new Date(deadlineTo);
+      if (isNaN(toDate.getTime())) {
+        const error = new Error("deadlineTo must be a valid date");
+        error.statusCode = 400;
+        throw error;
+      }
+      deadlineFilter.lte = toDate;
+    }
+    if (deadlineFilter.gte && deadlineFilter.lte && deadlineFilter.gte > deadlineFilter.lte) {
+      const error = new Error("deadlineFrom cannot be after deadlineTo");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.deadlineAt = deadlineFilter;
+  }
+
+  // 10. Sorting
+  let normalizedSortBy = "uploadedAt";
+  if (sortBy !== undefined && sortBy !== null && sortBy !== "") {
+    if (!ALLOWED_SORT_FIELDS.includes(sortBy)) {
+      const error = new Error(`Invalid sortBy parameter. Allowed values are: ${ALLOWED_SORT_FIELDS.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedSortBy = sortBy;
+  }
+
+  let normalizedSortOrder = "desc";
+  if (sortOrder !== undefined && sortOrder !== null && sortOrder !== "") {
+    const lowerOrder = sortOrder.toLowerCase();
+    if (!ALLOWED_SORT_ORDERS.includes(lowerOrder)) {
+      const error = new Error(`Invalid sortOrder parameter. Allowed values are: ${ALLOWED_SORT_ORDERS.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedSortOrder = lowerOrder;
+  }
+
+  const orderBy = {
+    [normalizedSortBy]: normalizedSortOrder,
+  };
+
+  return await materialRepository.getMaterials({ where, orderBy });
+}
+
+/**
+ * Retrieve a single material by ID (LMS-MAT-03)
+ * @param {string|number} materialIdParam
+ * @returns {Promise<object>}
+ */
+async function getMaterialById(materialIdParam) {
+  if (
+    materialIdParam === undefined ||
+    materialIdParam === null ||
+    materialIdParam === "" ||
+    !Number.isInteger(Number(materialIdParam)) ||
+    Number(materialIdParam) <= 0
+  ) {
+    const error = new Error("Invalid material ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const numericMaterialId = Number(materialIdParam);
+  const material = await materialRepository.getMaterialById(numericMaterialId);
+
+  if (!material) {
+    const error = new Error("Material not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  return material;
+}
+
+/**
+ * Retrieve material file/URL for download (LMS-MAT-03)
+ * @param {string|number} materialIdParam
+ * @returns {Promise<object>}
+ */
+async function getMaterialForDownload(materialIdParam) {
+  if (
+    materialIdParam === undefined ||
+    materialIdParam === null ||
+    materialIdParam === "" ||
+    !Number.isInteger(Number(materialIdParam)) ||
+    Number(materialIdParam) <= 0
+  ) {
+    const error = new Error("Invalid material ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const numericMaterialId = Number(materialIdParam);
+  const material = await materialRepository.getMaterialById(numericMaterialId);
+
+  if (!material) {
+    const error = new Error("Material not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (!material.fileUrl || typeof material.fileUrl !== "string" || material.fileUrl.trim().length === 0) {
+    const error = new Error("Material does not have an associated file or URL");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return material;
+}
+
 module.exports = {
   createMaterial,
+  getMaterials,
+  getMaterialById,
+  getMaterialForDownload,
   ALLOWED_MATERIAL_TYPES,
   ALLOWED_VISIBILITY_VALUES,
   ALLOWED_STATUS_VALUES,
   ALLOWED_DOCUMENT_MIMES,
+  ALLOWED_SORT_FIELDS,
+  ALLOWED_SORT_ORDERS,
 };

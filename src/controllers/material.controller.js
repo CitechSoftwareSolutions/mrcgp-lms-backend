@@ -51,6 +51,99 @@ async function createMaterial(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle retrieving list of materials with filters (LMS-MAT-03)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getMaterials(req, res, next) {
+  try {
+    const materials = await materialService.getMaterials(req.query);
+
+    return res.status(200).json({
+      success: true,
+      message: "Materials retrieved successfully",
+      data: materials,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error retrieving materials:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
+/**
+ * Controller to handle retrieving a single material by ID (LMS-MAT-03)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getMaterialById(req, res, next) {
+  try {
+    const material = await materialService.getMaterialById(req.params.materialId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Material retrieved successfully",
+      data: material,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error retrieving material details:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
+/**
+ * Controller to handle downloading a material file/URL (LMS-MAT-03)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function downloadMaterial(req, res, next) {
+  try {
+    const material = await materialService.getMaterialForDownload(req.params.materialId);
+
+    // 302 Found redirect to the validated Cloudflare R2 / public fileUrl or external link
+    return res.redirect(302, material.fileUrl);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error downloading material:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
 module.exports = {
   createMaterial,
+  getMaterials,
+  getMaterialById,
+  downloadMaterial,
 };
