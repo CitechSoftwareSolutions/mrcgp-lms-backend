@@ -5,6 +5,8 @@ const {
   validateBatchAssignment,
   validateBulkBatchAssignment,
   validateUpdateEnrollment,
+  validateBatchTransfer,
+  validateFormalUnenrollment,
 } = require("../validators/student.validator");
 
 const router = express.Router();
@@ -58,6 +60,15 @@ router.delete(
   studentController.deleteStudent
 );
 
+// POST /api/students/:id/batches/transfer - Transfer student to a different batch (ADMIN only)
+router.post(
+  "/:id/batches/transfer",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  validateBatchTransfer,
+  studentController.transferStudentBatch
+);
+
 // POST /api/students/:id/batches - Assign student to a batch (ADMIN only)
 router.post(
   "/:id/batches",
@@ -83,7 +94,16 @@ router.patch(
   studentController.updateStudentBatchEnrollment
 );
 
-// DELETE /api/students/:id/batches/:batchId - Unenroll student from a batch (ADMIN only)
+// POST /api/students/:id/batches/:batchId/unenroll - Formal unenrollment with reason (ADMIN only)
+router.post(
+  "/:id/batches/:batchId/unenroll",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  validateFormalUnenrollment,
+  studentController.unenrollStudentFromBatch
+);
+
+// DELETE /api/students/:id/batches/:batchId - Unenroll/remove student from a batch (ADMIN only)
 router.delete(
   "/:id/batches/:batchId",
   authenticateToken,
@@ -92,4 +112,5 @@ router.delete(
 );
 
 module.exports = router;
+
 

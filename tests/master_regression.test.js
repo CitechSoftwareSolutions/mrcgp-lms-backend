@@ -75,6 +75,8 @@ async function runMasterRegressionTests() {
   let batchClosed;
   let batchInactive;
   let batchBulk;
+  let batchTransferTarget;
+  let batchFull;
 
   try {
     // -------------------------------------------------------------
@@ -117,6 +119,26 @@ async function runMasterRegressionTests() {
       });
 
       if (!adminToken || !instructorToken) throw new Error("Token generation failed for seeded accounts");
+    });
+
+    await test("HEALTH", "GET / returns 200 OK and API status message", async () => {
+      const res = await fetch(`${baseUrl}/`);
+      const data = await res.json();
+      if (res.status !== 200 || !data.message?.includes("running")) {
+        throw new Error(`Expected 200 with online status, got ${res.status}`);
+      }
+    });
+
+    await test("ERROR", "Global error handler catches and returns 400 for malformed JSON request bodies", async () => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: '{"email": "broken-json',
+      });
+      const data = await res.json();
+      if (res.status !== 400 || !data.message?.includes("Invalid JSON format")) {
+        throw new Error(`Expected 400 Invalid JSON format, got ${res.status}: ${JSON.stringify(data)}`);
+      }
     });
 
     // -------------------------------------------------------------
@@ -361,6 +383,34 @@ async function runMasterRegressionTests() {
       if (res.status !== 403) throw new Error(`Expected 403 Forbidden on cross-doctor view, got ${res.status}`);
     });
 
+    await test("STUDENT", "LMS-STU-02: Filters students by status=ACTIVE and status=INACTIVE", async () => {
+      const resActive = await fetch(`${baseUrl}/api/students?status=ACTIVE`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const dataActive = await resActive.json();
+      if (resActive.status !== 200 || !dataActive.data.every((s) => s.user.status === "ACTIVE")) {
+        throw new Error("Active status filter returned non-active students");
+      }
+
+      const resInactive = await fetch(`${baseUrl}/api/students?status=INACTIVE`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const dataInactive = await resInactive.json();
+      if (resInactive.status !== 200 || !dataInactive.data.some((s) => s.user.userId === inactiveDoctor.userId)) {
+        throw new Error("Inactive status filter failed to return inactive doctor");
+      }
+    });
+
+    await test("STUDENT", "LMS-STU-02: Supports pagination parameters (page=1, limit=2)", async () => {
+      const res = await fetch(`${baseUrl}/api/students?page=1&limit=2`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (res.status !== 200 || data.data.length > 2 || !data.pagination || data.pagination.limit !== 2) {
+        throw new Error(`Pagination verification failed, got: ${JSON.stringify(data.pagination)}`);
+      }
+    });
+
     await test("STUDENT", "LMS-STU-03: Candidate doctor updates their own profile details (PATCH /api/students/:id)", async () => {
       const res = await fetch(`${baseUrl}/api/students/${candidate1.student.studentId}`, {
         method: "PATCH",
@@ -400,6 +450,29 @@ async function runMasterRegressionTests() {
         body: JSON.stringify({ status: "ACTIVE" }),
       });
       if (res.status !== 200) throw new Error(`Expected 200 OK for admin status update, got ${res.status}`);
+    });
+
+    await test("STUDENT", "LMS-STU-03: Candidate doctor updates password and verifies login with new credentials", async () => {
+      const updateRes = await fetch(`${baseUrl}/api/students/${candidate1.student.studentId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${candidate1Token}`,
+        },
+        body: JSON.stringify({ password: "NewStrongPassword2026!" }),
+      });
+      if (updateRes.status !== 200) throw new Error(`Password update failed with ${updateRes.status}`);
+
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: candidate1.user.email, password: "NewStrongPassword2026!" }),
+      });
+      const loginData = await loginRes.json();
+      if (loginRes.status !== 200 || !loginData.data?.accessToken) {
+        throw new Error("Login failed with newly updated password");
+      }
+      candidate1Token = loginData.data.accessToken;
     });
 
     // -------------------------------------------------------------
@@ -495,6 +568,28 @@ async function runMasterRegressionTests() {
       },
     });
     createdBatchIds.push(batchBulk.batchId);
+
+    batchTransferTarget = await prisma.batch.create({
+      data: {
+        courseId: masterCourse.courseId,
+        batchName: `Batch Transfer Target-${timestamp.toString().slice(-4)}`,
+        capacity: 10,
+        accessStatus: "OPEN",
+        status: "ACTIVE",
+      },
+    });
+    createdBatchIds.push(batchTransferTarget.batchId);
+
+    batchFull = await prisma.batch.create({
+      data: {
+        courseId: masterCourse.courseId,
+        batchName: `Batch Full-${timestamp.toString().slice(-4)}`,
+        capacity: 1,
+        accessStatus: "OPEN",
+        status: "ACTIVE",
+      },
+    });
+    createdBatchIds.push(batchFull.batchId);
 
     await test("BATCH", "LMS-STU-05: Admin assigns Candidate 1 to open Batch A (201 Created)", async () => {
       const res = await fetch(`${baseUrl}/api/students/${candidate1.student.studentId}/batches`, {
@@ -728,6 +823,258 @@ async function runMasterRegressionTests() {
         body: JSON.stringify({ batchId: batchA.batchId }),
       });
       if (res.status !== 201) throw new Error(`Expected 201 Created after unenrollment, got ${res.status}`);
+    });
+
+    // -------------------------------------------------------------
+    // SECTION 4.5: Batch Transfers & Formal Unenrollment (LMS-STU-06)
+    // -------------------------------------------------------------
+    console.log("\n--- SECTION 4.5: Batch Transfers & Unenrollment (LMS-STU-06) ---");
+
+    // Pre-populate batchFull with candidate1 to reach its capacity of 1
+    await prisma.enrollment.create({
+      data: {
+        studentId: candidate1.student.studentId,
+        batchId: batchFull.batchId,
+        accessStatus: "OPEN",
+        status: "ACTIVE",
+      },
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Admin transfers Candidate 2 from Batch Bulk to batchTransferTarget (200 OK)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchBulk.batchId,
+          toBatchId: batchTransferTarget.batchId,
+          reason: "Transferred due to NHS shift rotation clash",
+        }),
+      });
+      const data = await res.json();
+      if (
+        res.status !== 200 ||
+        data.data?.transferredFrom?.batchId !== batchBulk.batchId ||
+        data.data?.transferredTo?.batchId !== batchTransferTarget.batchId
+      ) {
+        throw new Error(`Expected 200 OK with transfer details, got ${res.status}: ${JSON.stringify(data)}`);
+      }
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Verifies Candidate 2 is now in batchTransferTarget and removed from Batch Bulk", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      const enrollments = data.data?.enrollments || [];
+      const hasTarget = enrollments.some((e) => e.batch.batchId === batchTransferTarget.batchId);
+      const hasSource = enrollments.some((e) => e.batch.batchId === batchBulk.batchId);
+
+      if (!hasTarget || hasSource) {
+        throw new Error(`Transfer verification failed. In target: ${hasTarget}, in source: ${hasSource}`);
+      }
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Rejects batch transfer when fromBatchId equals toBatchId (400 Bad Request)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchTransferTarget.batchId,
+          toBatchId: batchTransferTarget.batchId,
+        }),
+      });
+      if (res.status !== 400) throw new Error(`Expected 400 Bad Request, got ${res.status}`);
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Rejects batch transfer when student is not enrolled in source batch (404 Not Found)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchBulk.batchId, // Candidate 2 is already transferred out
+          toBatchId: batchTransferTarget.batchId,
+        }),
+      });
+      if (res.status !== 404) throw new Error(`Expected 404 Not Found, got ${res.status}`);
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Rejects batch transfer when target batch does not exist (404 Not Found)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchTransferTarget.batchId,
+          toBatchId: 999999,
+        }),
+      });
+      if (res.status !== 404) throw new Error(`Expected 404 Not Found, got ${res.status}`);
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Rejects batch transfer when student is already enrolled in target batch (409 Conflict)", async () => {
+      // Candidate 3 is enrolled in batchA and batchBulk. Attempt transfer from batchBulk to batchA
+      const res = await fetch(`${baseUrl}/api/students/${candidate3.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchBulk.batchId,
+          toBatchId: batchA.batchId,
+        }),
+      });
+      if (res.status !== 409) throw new Error(`Expected 409 Conflict, got ${res.status}`);
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Rejects batch transfer when target batch is at full capacity (400 Bad Request)", async () => {
+      // batchFull has capacity 1 and candidate1 is enrolled
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchTransferTarget.batchId,
+          toBatchId: batchFull.batchId,
+        }),
+      });
+      if (res.status !== 400) throw new Error(`Expected 400 Bad Request, got ${res.status}`);
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Rejects batch transfer when target batch is INACTIVE (400 Bad Request)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchTransferTarget.batchId,
+          toBatchId: batchInactive.batchId,
+        }),
+      });
+      if (res.status !== 400) throw new Error(`Expected 400 Bad Request for inactive batch, got ${res.status}`);
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Rejects batch transfer when target batch registration is CLOSED (400 Bad Request)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchTransferTarget.batchId,
+          toBatchId: batchClosed.batchId,
+        }),
+      });
+      if (res.status !== 400) throw new Error(`Expected 400 Bad Request for closed batch, got ${res.status}`);
+    });
+
+    await test("TRANSFER", "LMS-STU-06: Non-admin role blocked from transferring student batch (403 Forbidden)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}/batches/transfer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${candidate1Token}`,
+        },
+        body: JSON.stringify({
+          fromBatchId: batchTransferTarget.batchId,
+          toBatchId: batchBulk.batchId,
+        }),
+      });
+      if (res.status !== 403) throw new Error(`Expected 403 Forbidden, got ${res.status}`);
+    });
+
+    await test("UNENROLL", "LMS-STU-06: Admin formally unenrolls candidate with action: SUSPEND and reason (200 OK)", async () => {
+      const res = await fetch(
+        `${baseUrl}/api/students/${candidate2.student.studentId}/batches/${batchTransferTarget.batchId}/unenroll`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            action: "SUSPEND",
+            reason: "Doctor requested leave of absence for 2 months",
+          }),
+        }
+      );
+      const data = await res.json();
+      if (res.status !== 200 || data.data?.actionTaken !== "SUSPENDED") {
+        throw new Error(`Expected 200 with SUSPENDED, got ${res.status}: ${JSON.stringify(data)}`);
+      }
+    });
+
+    await test("UNENROLL", "LMS-STU-06: Admin formally updates enrollment to COMPLETE (200 OK)", async () => {
+      const res = await fetch(
+        `${baseUrl}/api/students/${candidate2.student.studentId}/batches/${batchTransferTarget.batchId}/unenroll`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            action: "COMPLETE",
+            reason: "Completed all AKT revision lectures",
+          }),
+        }
+      );
+      const data = await res.json();
+      if (res.status !== 200 || data.data?.actionTaken !== "COMPLETED") {
+        throw new Error(`Expected 200 with COMPLETED, got ${res.status}: ${JSON.stringify(data)}`);
+      }
+    });
+
+    await test("UNENROLL", "LMS-STU-06: Admin formally drops candidate with action: DROP and reason (200 OK)", async () => {
+      const res = await fetch(
+        `${baseUrl}/api/students/${candidate2.student.studentId}/batches/${batchTransferTarget.batchId}/unenroll`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            action: "DROP",
+            reason: "Candidate discontinued MRCGP course",
+          }),
+        }
+      );
+      const data = await res.json();
+      if (res.status !== 200 || data.data?.actionTaken !== "DELETED") {
+        throw new Error(`Expected 200 with DELETED, got ${res.status}: ${JSON.stringify(data)}`);
+      }
+    });
+
+    await test("UNENROLL", "LMS-STU-06: Non-admin role blocked from formal unenrollment (403 Forbidden)", async () => {
+      const res = await fetch(
+        `${baseUrl}/api/students/${candidate1.student.studentId}/batches/${batchFull.batchId}/unenroll`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${candidate1Token}`,
+          },
+          body: JSON.stringify({ action: "DELETE" }),
+        }
+      );
+      if (res.status !== 403) throw new Error(`Expected 403 Forbidden, got ${res.status}`);
     });
 
     // -------------------------------------------------------------

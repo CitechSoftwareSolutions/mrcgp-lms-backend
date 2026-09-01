@@ -572,6 +572,65 @@ async function deleteEnrollment(studentId, batchId) {
   });
 }
 
+/**
+ * Transfer student enrollment from one batch to another
+ * @param {object} params
+ * @param {number} params.studentId
+ * @param {number} params.fromBatchId
+ * @param {number} params.toBatchId
+ * @returns {Promise<object>}
+ */
+async function transferStudentBatch({ studentId, fromBatchId, toBatchId }) {
+  return await prisma.enrollment.update({
+    where: {
+      studentId_batchId: {
+        studentId,
+        batchId: fromBatchId,
+      },
+    },
+    data: {
+      batchId: toBatchId,
+    },
+    include: {
+      student: {
+        select: {
+          studentId: true,
+          studentCode: true,
+          user: {
+            select: {
+              userId: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              status: true,
+            },
+          },
+        },
+      },
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          startDate: true,
+          endDate: true,
+          capacity: true,
+          accessStatus: true,
+          status: true,
+          courseId: true,
+          course: {
+            select: {
+              courseId: true,
+              courseName: true,
+              durationWeeks: true,
+              status: true,
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   findUserByEmail,
   findStudentByCode,
@@ -590,5 +649,7 @@ module.exports = {
   findStudentEnrollments,
   updateEnrollment,
   deleteEnrollment,
+  transferStudentBatch,
 };
+
 

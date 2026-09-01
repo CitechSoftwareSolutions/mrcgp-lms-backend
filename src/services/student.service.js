@@ -828,6 +828,203 @@ async function removeStudentFromBatch(idParam, batchIdParam, requestingUser) {
   };
 }
 
+/**
+ * Transfer a student from one course batch to another
+ * @param {string|number} idParam
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function transferStudentBatch(idParam, payload, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const fromBatchId = parseInt(payload.fromBatchId, 10);
+  const toBatchId = parseInt(payload.toBatchId, 10);
+
+  if (isNaN(fromBatchId) || fromBatchId <= 0) {
+    const error = new Error("Invalid source batch ID (fromBatchId). Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (isNaN(toBatchId) || toBatchId <= 0) {
+    const error = new Error("Invalid target batch ID (toBatchId). Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (fromBatchId === toBatchId) {
+    const error = new Error("Target batch (toBatchId) cannot be the same as source batch (fromBatchId)");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 1. Verify student exists and is active
+  const student = await studentRepository.findStudentById(studentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (student.user?.status !== "ACTIVE") {
+    const error = new Error(`Cannot transfer student with account status: ${student.user?.status || "UNKNOWN"}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 2. Verify source enrollment exists
+  const sourceEnrollment = await studentRepository.findEnrollment(studentId, fromBatchId);
+  if (!sourceEnrollment) {
+    const error = new Error("Student is not currently enrolled in the source batch");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 3. Verify target batch exists, is active, and is open
+  const targetBatch = await studentRepository.findBatchById(toBatchId);
+  if (!targetBatch) {
+    const error = new Error("Target batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (targetBatch.status !== "ACTIVE") {
+    const error = new Error(`Cannot transfer into target batch with status: ${targetBatch.status}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (targetBatch.accessStatus !== "OPEN") {
+    const error = new Error("Cannot transfer into target batch whose registration access is CLOSED");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 4. Check if student is already enrolled in target batch
+  const existingTargetEnrollment = await studentRepository.findEnrollment(studentId, toBatchId);
+  if (existingTargetEnrollment) {
+    const error = new Error("Student is already enrolled in the target batch");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 5. Verify target batch capacity
+  const currentTargetEnrollments = await studentRepository.countBatchEnrollments(toBatchId, ["ACTIVE", "SUSPENDED"]);
+  if (currentTargetEnrollments >= targetBatch.capacity) {
+    const error = new Error(`Target batch capacity of ${targetBatch.capacity} students has been reached`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 6. Execute atomic batch transfer
+  const updatedEnrollment = await studentRepository.transferStudentBatch({
+    studentId,
+    fromBatchId,
+    toBatchId,
+  });
+
+  return {
+    student: {
+      studentId: student.studentId,
+      studentCode: student.studentCode,
+      fullName: student.user?.fullName,
+      email: student.user?.email,
+    },
+    transferredFrom: {
+      batchId: sourceEnrollment.batch?.batchId,
+      batchName: sourceEnrollment.batch?.batchName,
+    },
+    transferredTo: {
+      batchId: targetBatch.batchId,
+      batchName: targetBatch.batchName,
+      capacity: targetBatch.capacity,
+    },
+    reason: payload.reason || null,
+    enrollment: updatedEnrollment,
+  };
+}
+
+/**
+ * Formal unenrollment of a student with reason and status change or drop
+ * @param {string|number} idParam
+ * @param {string|number} batchIdParam
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function unenrollStudentFromBatch(idParam, batchIdParam, payload, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const batchId = parseInt(batchIdParam, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingEnrollment = await studentRepository.findEnrollment(studentId, batchId);
+  if (!existingEnrollment) {
+    const error = new Error("Enrollment record not found for this student and batch");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const action = (payload?.action || "DELETE").toUpperCase();
+  const reason = payload?.reason || null;
+
+  if (action === "SUSPEND") {
+    const updated = await studentRepository.updateEnrollment(studentId, batchId, { status: "SUSPENDED" });
+    return {
+      studentId,
+      batchId,
+      studentCode: existingEnrollment.student?.studentCode,
+      fullName: existingEnrollment.student?.user?.fullName,
+      batchName: existingEnrollment.batch?.batchName,
+      actionTaken: "SUSPENDED",
+      reason,
+      enrollment: updated,
+    };
+  }
+
+  if (action === "COMPLETE") {
+    const updated = await studentRepository.updateEnrollment(studentId, batchId, { status: "COMPLETED" });
+    return {
+      studentId,
+      batchId,
+      studentCode: existingEnrollment.student?.studentCode,
+      fullName: existingEnrollment.student?.user?.fullName,
+      batchName: existingEnrollment.batch?.batchName,
+      actionTaken: "COMPLETED",
+      reason,
+      enrollment: updated,
+    };
+  }
+
+  // Default: DELETE / DROP
+  await studentRepository.deleteEnrollment(studentId, batchId);
+
+  return {
+    studentId,
+    batchId,
+    studentCode: existingEnrollment.student?.studentCode,
+    fullName: existingEnrollment.student?.user?.fullName,
+    batchName: existingEnrollment.batch?.batchName,
+    actionTaken: "DELETED",
+    reason,
+  };
+}
+
 module.exports = {
   registerStudent,
   generateStudentCode,
@@ -840,8 +1037,11 @@ module.exports = {
   getStudentBatches,
   updateStudentBatchEnrollment,
   removeStudentFromBatch,
+  transferStudentBatch,
+  unenrollStudentFromBatch,
   ALLOWED_USER_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
 };
+
 

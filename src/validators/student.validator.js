@@ -182,10 +182,115 @@ function validateUpdateEnrollment(req, res, next) {
   next();
 }
 
+const ALLOWED_UNENROLL_ACTIONS = ["DELETE", "DROP", "SUSPEND", "COMPLETE"];
+
+/**
+ * Middleware to validate batch transfer request payload
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+function validateBatchTransfer(req, res, next) {
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+    return res.status(400).json({
+      success: false,
+      message: "Request body is required and must be an object",
+    });
+  }
+
+  const { fromBatchId, toBatchId, reason } = req.body;
+  const errors = {};
+
+  if (fromBatchId === undefined || fromBatchId === null || fromBatchId === "") {
+    errors.fromBatchId = "fromBatchId is required";
+  } else {
+    const parsedFrom = parseInt(fromBatchId, 10);
+    if (isNaN(parsedFrom) || parsedFrom <= 0) {
+      errors.fromBatchId = "fromBatchId must be a valid positive integer";
+    }
+  }
+
+  if (toBatchId === undefined || toBatchId === null || toBatchId === "") {
+    errors.toBatchId = "toBatchId is required";
+  } else {
+    const parsedTo = parseInt(toBatchId, 10);
+    if (isNaN(parsedTo) || parsedTo <= 0) {
+      errors.toBatchId = "toBatchId must be a valid positive integer";
+    }
+  }
+
+  if (
+    fromBatchId !== undefined &&
+    toBatchId !== undefined &&
+    parseInt(fromBatchId, 10) === parseInt(toBatchId, 10)
+  ) {
+    errors.toBatchId = "Target batch (toBatchId) cannot be the same as source batch (fromBatchId)";
+  }
+
+  if (reason !== undefined && reason !== null && typeof reason !== "string") {
+    errors.reason = "reason must be a string";
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return res.status(400).json({
+      success: false,
+      message: "Validation failed",
+      errors,
+    });
+  }
+
+  next();
+}
+
+/**
+ * Middleware to validate formal unenrollment request payload
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+function validateFormalUnenrollment(req, res, next) {
+  if (req.body && (typeof req.body !== "object" || Array.isArray(req.body))) {
+    return res.status(400).json({
+      success: false,
+      message: "Request body must be an object",
+    });
+  }
+
+  const { reason, action } = req.body || {};
+  const errors = {};
+
+  if (action !== undefined && action !== null) {
+    const upperAction = typeof action === "string" ? action.trim().toUpperCase() : "";
+    if (!ALLOWED_UNENROLL_ACTIONS.includes(upperAction)) {
+      errors.action = `Invalid unenrollment action. Allowed values: ${ALLOWED_UNENROLL_ACTIONS.join(", ")}`;
+    } else {
+      req.body.action = upperAction;
+    }
+  }
+
+  if (reason !== undefined && reason !== null && typeof reason !== "string") {
+    errors.reason = "reason must be a string";
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return res.status(400).json({
+      success: false,
+      message: "Validation failed",
+      errors,
+    });
+  }
+
+  next();
+}
+
 module.exports = {
   validateBatchAssignment,
   validateBulkBatchAssignment,
   validateUpdateEnrollment,
+  validateBatchTransfer,
+  validateFormalUnenrollment,
   ALLOWED_ACCESS_STATUSES,
   ALLOWED_ENROLLMENT_STATUSES,
+  ALLOWED_UNENROLL_ACTIONS,
 };
+

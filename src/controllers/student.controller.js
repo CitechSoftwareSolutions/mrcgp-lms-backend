@@ -345,6 +345,80 @@ async function removeStudentFromBatch(req, res, next) {
   }
 }
 
+/**
+ * Controller to transfer a student between course batches
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function transferStudentBatch(req, res, next) {
+  try {
+    const result = await studentService.transferStudentBatch(req.params.id, req.body, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: "Student transferred to new batch successfully",
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        message: "Student is already enrolled in the target batch",
+      });
+    }
+
+    console.error("Error transferring student batch:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while transferring student batch",
+    });
+  }
+}
+
+/**
+ * Controller to formally unenroll a student with reason and status change/deletion
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function unenrollStudentFromBatch(req, res, next) {
+  try {
+    const result = await studentService.unenrollStudentFromBatch(
+      req.params.id,
+      req.params.batchId,
+      req.body,
+      req.user
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Student unenrolled from batch successfully",
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error unenrolling student from batch:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while unenrolling student from batch",
+    });
+  }
+}
+
 module.exports = {
   registerStudent,
   getStudents,
@@ -356,5 +430,8 @@ module.exports = {
   getStudentBatches,
   updateStudentBatchEnrollment,
   removeStudentFromBatch,
+  transferStudentBatch,
+  unenrollStudentFromBatch,
 };
+
 
