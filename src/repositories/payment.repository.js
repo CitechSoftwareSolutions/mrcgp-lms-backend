@@ -62,6 +62,8 @@ class PaymentRepository {
           transactionRef: paymentData.transactionRef,
           status: paymentData.status || "SUCCESS",
           paidAt: paymentData.paidAt ? new Date(paymentData.paidAt) : new Date(),
+          discountOfferId: paymentData.discountOfferId || null,
+          discountAmount: paymentData.discountAmount !== undefined && paymentData.discountAmount !== null ? parseFloat(paymentData.discountAmount) : null,
         },
       });
 

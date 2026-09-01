@@ -1,6 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const paymentRoute = require("./routes/payment.route");
+const discountRoute = require("./routes/discount.route");
 
 const app = express();
 
@@ -13,6 +14,7 @@ app.get("/", (req, res) => {
 
 // Register routes
 app.use("/api/payments", paymentRoute);
+app.use("/api/discount-offers", discountRoute);
 
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {

@@ -87,6 +87,33 @@ class PaymentService {
       excessAmount = remaining;
     }
 
+    // Resolve discount if full payment (single installment)
+    const totalInstallmentCount = await paymentRepository.countInstallmentsByEnrollment(enrollmentId);
+    let discountOfferId = null;
+    let discountAmount = null;
+
+    if (totalInstallmentCount === 1) {
+      const installments = await paymentRepository.findInstallmentsByEnrollment(enrollmentId);
+      if (installments && installments.length > 0) {
+        const installment = installments[0];
+        const plan = await paymentRepository.findPaymentPlanById(installment.planId);
+        if (plan) {
+          const discountService = require("./discount.service");
+          const discountResult = await discountService.resolveDiscountsForPayment({
+            courseId: enrollment.batch.courseId,
+            numInstallments: plan.numInstallments,
+            registeredAt: enrollment.enrolledAt,
+            paymentAmount: parseFloat(plan.totalAmount),
+          });
+
+          if (discountResult) {
+            discountOfferId = discountResult.discountOffer.id;
+            discountAmount = discountResult.discountAmount;
+          }
+        }
+      }
+    }
+
     // 5. Create payment and update installments
     const { payment, updatedInstallments } = await paymentRepository.createPaymentWithInstallments(
       {
@@ -96,6 +123,8 @@ class PaymentService {
         transactionRef,
         status,
         paidAt,
+        discountOfferId,
+        discountAmount,
       },
       installmentIdsToPay
     );
@@ -110,6 +139,8 @@ class PaymentService {
         transactionRef: payment.transactionRef,
         status: payment.status,
         paidAt: payment.paidAt,
+        discountOfferId: payment.discountOfferId || null,
+        discountAmount: payment.discountAmount ? parseFloat(payment.discountAmount) : null,
       },
       paidInstallments: updatedInstallments.map(inst => ({
         installmentId: inst.installmentId,
@@ -154,6 +185,8 @@ class PaymentService {
       transactionRef: payment.transactionRef,
       status: payment.status,
       paidAt: payment.paidAt,
+      discountOfferId: payment.discountOfferId || null,
+      discountAmount: payment.discountAmount ? parseFloat(payment.discountAmount) : null,
       enrollment: {
         enrollmentId: payment.enrollment.enrollmentId,
         studentId: payment.enrollment.studentId,
@@ -320,6 +353,8 @@ class PaymentService {
       transactionRef: payment.transactionRef,
       status: payment.status,
       paidAt: payment.paidAt,
+      discountOfferId: payment.discountOfferId || null,
+      discountAmount: payment.discountAmount ? parseFloat(payment.discountAmount) : null,
       enrollment: {
         enrollmentId: payment.enrollment.enrollmentId,
         studentId: payment.enrollment.studentId,
@@ -404,8 +439,22 @@ class PaymentService {
       throw new ConflictError(`An installment schedule has already been set up for Enrollment ID ${parsedEnrollmentId}`);
     }
 
+    // Resolve discount
+    const discountService = require("./discount.service");
+    const discountResult = await discountService.resolveDiscountsForPayment({
+      courseId: enrollmentCourseId,
+      numInstallments: plan.numInstallments,
+      registeredAt: enrollment.enrolledAt,
+      paymentAmount: parseFloat(plan.totalAmount),
+    });
+
+    let discountAmount = 0;
+    if (discountResult) {
+      discountAmount = discountResult.discountAmount;
+    }
+
     // Generate installments
-    const totalAmount = parseFloat(plan.totalAmount);
+    const totalAmount = parseFloat(plan.totalAmount) - discountAmount;
     const numInstallments = plan.numInstallments;
     const installmentsData = [];
 
