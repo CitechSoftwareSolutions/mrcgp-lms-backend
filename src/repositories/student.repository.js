@@ -30,20 +30,23 @@ async function findStudentByCode(studentCode) {
  * @returns {Promise<{user: object, student: object}>}
  */
 async function createStudentWithUser({ userData, studentData }) {
-  return await prisma.$transaction(async (tx) => {
-    const user = await tx.user.create({
-      data: userData,
-    });
+  return await prisma.$transaction(
+    async (tx) => {
+      const user = await tx.user.create({
+        data: userData,
+      });
 
-    const student = await tx.student.create({
-      data: {
-        ...studentData,
-        userId: user.userId,
-      },
-    });
+      const student = await tx.student.create({
+        data: {
+          ...studentData,
+          userId: user.userId,
+        },
+      });
 
-    return { user, student };
-  });
+      return { user, student };
+    },
+    { maxWait: 10000, timeout: 20000 }
+  );
 }
 
 /**
@@ -174,62 +177,65 @@ async function findStudentById(studentId) {
  * @returns {Promise<object>}
  */
 async function updateStudent({ studentId, userId, userData, studentData }) {
-  return await prisma.$transaction(async (tx) => {
-    if (userData && Object.keys(userData).length > 0) {
-      await tx.user.update({
-        where: { userId },
-        data: userData,
-      });
-    }
+  return await prisma.$transaction(
+    async (tx) => {
+      if (userData && Object.keys(userData).length > 0) {
+        await tx.user.update({
+          where: { userId },
+          data: userData,
+        });
+      }
 
-    if (studentData && Object.keys(studentData).length > 0) {
-      await tx.student.update({
+      if (studentData && Object.keys(studentData).length > 0) {
+        await tx.student.update({
+          where: { studentId },
+          data: studentData,
+        });
+      }
+
+      return await tx.student.findUnique({
         where: { studentId },
-        data: studentData,
-      });
-    }
-
-    return await tx.student.findUnique({
-      where: { studentId },
-      include: {
-        user: {
-          select: {
-            userId: true,
-            fullName: true,
-            email: true,
-            phone: true,
-            role: true,
-            profileImage: true,
-            status: true,
-            createdAt: true,
-            updatedAt: true,
+        include: {
+          user: {
+            select: {
+              userId: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              role: true,
+              profileImage: true,
+              status: true,
+              createdAt: true,
+              updatedAt: true,
+            },
           },
-        },
-        enrollments: {
-          select: {
-            enrollmentId: true,
-            batchId: true,
-            accessStatus: true,
-            status: true,
-            enrolledAt: true,
-            batch: {
-              select: {
-                batchId: true,
-                batchName: true,
-                courseId: true,
-                course: {
-                  select: {
-                    courseId: true,
-                    courseName: true,
+          enrollments: {
+            select: {
+              enrollmentId: true,
+              batchId: true,
+              accessStatus: true,
+              status: true,
+              enrolledAt: true,
+              batch: {
+                select: {
+                  batchId: true,
+                  batchName: true,
+                  courseId: true,
+                  course: {
+                    select: {
+                      courseId: true,
+                      courseName: true,
+                    },
                   },
                 },
               },
             },
           },
         },
-      },
-    });
-  });
+      });
+    },
+    { maxWait: 10000, timeout: 20000 }
+  );
 }
 
 /**
@@ -239,19 +245,22 @@ async function updateStudent({ studentId, userId, userData, studentData }) {
  * @returns {Promise<object>}
  */
 async function deleteStudentById(studentId, userId) {
-  return await prisma.$transaction(async (tx) => {
-    const deletedStudent = await tx.student.delete({
-      where: { studentId },
-    });
-
-    if (userId) {
-      await tx.user.delete({
-        where: { userId },
+  return await prisma.$transaction(
+    async (tx) => {
+      const deletedStudent = await tx.student.delete({
+        where: { studentId },
       });
-    }
 
-    return deletedStudent;
-  });
+      if (userId) {
+        await tx.user.delete({
+          where: { userId },
+        });
+      }
+
+      return deletedStudent;
+    },
+    { maxWait: 10000, timeout: 20000 }
+  );
 }
 
 /**

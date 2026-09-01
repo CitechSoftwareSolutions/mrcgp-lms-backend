@@ -247,6 +247,79 @@ async function runMasterRegressionTests() {
     });
 
     // -------------------------------------------------------------
+    // SECTION 1.5: Role-Based Authorization & RBAC Matrix (LMS-AUTH-04)
+    // -------------------------------------------------------------
+    console.log("\n--- SECTION 1.5: Role-Based Authorization (LMS-AUTH-04) ---");
+
+    await test("RBAC", "LMS-AUTH-04: Rejects request missing Authorization header with 401 Unauthorized", async () => {
+      const res = await fetch(`${baseUrl}/api/auth/me`);
+      const data = await res.json();
+      if (res.status !== 401 || !data.message?.includes("Access token is required")) {
+        throw new Error(`Expected 401 Access token is required, got ${res.status}: ${JSON.stringify(data)}`);
+      }
+    });
+
+    await test("RBAC", "LMS-AUTH-04: Rejects request with malformed Authorization format (401 Unauthorized)", async () => {
+      const res = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: "Basic dXNlcm5hbWU6cGFzc3dvcmQ=" },
+      });
+      const data = await res.json();
+      if (res.status !== 401 || !data.message?.includes("Invalid authorization header format")) {
+        throw new Error(`Expected 401 Invalid header format, got ${res.status}: ${JSON.stringify(data)}`);
+      }
+    });
+
+    await test("RBAC", "LMS-AUTH-04: Rejects request with invalid/forged signature token (401 Unauthorized)", async () => {
+      const forgedToken = `${adminToken.slice(0, -5)}abcde`;
+      const res = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${forgedToken}` },
+      });
+      const data = await res.json();
+      if (res.status !== 401 || !data.message?.includes("Invalid or expired token")) {
+        throw new Error(`Expected 401 Invalid or expired token, got ${res.status}: ${JSON.stringify(data)}`);
+      }
+    });
+
+    await test("RBAC", "LMS-AUTH-04: Admin token possesses full administrative authorization", async () => {
+      const res = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (res.status !== 200 || data.data?.role !== "ADMIN") {
+        throw new Error(`Expected 200 with ADMIN role, got ${res.status}`);
+      }
+    });
+
+    await test("RBAC", "LMS-AUTH-04: Instructor token possesses valid lecturer authorization", async () => {
+      const res = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${instructorToken}` },
+      });
+      const data = await res.json();
+      if (res.status !== 200 || data.data?.role !== "INSTRUCTOR") {
+        throw new Error(`Expected 200 with INSTRUCTOR role, got ${res.status}`);
+      }
+    });
+
+    await test("RBAC", "LMS-AUTH-04: Instructor role blocked from accessing Admin-only course creation (403 Forbidden)", async () => {
+      const res = await fetch(`${baseUrl}/api/courses`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${instructorToken}`,
+        },
+        body: JSON.stringify({
+          courseName: "Forbidden Instructor Course",
+          price: 500,
+          durationWeeks: 6,
+        }),
+      });
+      const data = await res.json();
+      if (res.status !== 403 || !data.message?.includes("Access denied")) {
+        throw new Error(`Expected 403 Access denied, got ${res.status}: ${JSON.stringify(data)}`);
+      }
+    });
+
+    // -------------------------------------------------------------
     // SECTION 2: Student Lifecycle & Doctor Domain (LMS-STU-01, 02, 03, 04)
     // -------------------------------------------------------------
     console.log("\n--- SECTION 2: Student Lifecycle & Doctor Domain (LMS-STU-01, 02, 03, 04) ---");
@@ -428,6 +501,18 @@ async function runMasterRegressionTests() {
       }
     });
 
+    await test("STUDENT", "LMS-STU-03: Candidate doctor blocked from modifying other doctor's profile (403 Forbidden)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/${candidate2.student.studentId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${candidate1Token}`,
+        },
+        body: JSON.stringify({ phone: "+447000999888" }),
+      });
+      if (res.status !== 403) throw new Error(`Expected 403 Forbidden when doctor alters another profile, got ${res.status}`);
+    });
+
     await test("STUDENT", "LMS-STU-03: Candidate doctor blocked from modifying account status (403 Forbidden)", async () => {
       const res = await fetch(`${baseUrl}/api/students/${candidate1.student.studentId}`, {
         method: "PATCH",
@@ -466,7 +551,10 @@ async function runMasterRegressionTests() {
       const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: candidate1.user.email, password: "NewStrongPassword2026!" }),
+        body: JSON.stringify({
+          email: candidate1.user.email,
+          password: "NewStrongPassword2026!",
+        }),
       });
       const loginData = await loginRes.json();
       if (loginRes.status !== 200 || !loginData.data?.accessToken) {
@@ -501,6 +589,16 @@ async function runMasterRegressionTests() {
       }
       masterCourse = data.data;
       createdCourseIds.push(masterCourse.courseId);
+    });
+
+    await test("COURSE", "LMS-COURSE-01: Authenticated user retrieves courses directory (GET /api/courses) (200 OK)", async () => {
+      const res = await fetch(`${baseUrl}/api/courses`, {
+        headers: { Authorization: `Bearer ${candidate1Token}` },
+      });
+      const data = await res.json();
+      if (res.status !== 200 || !Array.isArray(data.data) || !data.data.some((c) => c.courseId === masterCourse.courseId)) {
+        throw new Error(`Expected 200 OK with course list, got ${res.status}`);
+      }
     });
 
     await test("COURSE", "LMS-COURSE-01: Non-admin role blocked from creating course (403 Forbidden)", async () => {
@@ -702,6 +800,21 @@ async function runMasterRegressionTests() {
           Authorization: `Bearer ${candidate1Token}`,
         },
         body: JSON.stringify({ batchId: batchA.batchId }),
+      });
+      if (res.status !== 403) throw new Error(`Expected 403 Forbidden, got ${res.status}`);
+    });
+
+    await test("BULK", "LMS-STU-05: Non-admin (Student) blocked from bulk assigning batches (403 Forbidden)", async () => {
+      const res = await fetch(`${baseUrl}/api/students/batches/bulk-assign`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${candidate1Token}`,
+        },
+        body: JSON.stringify({
+          batchId: batchBulk.batchId,
+          studentIds: [candidate1.student.studentId],
+        }),
       });
       if (res.status !== 403) throw new Error(`Expected 403 Forbidden, got ${res.status}`);
     });

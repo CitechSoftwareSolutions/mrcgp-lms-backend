@@ -1,6 +1,11 @@
 const express = require("express");
 const studentController = require("../controllers/student.controller");
-const { authenticateToken, authorizeRoles } = require("../middleware/auth.middleware");
+const {
+  authenticateToken,
+  requireAdmin,
+  requireAdminOrInstructor,
+  requireSelfOrAdmin,
+} = require("../middleware/auth.middleware");
 const {
   validateBatchAssignment,
   validateBulkBatchAssignment,
@@ -18,7 +23,7 @@ router.post("/register", studentController.registerStudent);
 router.post(
   "/batches/bulk-assign",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  requireAdmin,
   validateBulkBatchAssignment,
   studentController.bulkAssignStudentsToBatch
 );
@@ -27,7 +32,7 @@ router.post(
 router.get(
   "/",
   authenticateToken,
-  authorizeRoles("ADMIN", "INSTRUCTOR"),
+  requireAdminOrInstructor,
   studentController.getStudents
 );
 
@@ -42,6 +47,7 @@ router.get(
 router.put(
   "/:id",
   authenticateToken,
+  requireSelfOrAdmin("id"),
   studentController.updateStudent
 );
 
@@ -49,6 +55,7 @@ router.put(
 router.patch(
   "/:id",
   authenticateToken,
+  requireSelfOrAdmin("id"),
   studentController.updateStudent
 );
 
@@ -56,7 +63,7 @@ router.patch(
 router.delete(
   "/:id",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  requireAdmin,
   studentController.deleteStudent
 );
 
@@ -64,7 +71,7 @@ router.delete(
 router.post(
   "/:id/batches/transfer",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  requireAdmin,
   validateBatchTransfer,
   studentController.transferStudentBatch
 );
@@ -73,7 +80,7 @@ router.post(
 router.post(
   "/:id/batches",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  requireAdmin,
   validateBatchAssignment,
   studentController.assignStudentToBatch
 );
@@ -89,7 +96,7 @@ router.get(
 router.patch(
   "/:id/batches/:batchId",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  requireAdmin,
   validateUpdateEnrollment,
   studentController.updateStudentBatchEnrollment
 );
@@ -98,7 +105,7 @@ router.patch(
 router.post(
   "/:id/batches/:batchId/unenroll",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  requireAdmin,
   validateFormalUnenrollment,
   studentController.unenrollStudentFromBatch
 );
@@ -107,10 +114,11 @@ router.post(
 router.delete(
   "/:id/batches/:batchId",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  requireAdmin,
   studentController.removeStudentFromBatch
 );
 
 module.exports = router;
+
 
 

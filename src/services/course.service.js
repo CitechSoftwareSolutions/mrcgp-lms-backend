@@ -87,7 +87,40 @@ async function createCourse(inputData) {
   return await courseRepository.createCourse(coursePayload);
 }
 
+/**
+ * Get all courses with optional filters
+ * @param {object} filters
+ * @returns {Promise<Array>}
+ */
+async function getAllCourses(filters = {}) {
+  return await courseRepository.getAllCourses(filters);
+}
+
+/**
+ * Get course by ID
+ * @param {number|string} courseId
+ * @returns {Promise<object>}
+ */
+async function getCourseById(courseId) {
+  const numericId = Number(courseId);
+  if (!numericId || isNaN(numericId)) {
+    const error = new Error("Invalid course ID");
+    error.statusCode = 400;
+    throw error;
+  }
+  const course = await courseRepository.getCourseById(numericId);
+  if (!course) {
+    const error = new Error("Course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  return course;
+}
+
 module.exports = {
   createCourse,
+  getAllCourses,
+  getCourseById,
   ALLOWED_COURSE_STATUSES,
 };
+
