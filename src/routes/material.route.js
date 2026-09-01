@@ -73,4 +73,13 @@ router.get(
   materialController.getMaterialById
 );
 
+// PATCH /api/materials/:materialId - Authenticated, ADMIN-only (LMS-MAT-04)
+router.patch(
+  "/:materialId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  handleUpload,
+  materialController.updateMaterial
+);
+
 module.exports = router;

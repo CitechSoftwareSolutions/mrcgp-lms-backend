@@ -141,9 +141,66 @@ async function downloadMaterial(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle updating a material record (LMS-MAT-04)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function updateMaterial(req, res, next) {
+  try {
+    const updatedMaterial = await materialService.updateMaterial(
+      req.params.materialId,
+      req.body,
+      req.file
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Material updated successfully",
+      data: updatedMaterial,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        success: false,
+        message: "File size exceeds allowed limit",
+      });
+    }
+
+    if (error.code === "P2003") {
+      return res.status(404).json({
+        success: false,
+        message: "Referenced module, batch, or user not found",
+      });
+    }
+
+    if (error.code === "P2025") {
+      return res.status(404).json({
+        success: false,
+        message: "Material not found",
+      });
+    }
+
+    console.error("Error updating material:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
 module.exports = {
   createMaterial,
   getMaterials,
   getMaterialById,
   downloadMaterial,
+  updateMaterial,
 };

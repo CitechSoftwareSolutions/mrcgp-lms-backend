@@ -116,9 +116,40 @@ async function deleteFile(key) {
   }
 }
 
+/**
+ * Extract R2 object key from a public fileUrl if it belongs to managed storage
+ * @param {string} fileUrl
+ * @returns {string|null}
+ */
+function extractKeyFromUrl(fileUrl) {
+  if (!fileUrl || typeof fileUrl !== "string") return null;
+
+  if (env.R2.PUBLIC_BASE_URL) {
+    const baseUrl = env.R2.PUBLIC_BASE_URL.replace(/\/$/, "");
+    if (fileUrl.startsWith(`${baseUrl}/`)) {
+      return fileUrl.slice(baseUrl.length + 1);
+    }
+  }
+
+  if (env.R2.ENDPOINT && env.R2.BUCKET_NAME) {
+    const bucketUrl = `${env.R2.ENDPOINT}/${env.R2.BUCKET_NAME}`;
+    if (fileUrl.startsWith(`${bucketUrl}/`)) {
+      return fileUrl.slice(bucketUrl.length + 1);
+    }
+  }
+
+  const match = fileUrl.match(/(materials\/[^?#]+)/);
+  if (match) {
+    return match[1];
+  }
+
+  return null;
+}
+
 module.exports = {
   uploadFile,
   deleteFile,
   sanitizeFilename,
   getS3Client,
+  extractKeyFromUrl,
 };

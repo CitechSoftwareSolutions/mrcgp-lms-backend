@@ -146,10 +146,49 @@ async function getMaterialById(materialId) {
   });
 }
 
+/**
+ * Update an existing LectureMaterial record
+ * @param {number} materialId
+ * @param {object} data
+ * @returns {Promise<object>}
+ */
+async function updateMaterial(materialId, data) {
+  return await prisma.lectureMaterial.update({
+    where: {
+      materialId,
+    },
+    data,
+    include: {
+      module: {
+        select: {
+          moduleId: true,
+          moduleName: true,
+          courseId: true,
+        },
+      },
+      batch: {
+        select: {
+          batchId: true,
+          batchName: true,
+          courseId: true,
+        },
+      },
+      uploader: {
+        select: {
+          userId: true,
+          fullName: true,
+          email: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   getModuleById,
   getBatchById,
   createMaterial,
   getMaterials,
   getMaterialById,
+  updateMaterial,
 };

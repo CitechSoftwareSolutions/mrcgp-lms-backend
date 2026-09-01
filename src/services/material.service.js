@@ -592,11 +592,354 @@ async function getMaterialForDownload(materialIdParam) {
   return material;
 }
 
+/**
+ * Update an existing LectureMaterial (LMS-MAT-04)
+ * @param {string|number} materialIdParam
+ * @param {object} updateData
+ * @param {Express.Multer.File} [replacementFile]
+ * @returns {Promise<object>}
+ */
+async function updateMaterial(materialIdParam, updateData = {}, replacementFile = null) {
+  // 1. Validate materialIdParam
+  if (
+    materialIdParam === undefined ||
+    materialIdParam === null ||
+    materialIdParam === "" ||
+    !Number.isInteger(Number(materialIdParam)) ||
+    Number(materialIdParam) <= 0
+  ) {
+    const error = new Error("Invalid material ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericMaterialId = Number(materialIdParam);
+
+  // 2. Retrieve existing material
+  const existingMaterial = await materialRepository.getMaterialById(numericMaterialId);
+  if (!existingMaterial) {
+    const error = new Error("Material not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (!updateData || typeof updateData !== "object") {
+    const error = new Error("Invalid request body");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const {
+    moduleId,
+    batchId,
+    materialType,
+    title,
+    fileUrl,
+    durationSecs,
+    pageCount,
+    version,
+    visibility,
+    deadlineAt,
+    status,
+  } = updateData;
+
+  const dataToUpdate = {};
+
+  // 3. Validate title if provided
+  if (title !== undefined) {
+    if (title === null || typeof title !== "string" || title.trim().length === 0) {
+      const error = new Error("Title cannot be empty");
+      error.statusCode = 400;
+      throw error;
+    }
+    dataToUpdate.title = title.trim();
+  }
+
+  // 4. Validate materialType if provided
+  let effectiveMaterialType = existingMaterial.materialType;
+  if (materialType !== undefined && materialType !== null && materialType !== "") {
+    if (typeof materialType !== "string") {
+      const error = new Error(`Invalid material type. Allowed values are: ${ALLOWED_MATERIAL_TYPES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperType = materialType.trim().toUpperCase();
+    if (!ALLOWED_MATERIAL_TYPES.includes(upperType)) {
+      const error = new Error(`Invalid material type. Allowed values are: ${ALLOWED_MATERIAL_TYPES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    dataToUpdate.materialType = upperType;
+    effectiveMaterialType = upperType;
+  }
+
+  // 5. Validate visibility if provided
+  if (visibility !== undefined && visibility !== null && visibility !== "") {
+    if (typeof visibility !== "string") {
+      const error = new Error(`Invalid visibility. Allowed values are: ${ALLOWED_VISIBILITY_VALUES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperVis = visibility.trim().toUpperCase();
+    if (!ALLOWED_VISIBILITY_VALUES.includes(upperVis)) {
+      const error = new Error(`Invalid visibility. Allowed values are: ${ALLOWED_VISIBILITY_VALUES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    dataToUpdate.visibility = upperVis;
+  }
+
+  // 6. Validate status if provided
+  if (status !== undefined && status !== null && status !== "") {
+    if (typeof status !== "string") {
+      const error = new Error(`Invalid status. Allowed values are: ${ALLOWED_STATUS_VALUES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperStatus = status.trim().toUpperCase();
+    if (!ALLOWED_STATUS_VALUES.includes(upperStatus)) {
+      const error = new Error(`Invalid status. Allowed values are: ${ALLOWED_STATUS_VALUES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    dataToUpdate.status = upperStatus;
+  }
+
+  // 7. Validate numeric fields if provided
+  if (durationSecs !== undefined) {
+    if (durationSecs === null || durationSecs === "") {
+      dataToUpdate.durationSecs = null;
+    } else {
+      const num = Number(durationSecs);
+      if (!Number.isInteger(num) || num < 0) {
+        const error = new Error("durationSecs must be a non-negative integer");
+        error.statusCode = 400;
+        throw error;
+      }
+      dataToUpdate.durationSecs = num;
+    }
+  }
+
+  if (pageCount !== undefined) {
+    if (pageCount === null || pageCount === "") {
+      dataToUpdate.pageCount = null;
+    } else {
+      const num = Number(pageCount);
+      if (!Number.isInteger(num) || num < 1) {
+        const error = new Error("pageCount must be a positive integer (at least 1)");
+        error.statusCode = 400;
+        throw error;
+      }
+      dataToUpdate.pageCount = num;
+    }
+  }
+
+  if (version !== undefined) {
+    if (version === null || version === "") {
+      dataToUpdate.version = 1;
+    } else {
+      const num = Number(version);
+      if (!Number.isInteger(num) || num < 1) {
+        const error = new Error("version must be a positive integer (at least 1)");
+        error.statusCode = 400;
+        throw error;
+      }
+      dataToUpdate.version = num;
+    }
+  }
+
+  // 8. Validate deadlineAt if provided
+  if (deadlineAt !== undefined) {
+    if (deadlineAt === null || deadlineAt === "") {
+      dataToUpdate.deadlineAt = null;
+    } else {
+      const parsedDate = new Date(deadlineAt);
+      if (isNaN(parsedDate.getTime())) {
+        const error = new Error("deadlineAt must be a valid date");
+        error.statusCode = 400;
+        throw error;
+      }
+      dataToUpdate.deadlineAt = parsedDate;
+    }
+  }
+
+  // 9. Effective Module and Batch validation
+  let effectiveModuleId = existingMaterial.moduleId;
+  let effectiveBatchId = existingMaterial.batchId;
+
+  if (moduleId !== undefined && moduleId !== null && moduleId !== "") {
+    const num = Number(moduleId);
+    if (!Number.isInteger(num) || num <= 0) {
+      const error = new Error("Invalid moduleId. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    dataToUpdate.moduleId = num;
+    effectiveModuleId = num;
+  }
+
+  if (batchId !== undefined && batchId !== null && batchId !== "") {
+    const num = Number(batchId);
+    if (!Number.isInteger(num) || num <= 0) {
+      const error = new Error("Invalid batchId. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    dataToUpdate.batchId = num;
+    effectiveBatchId = num;
+  }
+
+  if (dataToUpdate.moduleId !== undefined || dataToUpdate.batchId !== undefined) {
+    const [moduleRecord, batchRecord] = await Promise.all([
+      materialRepository.getModuleById(effectiveModuleId),
+      materialRepository.getBatchById(effectiveBatchId),
+    ]);
+
+    if (!moduleRecord) {
+      const error = new Error("Module not found");
+      error.statusCode = 404;
+      throw error;
+    }
+
+    if (!batchRecord) {
+      const error = new Error("Batch not found");
+      error.statusCode = 404;
+      throw error;
+    }
+
+    if (moduleRecord.courseId !== batchRecord.courseId) {
+      const error = new Error("Module and Batch belong to different courses and cannot be linked");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // 10. Handle Material Type & File Upload / URL Logic
+  let newUploadedKey = null;
+  let finalFileUrl = undefined;
+
+  if (effectiveMaterialType === "LINK") {
+    if (replacementFile) {
+      const error = new Error("File upload is not supported for LINK material");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    if (fileUrl !== undefined) {
+      if (!fileUrl || typeof fileUrl !== "string" || fileUrl.trim().length === 0) {
+        const error = new Error("A valid URL (fileUrl) is required for LINK material");
+        error.statusCode = 400;
+        throw error;
+      }
+      const trimmedUrl = fileUrl.trim();
+      if (!/^https?:\/\/.+/i.test(trimmedUrl)) {
+        const error = new Error("fileUrl must be a valid HTTP/HTTPS URL");
+        error.statusCode = 400;
+        throw error;
+      }
+      finalFileUrl = trimmedUrl;
+      dataToUpdate.fileUrl = finalFileUrl;
+    } else if (existingMaterial.materialType !== "LINK") {
+      // Converting from binary to LINK requires a fileUrl
+      const error = new Error("A valid URL (fileUrl) is required when converting to LINK material");
+      error.statusCode = 400;
+      throw error;
+    }
+  } else {
+    // PDF, VIDEO, DOCUMENT
+    if (replacementFile && replacementFile.buffer) {
+      // Validate MIME type
+      if (effectiveMaterialType === "PDF") {
+        if (replacementFile.mimetype !== "application/pdf") {
+          const error = new Error("Invalid file format for PDF material. Expected application/pdf");
+          error.statusCode = 400;
+          throw error;
+        }
+      } else if (effectiveMaterialType === "VIDEO") {
+        if (!replacementFile.mimetype.startsWith("video/")) {
+          const error = new Error("Invalid file format for VIDEO material. Expected video/*");
+          error.statusCode = 400;
+          throw error;
+        }
+      } else if (effectiveMaterialType === "DOCUMENT") {
+        if (!ALLOWED_DOCUMENT_MIMES.includes(replacementFile.mimetype)) {
+          const error = new Error("Invalid file format for DOCUMENT material");
+          error.statusCode = 400;
+          throw error;
+        }
+      }
+
+      // Upload NEW file to Cloudflare R2
+      const uploadResult = await storageService.uploadFile({
+        buffer: replacementFile.buffer,
+        originalname: replacementFile.originalname,
+        mimetype: replacementFile.mimetype,
+        folder: "materials",
+      });
+
+      newUploadedKey = uploadResult.key;
+      finalFileUrl = uploadResult.fileUrl;
+      dataToUpdate.fileUrl = finalFileUrl;
+    } else {
+      // No replacement file supplied
+      if (existingMaterial.materialType === "LINK") {
+        // Converting from LINK to binary requires a file
+        const error = new Error(`File is required when converting material type to ${effectiveMaterialType}`);
+        error.statusCode = 400;
+        throw error;
+      }
+
+      if (
+        updateData.materialType !== undefined &&
+        updateData.materialType.trim().toUpperCase() !== existingMaterial.materialType
+      ) {
+        // Changing between binary types requires a new file
+        const error = new Error(`File is required when converting material type to ${effectiveMaterialType}`);
+        error.statusCode = 400;
+        throw error;
+      }
+    }
+  }
+
+  // 11. Perform Database Update & Coordinate Cleanup/Rollback
+  try {
+    const updatedRecord = await materialRepository.updateMaterial(numericMaterialId, dataToUpdate);
+
+    // If new binary file uploaded and DB succeeded, delete old R2 object
+    if (newUploadedKey && existingMaterial.fileUrl) {
+      const oldKey = storageService.extractKeyFromUrl(existingMaterial.fileUrl);
+      if (oldKey && oldKey !== newUploadedKey) {
+        await storageService.deleteFile(oldKey);
+      }
+    }
+
+    // If converted from binary to LINK and DB succeeded, delete old R2 object
+    if (
+      effectiveMaterialType === "LINK" &&
+      existingMaterial.materialType !== "LINK" &&
+      existingMaterial.fileUrl
+    ) {
+      const oldKey = storageService.extractKeyFromUrl(existingMaterial.fileUrl);
+      if (oldKey) {
+        await storageService.deleteFile(oldKey);
+      }
+    }
+
+    return updatedRecord;
+  } catch (dbError) {
+    // If DB update failed and we uploaded a new file to R2, rollback by deleting new file
+    if (newUploadedKey) {
+      await storageService.deleteFile(newUploadedKey);
+    }
+    throw dbError;
+  }
+}
+
 module.exports = {
   createMaterial,
   getMaterials,
   getMaterialById,
   getMaterialForDownload,
+  updateMaterial,
   ALLOWED_MATERIAL_TYPES,
   ALLOWED_VISIBILITY_VALUES,
   ALLOWED_STATUS_VALUES,
