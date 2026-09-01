@@ -7,6 +7,8 @@ const coursesRoutes = require("./routes/courses.routes");
 const quizzesRoutes = require("./routes/quizzes.routes");
 const batchesRoutes = require("./routes/batches.routes");
 const studentQuizzesRoutes = require("./routes/studentQuizzes.routes");
+const recordingsRoutes = require("./routes/recordings.routes");
+const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
 
 const app = express();
 
@@ -23,5 +25,7 @@ app.use("/api", practiceQuestionsRoutes);
 app.use("/api/quizzes", quizzesRoutes);
 app.use("/api/batches", batchesRoutes);
 app.use("/api/students", studentQuizzesRoutes);
+app.use("/api/recordings", recordingsRoutes);
+app.use("/api/student-portal", studentRecordingsRoutes);
 
 module.exports = app;

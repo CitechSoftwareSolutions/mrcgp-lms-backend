@@ -103,6 +103,125 @@ async function main() {
     },
   });
 
+  // 4b. Create Batches
+  const batchA = await prisma.batch.upsert({
+    where: { batchId: 1 },
+    update: { batchName: 'Batch A - Fall 2023', status: 'ACTIVE' },
+    create: {
+      batchId: 1,
+      courseId: course.courseId,
+      batchName: 'Batch A - Fall 2023',
+      startDate: new Date('2023-09-01'),
+      endDate: new Date('2023-12-31'),
+      capacity: 50,
+      accessStatus: 'OPEN',
+      status: 'ACTIVE',
+    },
+  });
+
+  const batchB = await prisma.batch.upsert({
+    where: { batchId: 2 },
+    update: { batchName: 'Batch B - Spring 2024', status: 'ACTIVE' },
+    create: {
+      batchId: 2,
+      courseId: course.courseId,
+      batchName: 'Batch B - Spring 2024',
+      startDate: new Date('2024-01-15'),
+      endDate: new Date('2024-05-30'),
+      capacity: 60,
+      accessStatus: 'OPEN',
+      status: 'ACTIVE',
+    },
+  });
+
+  const batchC = await prisma.batch.upsert({
+    where: { batchId: 3 },
+    update: { batchName: 'Batch C - Winter 2023', status: 'ACTIVE' },
+    create: {
+      batchId: 3,
+      courseId: course.courseId,
+      batchName: 'Batch C - Winter 2023',
+      startDate: new Date('2023-11-01'),
+      endDate: new Date('2024-02-28'),
+      capacity: 40,
+      accessStatus: 'OPEN',
+      status: 'ACTIVE',
+    },
+  });
+
+  // 4c. Create Initial Lecture Recordings
+  const existingRecordings = await prisma.lectureMaterial.count({ where: { materialType: 'VIDEO' } });
+  if (existingRecordings === 0) {
+    await prisma.lectureMaterial.createMany({
+      data: [
+        {
+          materialId: 1,
+          moduleId: modCardio.moduleId,
+          batchId: batchA.batchId,
+          materialType: 'VIDEO',
+          title: 'Hypertension Management Guidelines 2024',
+          description: 'A comprehensive review of the 2024 hypertension management guidelines, focusing on first-line pharmacological treatments and lifestyle interventions for Stage 1 and Stage 2 patients.',
+          fileUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+          thumbnailUrl: 'https://lh3.googleusercontent.com/aida-public/AB6AXuAlOTtkEYjKnPgUbjAxi2n8pYhEq4a9TJTVc4dVhjZMmsw6HZcS-wY8c2gSAthjPPFW9MEs2EcOj_3-ZjfUiYXWKMrtSTcsypNDJ87pp-u2BZNYSjPJ74fCcTFJjeKws4ua7n2HA8nTp-gVCXBXML6w2OrkwNzT4yIDsxE3MPWFPeXZ7UKbLLFghpwR_aZn9X-GVD40uFMRYzsZosvEtuS2aO6mHqIESdv5uAWyxsPNRbw7Op7U_ghI',
+          durationSecs: 4500,
+          version: 1,
+          visibility: 'VISIBLE',
+          uploadedBy: adminUser.userId,
+          status: 'ACTIVE',
+          uploadedAt: new Date('2023-10-12T10:00:00Z'),
+        },
+        {
+          materialId: 2,
+          moduleId: modEndo.moduleId,
+          batchId: batchB.batchId,
+          materialType: 'VIDEO',
+          title: 'Neurological Assessment Basics',
+          description: 'Step-by-step examination techniques for cranial nerves and peripheral nervous system evaluation in primary care.',
+          fileUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+          thumbnailUrl: 'https://lh3.googleusercontent.com/aida-public/AB6AXuAN5xXJUNlC4SDJ-GX7eCI1_8NemQGGt34Sj4k3hY6SlINkqMF4uu93DtrQUR0K-POw4-P9DvAoSeearnsTmrhswY23gPGNc4DceSCc7ne-kHlreyNLn-xaHo4jiTHFFNnpu7TpyZezrl5hVXU3rj_MUuiQ2wVOEWkOG0VKkb5cw_Kp9aE8z-SRKTPuDvj0ZA61lpLtiN_5npQfgUGlF5bx8nrAE78Toym0jiNAcRvSw8h7IPZ4Rf4G',
+          durationSecs: 2700,
+          version: 1,
+          visibility: 'HIDDEN',
+          uploadedBy: adminUser.userId,
+          status: 'INACTIVE',
+          uploadedAt: new Date('2023-10-10T14:30:00Z'),
+        },
+        {
+          materialId: 3,
+          moduleId: modResp.moduleId,
+          batchId: batchA.batchId,
+          materialType: 'VIDEO',
+          title: 'Pulmonary Function Tests Interpreted',
+          description: 'Interpretation of spirometry graphs, reversibility testing, and peak flow charting for asthma vs COPD diagnosis.',
+          fileUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+          thumbnailUrl: 'https://lh3.googleusercontent.com/aida-public/AB6AXuCW4WQauh2_mmvgY-y-tf2Ax_V7QDnYirjmAC5Bndn_HuebejIwCjyCDIzFeHUDBQZzxFvKVVKUjr9MuroZyJ_bpm8cWS2hseu0d_HhEDlRHGjpKW07hTKS6YWyouZ8--4Gv4P_AWvFMsA_d2PSd3AlqvhGHl8QACX978YGLZRh0v-GXs-qlVMovRE1syLXHjSeVCTAx9mAZ9HV7v5a1JOe-FeVlXGA4swORsc_N7mjnzrFF7erUGpM',
+          durationSecs: 3480,
+          version: 1,
+          visibility: 'VISIBLE',
+          uploadedBy: adminUser.userId,
+          status: 'ACTIVE',
+          uploadedAt: new Date('2023-10-05T09:15:00Z'),
+        },
+        {
+          materialId: 4,
+          moduleId: modEndo.moduleId,
+          batchId: batchC.batchId,
+          materialType: 'VIDEO',
+          title: 'GI Tract Pathology Overview',
+          description: 'High-yield gastroenterology cases including IBD management and red flag symptoms for urgent referral.',
+          fileUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+          thumbnailUrl: 'https://lh3.googleusercontent.com/aida-public/AB6AXuBU2kVLQmBfaVkClpt1HuWOFR4IJwewBiFCWrWsPZ0qSpuBUs9JrjYzQNV9iPYIfj1UjLsLiFzNTH5c5-8InBjp6_f6AU27Gnymy4rJlJDO9cujjajWsxcqE6f7AEtiLSoCTet1WixYp6vLLVAoseA_GYWV1P2tnNt7p-z5Mf7z-j7q3ykhz0Su5wqLm36ZdiP8eJrJ1E9wn8Zu2Talmr2ymE-qMXdJEvwWUM5ZQ_mlv3PJ58tV_yXe',
+          durationSecs: 5400,
+          version: 1,
+          visibility: 'VISIBLE',
+          uploadedBy: adminUser.userId,
+          status: 'ACTIVE',
+          uploadedAt: new Date('2023-09-28T11:45:00Z'),
+        },
+      ],
+    });
+  }
+
   // 5. Seed Question Bank Questions
   const q1 = await prisma.questionBank.create({
     data: {
