@@ -6,6 +6,19 @@ module.exports = {
   DATABASE_URL: process.env.DATABASE_URL,
   JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET,
   JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET,
+  R2: {
+    ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
+    ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
+    SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
+    BUCKET_NAME: process.env.R2_BUCKET_NAME,
+    PUBLIC_BASE_URL: process.env.R2_PUBLIC_BASE_URL,
+    get ENDPOINT() {
+      return process.env.R2_ACCOUNT_ID
+        ? `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
+        : undefined;
+    },
+  },
+  MAX_FILE_SIZE_MB: parseInt(process.env.MAX_FILE_SIZE_MB || "50", 10),
 };
 
 
