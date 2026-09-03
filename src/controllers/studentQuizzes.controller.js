@@ -36,7 +36,7 @@ async function listStudentQuizzes(req, res) {
         status: { in: ["PUBLISHED", "COMPLETED"] },
       },
       include: {
-        batch: { select: { batchName: true } },
+        batch: { select: { batchName: true, courseId: true } },
         module: { select: { moduleName: true } },
         examQuestions: { select: { questionId: true } },
         examAttempts: {
@@ -53,9 +53,19 @@ async function listStudentQuizzes(req, res) {
       orderBy: { startAt: "asc" },
     });
 
+    // Fetch FinalMockAccess records for this student to determine final exam eligibility
+    const finalMockAccesses = await prisma.finalMockAccess.findMany({
+      where: { studentId },
+      select: { courseId: true, isEligible: true },
+    });
+    const eligibilityMap = new Map(finalMockAccesses.map((a) => [a.courseId, a.isEligible]));
+
     const quizzes = exams.map((e) => {
       const status = computeQuizStatus(e);
       const attempt = e.examAttempts[0] || null;
+      const isFinalCategory = e.category === "final" || (e.examType || "").toUpperCase() === "FINAL";
+      const courseId = e.batch?.courseId;
+      const isEligible = isFinalCategory ? (courseId ? (eligibilityMap.get(courseId) ?? false) : false) : true;
 
       return {
         quiz_id: e.examId,
@@ -63,6 +73,8 @@ async function listStudentQuizzes(req, res) {
         batch_name: e.batch?.batchName || "N/A",
         module_name: e.module?.moduleName || (e.category === "final" ? "Final Assessment" : "General"),
         category: e.category || "modular",
+        is_eligible: isEligible,
+        delivery_mode: e.deliveryMode || "free_navigation",
         questions_count: e.examQuestions.length,
         duration_mins: e.durationMins,
         total_marks: e.totalMarks,
@@ -164,6 +176,7 @@ async function startQuizAttempt(req, res) {
         title: exam.title,
         duration_mins: exam.durationMins,
         total_marks: exam.totalMarks,
+        delivery_mode: exam.deliveryMode || "free_navigation",
         started_at: attempt.startedAt,
         end_at: exam.endAt,
         questions,
@@ -239,6 +252,7 @@ async function getQuizAttempt(req, res) {
         title: attempt.exam.title,
         duration_mins: attempt.exam.durationMins,
         total_marks: attempt.exam.totalMarks,
+        delivery_mode: attempt.exam.deliveryMode || "free_navigation",
         started_at: attempt.startedAt,
         end_at: attempt.exam.endAt,
         status: attempt.status,

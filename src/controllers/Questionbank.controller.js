@@ -1,4 +1,5 @@
 const prisma = require("../config/db");
+const { createQuestionRecord } = require("../services/questionCreation.service");
 
 /**
  * POST /api/courses/:course_id/question-bank
@@ -13,29 +14,16 @@ async function createQuestion(req, res) {
         // Fallback created_by to default admin (user_id 1) if not provided
         const creatorId = Number(created_by) || 1;
 
-        const question = await prisma.questionBank.create({
-            data: {
-                courseId,
-                moduleId: module_id ? Number(module_id) : null,
-                category: category || "modular",
-                questionType,
-                questionText: question_text,
-                marks: Number(marks) || 1,
-                createdBy: creatorId,
-                status: "ACTIVE",
-                options:
-                    Array.isArray(options) && options.length > 0
-                        ? {
-                            create: options.map((opt) => ({
-                                optionText: opt.option_text || opt.text,
-                                isCorrect: !!(opt.is_correct || opt.isCorrect),
-                            })),
-                        }
-                        : undefined,
-            },
-            include: { options: true },
+        const question = await createQuestionRecord(prisma, {
+            course_id: courseId,
+            module_id,
+            category,
+            question_type: questionType,
+            question_text,
+            marks,
+            created_by: creatorId,
+            options,
         });
-
         return res.status(201).json({
             success: true,
             data: formatQuestion(question),

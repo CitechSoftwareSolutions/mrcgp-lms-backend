@@ -9,6 +9,9 @@ const batchesRoutes = require("./routes/batches.routes");
 const studentQuizzesRoutes = require("./routes/studentQuizzes.routes");
 const recordingsRoutes = require("./routes/recordings.routes");
 const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
+const bulkQuestionUploadRoutes = require("./routes/bulkQuestionUpload.routes");
+const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
+const analyticsRoutes = require("./routes/analytics.routes");
 
 const app = express();
 
@@ -22,10 +25,14 @@ app.get("/", (req, res) => {
 app.use("/api", coursesRoutes);
 app.use("/api", questionBankRoutes);
 app.use("/api", practiceQuestionsRoutes);
+app.use("/api", studentMockExamsRoutes);
+app.use("/api", analyticsRoutes);
 app.use("/api/quizzes", quizzesRoutes);
 app.use("/api/batches", batchesRoutes);
 app.use("/api/students", studentQuizzesRoutes);
 app.use("/api/recordings", recordingsRoutes);
 app.use("/api/student-portal", studentRecordingsRoutes);
+app.use("/api", bulkQuestionUploadRoutes);
 
 module.exports = app;
+
