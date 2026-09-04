@@ -42,7 +42,7 @@ async function registerStudent(inputData) {
     throw error;
   }
 
-  const { fullName, email, password, phone, dob, address } = inputData;
+  const { fullName, email, password, phone, dob, address, country, studentCode: customCode, batchId } = inputData;
 
   // 1. Validate fullName
   if (!fullName || typeof fullName !== "string" || fullName.trim().length < 2) {
@@ -88,13 +88,17 @@ async function registerStudent(inputData) {
     parsedDob = dateObj;
   }
 
-  // 6. Validate optional address
+  // 6. Validate optional address and country
   let normalizedAddress = null;
-  if (address !== undefined && address !== null && typeof address === "string") {
-    const trimmedAddress = address.trim();
-    if (trimmedAddress.length > 0) {
-      normalizedAddress = trimmedAddress;
-    }
+  const addressParts = [];
+  if (address && typeof address === "string" && address.trim().length > 0) {
+    addressParts.push(address.trim());
+  }
+  if (country && typeof country === "string" && country.trim().length > 0) {
+    addressParts.push(country.trim());
+  }
+  if (addressParts.length > 0) {
+    normalizedAddress = addressParts.join(", ");
   }
 
   // 7. Check for duplicate email
@@ -108,8 +112,20 @@ async function registerStudent(inputData) {
   // 8. Hash password
   const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
 
-  // 9. Generate unique student code
-  const studentCode = await generateStudentCode();
+  // 9. Generate or validate student code
+  let finalStudentCode;
+  if (customCode && typeof customCode === "string" && customCode.trim().length > 0) {
+    const trimmedCode = customCode.trim().toUpperCase();
+    const existingStudentWithCode = await studentRepository.findStudentByCode(trimmedCode);
+    if (existingStudentWithCode) {
+      const error = new Error(`Student code "${trimmedCode}" is already taken`);
+      error.statusCode = 409;
+      throw error;
+    }
+    finalStudentCode = trimmedCode;
+  } else {
+    finalStudentCode = await generateStudentCode();
+  }
 
   // 10. Prepare payloads
   const userData = {
@@ -122,15 +138,18 @@ async function registerStudent(inputData) {
   };
 
   const studentData = {
-    studentCode,
+    studentCode: finalStudentCode,
     dob: parsedDob,
     address: normalizedAddress,
   };
 
+  const enrollmentData = batchId && Number(batchId) > 0 ? { batchId: Number(batchId) } : null;
+
   // 11. Create User and Student records atomically
-  const { user, student } = await studentRepository.createStudentWithUser({
+  const { user, student, enrollment } = await studentRepository.createStudentWithUser({
     userData,
     studentData,
+    enrollmentData,
   });
 
   // 12. Generate access token

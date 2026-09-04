@@ -29,7 +29,7 @@ async function findStudentByCode(studentCode) {
  * @param {object} params.studentData
  * @returns {Promise<{user: object, student: object}>}
  */
-async function createStudentWithUser({ userData, studentData }) {
+async function createStudentWithUser({ userData, studentData, enrollmentData }) {
   return await prisma.$transaction(
     async (tx) => {
       const user = await tx.user.create({
@@ -43,7 +43,19 @@ async function createStudentWithUser({ userData, studentData }) {
         },
       });
 
-      return { user, student };
+      let enrollment = null;
+      if (enrollmentData && enrollmentData.batchId) {
+        enrollment = await tx.enrollment.create({
+          data: {
+            studentId: student.studentId,
+            batchId: Number(enrollmentData.batchId),
+            accessStatus: enrollmentData.accessStatus || "OPEN",
+            status: enrollmentData.status || "ACTIVE",
+          },
+        });
+      }
+
+      return { user, student, enrollment };
     },
     { maxWait: 10000, timeout: 20000 }
   );
