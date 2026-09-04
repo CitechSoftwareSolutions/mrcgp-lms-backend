@@ -3,11 +3,14 @@ const cors = require("cors");
 const courseRoutes = require("./routes/course.route");
 const paymentRoute = require("./routes/payment.route");
 const discountRoute = require("./routes/discount.route");
+const batchRoutes = require("./routes/batch.route");
+const materialRoutes = require("./routes/material.route");
 
 const app = express();
 
 app.use(cors());
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 app.get("/", (req, res) => {
   res.json({ message: "MRCGP LMS API is running" });
@@ -17,7 +20,8 @@ app.get("/", (req, res) => {
 app.use("/api/courses", courseRoutes);
 app.use("/api/payments", paymentRoute);
 app.use("/api/discount-offers", discountRoute);
-
+app.use("/api/batches", batchRoutes);
+app.use("/api/materials", materialRoutes);
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {
   const statusCode = err.statusCode || 500;
@@ -41,6 +45,7 @@ app.use((err, req, res, next) => {
 
   res.status(statusCode).json(response);
 });
+
 
 module.exports = app;
 

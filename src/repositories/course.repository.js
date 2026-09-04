@@ -11,6 +11,90 @@ async function createCourse(courseData) {
   });
 }
 
+/**
+ * Retrieve courses matching query filters and ordering
+ * @param {object} options
+ * @param {object} [options.where]
+ * @param {object} [options.orderBy]
+ * @returns {Promise<Array<object>>}
+ */
+async function getCourses({ where = {}, orderBy = { createdAt: "desc" } } = {}) {
+  return await prisma.course.findMany({
+    where,
+    orderBy,
+  });
+}
+
+/**
+ * Retrieve a single course by its ID
+ * @param {number} courseId
+ * @returns {Promise<object|null>}
+ */
+async function getCourseById(courseId) {
+  return await prisma.course.findUnique({
+    where: {
+      courseId,
+    },
+  });
+}
+
+/**
+ * Update an existing course record
+ * @param {number} courseId
+ * @param {object} courseData
+ * @returns {Promise<object>}
+ */
+async function updateCourse(courseId, courseData) {
+  return await prisma.course.update({
+    where: {
+      courseId,
+    },
+    data: courseData,
+  });
+}
+
+/**
+ * Delete a course by ID
+ * @param {number} courseId
+ * @returns {Promise<object>}
+ */
+async function deleteCourse(courseId) {
+  return await prisma.course.delete({
+    where: {
+      courseId,
+    },
+  });
+}
+
+/**
+ * Get course with counts of related dependent records
+ * @param {number} courseId
+ * @returns {Promise<object|null>}
+ */
+async function getCourseWithDependencyCounts(courseId) {
+  return await prisma.course.findUnique({
+    where: { courseId },
+    select: {
+      courseId: true,
+      courseName: true,
+      _count: {
+        select: {
+          batches: true,
+          modules: true,
+          questionBank: true,
+          paymentPlans: true,
+          lecturerAssignments: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   createCourse,
+  getCourses,
+  getCourseById,
+  updateCourse,
+  deleteCourse,
+  getCourseWithDependencyCounts,
 };
