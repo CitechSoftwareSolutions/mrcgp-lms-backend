@@ -164,16 +164,57 @@ function authorizeRoles(...allowedRoles) {
   };
 }
 
+/**
+ * Resource-level authorization: Allows ADMIN or the specific owner STUDENT
+ * @param {string} [idParamKey="id"] Name of route parameter representing student ID
+ */
+function requireSelfOrAdmin(idParamKey = "id") {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    // Administrators have universal access
+    if (req.user.role === "ADMIN") {
+      return next();
+    }
+
+    const targetId = parseInt(req.params[idParamKey], 10);
+
+    // If requesting user is a student, verify student ID ownership
+    if (
+      req.user.role === "STUDENT" &&
+      req.user.studentId &&
+      !isNaN(targetId) &&
+      req.user.studentId === targetId
+    ) {
+      return next();
+    }
+
+    return res.status(403).json({
+      success: false,
+      message: "Access denied: insufficient permissions to access this resource",
+    });
+  };
+}
+
 module.exports = {
   authenticateToken,
   authenticate: authenticateToken,
   authorizeRoles,
   authorize: authorizeRoles,
   requireAdmin: authorizeRoles("ADMIN"),
+  requireStudent: authorizeRoles("STUDENT"),
+  requireInstructor: authorizeRoles("INSTRUCTOR"),
+  requireAdminOrInstructor: authorizeRoles("ADMIN", "INSTRUCTOR"),
+  requireSelfOrAdmin,
   verifyToken,
   verifyRefreshToken,
   createToken,
   generateTokenPair,
   ACCESS_TOKEN_EXPIRY,
   REFRESH_TOKEN_EXPIRY,
-};
+};

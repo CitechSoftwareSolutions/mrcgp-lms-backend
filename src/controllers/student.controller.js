@@ -171,10 +171,267 @@ async function deleteStudent(req, res, next) {
   }
 }
 
+/**
+ * Controller to assign an individual student to a batch
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function assignStudentToBatch(req, res, next) {
+  try {
+    const enrollment = await studentService.assignStudentToBatch(req.params.id, req.body, req.user);
+
+    return res.status(201).json({
+      success: true,
+      message: "Student assigned to batch successfully",
+      data: enrollment,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        message: "Student is already assigned to this batch",
+      });
+    }
+
+    console.error("Error assigning student to batch:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while assigning student to batch",
+    });
+  }
+}
+
+/**
+ * Controller to bulk assign multiple students to a batch
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function bulkAssignStudentsToBatch(req, res, next) {
+  try {
+    const result = await studentService.bulkAssignStudentsToBatch(req.body, req.user);
+
+    return res.status(201).json({
+      success: true,
+      message: "Students bulk assigned to batch successfully",
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        message: "Conflict: One or more students are already assigned to this batch",
+      });
+    }
+
+    console.error("Error bulk assigning students to batch:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while bulk assigning students to batch",
+    });
+  }
+}
+
+/**
+ * Controller to get all batch enrollments for a student
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getStudentBatches(req, res, next) {
+  try {
+    const data = await studentService.getStudentBatches(req.params.id, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: "Student batches fetched successfully",
+      data,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error fetching student batches:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while fetching student batches",
+    });
+  }
+}
+
+/**
+ * Controller to update student batch enrollment (give/block LMS access or update status)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function updateStudentBatchEnrollment(req, res, next) {
+  try {
+    const updatedEnrollment = await studentService.updateStudentBatchEnrollment(
+      req.params.id,
+      req.params.batchId,
+      req.body,
+      req.user
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Student batch enrollment updated successfully",
+      data: updatedEnrollment,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error updating student batch enrollment:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while updating student batch enrollment",
+    });
+  }
+}
+
+/**
+ * Controller to unenroll a student from a batch
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function removeStudentFromBatch(req, res, next) {
+  try {
+    const result = await studentService.removeStudentFromBatch(req.params.id, req.params.batchId, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: "Student unassigned from batch successfully",
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error removing student from batch:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while removing student from batch",
+    });
+  }
+}
+
+/**
+ * Controller to transfer a student between course batches
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function transferStudentBatch(req, res, next) {
+  try {
+    const result = await studentService.transferStudentBatch(req.params.id, req.body, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: "Student transferred to new batch successfully",
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        message: "Student is already enrolled in the target batch",
+      });
+    }
+
+    console.error("Error transferring student batch:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while transferring student batch",
+    });
+  }
+}
+
+/**
+ * Controller to formally unenroll a student with reason and status change/deletion
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function unenrollStudentFromBatch(req, res, next) {
+  try {
+    const result = await studentService.unenrollStudentFromBatch(
+      req.params.id,
+      req.params.batchId,
+      req.body,
+      req.user
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Student unenrolled from batch successfully",
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error unenrolling student from batch:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while unenrolling student from batch",
+    });
+  }
+}
+
 module.exports = {
   registerStudent,
   getStudents,
   getStudentById,
   updateStudent,
   deleteStudent,
+  assignStudentToBatch,
+  bulkAssignStudentsToBatch,
+  getStudentBatches,
+  updateStudentBatchEnrollment,
+  removeStudentFromBatch,
+  transferStudentBatch,
+  unenrollStudentFromBatch,
 };
+
+
