@@ -461,7 +461,7 @@ async function runMasterRegressionTests() {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
       const dataActive = await resActive.json();
-      if (resActive.status !== 200 || !dataActive.data.every((s) => s.user.status === "ACTIVE")) {
+      if (resActive.status !== 200 || !dataActive.data || !dataActive.data.every((s) => s.user?.status === "ACTIVE")) {
         throw new Error("Active status filter returned non-active students");
       }
 
@@ -469,7 +469,7 @@ async function runMasterRegressionTests() {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
       const dataInactive = await resInactive.json();
-      if (resInactive.status !== 200 || !dataInactive.data.some((s) => s.user.userId === inactiveDoctor.userId)) {
+      if (resInactive.status !== 200 || !dataInactive.data || !dataInactive.data.some((s) => s.user?.userId === inactiveDoctor.userId)) {
         throw new Error("Inactive status filter failed to return inactive doctor");
       }
     });
