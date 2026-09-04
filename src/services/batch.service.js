@@ -2,6 +2,7 @@ const batchRepository = require("../repositories/batch.repository");
 
 const ALLOWED_ACCESS_STATUSES = ["OPEN", "CLOSED"];
 const ALLOWED_BATCH_STATUSES = ["ACTIVE", "INACTIVE", "COMPLETED"];
+const ALLOWED_BATCH_TYPES = ["CORE_THEORY", "RAPID_REVISION"];
 
 /**
  * Validate and create a new batch (LMS-BATCH-01)
@@ -18,6 +19,7 @@ async function createBatch(inputData) {
   const {
     courseId,
     batchName,
+    batchType,
     startDate,
     endDate,
     capacity,
@@ -61,7 +63,26 @@ async function createBatch(inputData) {
   }
   const normalizedBatchName = batchName.trim();
 
-  // 4. Validate startDate
+  // 4. Validate batchType
+  if (
+    batchType === undefined ||
+    batchType === null ||
+    typeof batchType !== "string" ||
+    batchType.trim().length === 0
+  ) {
+    const error = new Error("batchType must be CORE_THEORY or RAPID_REVISION");
+    error.statusCode = 400;
+    throw error;
+  }
+  const upperBatchType = batchType.trim().toUpperCase();
+  if (!ALLOWED_BATCH_TYPES.includes(upperBatchType)) {
+    const error = new Error("batchType must be CORE_THEORY or RAPID_REVISION");
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalizedBatchType = upperBatchType;
+
+  // 5. Validate startDate
   let normalizedStartDate = null;
   if (startDate !== undefined && startDate !== null && startDate !== "") {
     const parsedStart = new Date(startDate);
@@ -73,7 +94,7 @@ async function createBatch(inputData) {
     normalizedStartDate = parsedStart;
   }
 
-  // 5. Validate endDate
+  // 6. Validate endDate
   let normalizedEndDate = null;
   if (endDate !== undefined && endDate !== null && endDate !== "") {
     const parsedEnd = new Date(endDate);
@@ -85,8 +106,35 @@ async function createBatch(inputData) {
     normalizedEndDate = parsedEnd;
   }
 
-  // 6. Validate date order (endDate should not precede startDate)
+  // 7. Validate temporal constraints (present or future dates; no past dates)
+  const now = new Date();
+  const startOfTodayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+  const startOfTodayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const earliestAllowedDate = new Date(Math.min(startOfTodayUtc.getTime(), startOfTodayLocal.getTime()));
+
+  if (normalizedStartDate && normalizedStartDate < earliestAllowedDate) {
+    const error = new Error("Start date cannot be in the past");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (normalizedEndDate && normalizedEndDate < earliestAllowedDate) {
+    const error = new Error("End date cannot be in the past");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 8. Validate date relationship (endDate must be strictly after startDate)
   if (normalizedStartDate && normalizedEndDate) {
+    const startDay = normalizedStartDate.toISOString().slice(0, 10);
+    const endDay = normalizedEndDate.toISOString().slice(0, 10);
+
+    if (endDay === startDay || normalizedEndDate.getTime() === normalizedStartDate.getTime()) {
+      const error = new Error("End date cannot be the same as start date");
+      error.statusCode = 400;
+      throw error;
+    }
+
     if (normalizedEndDate < normalizedStartDate) {
       const error = new Error("End date cannot be earlier than start date");
       error.statusCode = 400;
@@ -154,6 +202,7 @@ async function createBatch(inputData) {
   const batchPayload = {
     courseId: numericCourseId,
     batchName: normalizedBatchName,
+    batchType: normalizedBatchType,
     startDate: normalizedStartDate,
     endDate: normalizedEndDate,
     capacity: normalizedCapacity,
@@ -173,6 +222,7 @@ async function getBatches(queryParams = {}) {
   const {
     search,
     courseId,
+    batchType,
     status,
     accessStatus,
     minCapacity,
@@ -203,7 +253,23 @@ async function getBatches(queryParams = {}) {
     where.courseId = Number(courseId);
   }
 
-  // 3. Filter by status
+  // 3. Filter by batchType
+  if (batchType !== undefined && batchType !== null && batchType !== "") {
+    if (typeof batchType !== "string") {
+      const error = new Error(`Invalid batchType. Allowed values are: ${ALLOWED_BATCH_TYPES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperBatchType = batchType.trim().toUpperCase();
+    if (!ALLOWED_BATCH_TYPES.includes(upperBatchType)) {
+      const error = new Error(`Invalid batchType. Allowed values are: ${ALLOWED_BATCH_TYPES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.batchType = upperBatchType;
+  }
+
+  // 4. Filter by status
   if (status !== undefined && status !== null && status !== "") {
     if (typeof status !== "string") {
       const error = new Error(`Invalid batch status. Allowed values are: ${ALLOWED_BATCH_STATUSES.join(", ")}`);
@@ -219,7 +285,7 @@ async function getBatches(queryParams = {}) {
     where.status = upperStatus;
   }
 
-  // 4. Filter by accessStatus
+  // 5. Filter by accessStatus
   if (accessStatus !== undefined && accessStatus !== null && accessStatus !== "") {
     if (typeof accessStatus !== "string") {
       const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ACCESS_STATUSES.join(", ")}`);
@@ -235,7 +301,7 @@ async function getBatches(queryParams = {}) {
     where.accessStatus = upperAccess;
   }
 
-  // 5. Filter by capacity range (minCapacity / maxCapacity)
+  // 6. Filter by capacity range (minCapacity / maxCapacity)
   let numMinCapacity;
   let numMaxCapacity;
 
@@ -269,7 +335,7 @@ async function getBatches(queryParams = {}) {
     if (numMaxCapacity !== undefined) where.capacity.lte = numMaxCapacity;
   }
 
-  // 6. Filter by startDate range (startDateFrom / startDateTo)
+  // 7. Filter by startDate range (startDateFrom / startDateTo)
   let parsedStartDateFrom;
   let parsedStartDateTo;
 
@@ -303,7 +369,7 @@ async function getBatches(queryParams = {}) {
     if (parsedStartDateTo) where.startDate.lte = parsedStartDateTo;
   }
 
-  // 7. Sorting validation
+  // 8. Sorting validation
   const ALLOWED_SORT_FIELDS = ["createdAt", "batchName", "startDate", "endDate", "capacity", "courseId"];
   const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
@@ -543,6 +609,7 @@ module.exports = {
   deleteBatch,
   ALLOWED_ACCESS_STATUSES,
   ALLOWED_BATCH_STATUSES,
+  ALLOWED_BATCH_TYPES,
   ALLOWED_ENROLLMENT_ACCESS_STATUSES,
   ALLOWED_ENROLLMENT_STATUSES,
 };
