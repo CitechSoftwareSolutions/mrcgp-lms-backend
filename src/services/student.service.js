@@ -1,5 +1,6 @@
 const bcrypt = require("bcryptjs");
 const studentRepository = require("../repositories/student.repository");
+const emailService = require("./email.service");
 const { createToken } = require("../middleware/auth.middleware");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -167,7 +168,20 @@ async function registerStudent(inputData) {
   };
   const accessToken = createToken(tokenPayload);
 
-  // 13. Return sanitized response
+  // 13. Dispatch welcome onboarding email with login credentials
+  let emailDelivery = { sent: false };
+  try {
+    emailDelivery = await emailService.sendStudentWelcomeEmail({
+      to: user.email,
+      fullName: user.fullName,
+      studentCode: student.studentCode,
+      initialPassword: password,
+    });
+  } catch (emailErr) {
+    console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
+  }
+
+  // 14. Return sanitized response
   return {
     user: {
       userId: user.userId,
@@ -185,6 +199,7 @@ async function registerStudent(inputData) {
       address: student.address,
     },
     accessToken,
+    emailDelivery,
   };
 }
 

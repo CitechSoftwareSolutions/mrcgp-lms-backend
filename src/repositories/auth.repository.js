@@ -65,7 +65,21 @@ async function findUserByIdWithProfile(userId) {
   });
 }
 
+/**
+ * Update user password hash
+ * @param {number} userId
+ * @param {string} passwordHash
+ * @returns {Promise<object>}
+ */
+async function updateUserPassword(userId, passwordHash) {
+  return await prisma.user.update({
+    where: { userId },
+    data: { passwordHash },
+  });
+}
+
 module.exports = {
   findUserByEmailWithProfile,
   findUserByIdWithProfile,
+  updateUserPassword,
 };

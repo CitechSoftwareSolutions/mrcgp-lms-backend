@@ -19,6 +19,13 @@ module.exports = {
     },
   },
   MAX_FILE_SIZE_MB: parseInt(process.env.MAX_FILE_SIZE_MB || "50", 10),
+  FRONTEND_URL: process.env.FRONTEND_URL || "http://localhost:3000",
+  SMTP: {
+    HOST: process.env.SMTP_HOST,
+    PORT: parseInt(process.env.SMTP_PORT || "587", 10),
+    USER: process.env.SMTP_USER,
+    PASS: process.env.SMTP_PASS,
+    FROM: process.env.EMAIL_FROM || "MRCGP LMS <no-reply@mrcgplms.com>",
+    SECURE: process.env.SMTP_SECURE === "true",
+  },
 };
-
-

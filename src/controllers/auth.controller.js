@@ -116,9 +116,136 @@ async function logout(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle first-time student password change & login
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function firstTimePasswordReset(req, res, next) {
+  try {
+    const data = await authService.firstTimePasswordReset(req.body);
+
+    return res.status(200).json({
+      success: true,
+      message: "Password updated successfully. Welcome!",
+      data,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error during first-time password reset:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error during password reset",
+    });
+  }
+}
+
+/**
+ * Controller to handle forgot password request
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function forgotPassword(req, res, next) {
+  try {
+    const { email } = req.body || {};
+    const result = await authService.requestPasswordReset(email);
+
+    return res.status(200).json({
+      success: true,
+      message: result.message,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error during forgot password request:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error during password reset request",
+    });
+  }
+}
+
+/**
+ * Controller to verify 6-digit OTP
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function verifyOtp(req, res, next) {
+  try {
+    const data = await authService.verifyPasswordResetOtp(req.body);
+
+    return res.status(200).json({
+      success: true,
+      message: data.message,
+      resetToken: data.resetToken,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error during OTP verification:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error during OTP verification",
+    });
+  }
+}
+
+/**
+ * Controller to handle password reset submission
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function resetPassword(req, res, next) {
+  try {
+    const result = await authService.resetPassword(req.body);
+
+    return res.status(200).json({
+      success: true,
+      message: result.message,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error during password reset:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error during password reset",
+    });
+  }
+}
+
 module.exports = {
   login,
   refreshToken,
   getMe,
   logout,
+  firstTimePasswordReset,
+  forgotPassword,
+  verifyOtp,
+  resetPassword,
 };

@@ -16,8 +16,11 @@ const {
 
 const router = express.Router();
 
-// POST /api/students/register - Public student/doctor registration
+// POST /api/students/register - Public/Admin student registration
 router.post("/register", studentController.registerStudent);
+
+// POST /api/students - Admin student creation
+router.post("/", authenticateToken, requireAdmin, studentController.registerStudent);
 
 // POST /api/students/batches/bulk-assign - Bulk assign multiple students to a batch (ADMIN only)
 router.post(
