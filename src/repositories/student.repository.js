@@ -163,14 +163,68 @@ async function findStudentById(studentId) {
               batchName: true,
               startDate: true,
               endDate: true,
+              capacity: true,
+              accessStatus: true,
+              status: true,
               courseId: true,
               course: {
                 select: {
                   courseId: true,
                   courseName: true,
+                  description: true,
+                  price: true,
                   durationWeeks: true,
+                  status: true,
                 },
               },
+            },
+          },
+          payments: {
+            select: {
+              paymentId: true,
+              amount: true,
+              paymentMethod: true,
+              transactionRef: true,
+              status: true,
+              paidAt: true,
+            },
+            orderBy: { paidAt: "desc" },
+          },
+          paymentInstallments: {
+            select: {
+              installmentId: true,
+              installmentNo: true,
+              dueDate: true,
+              amountDue: true,
+              status: true,
+              paymentId: true,
+              plan: {
+                select: {
+                  planId: true,
+                  planName: true,
+                  totalAmount: true,
+                  numInstallments: true,
+                },
+              },
+            },
+            orderBy: { installmentNo: "asc" },
+          },
+        },
+      },
+      examEligibilities: {
+        select: {
+          eligibilityId: true,
+          examId: true,
+          isEligible: true,
+          method: true,
+          updatedAt: true,
+          exam: {
+            select: {
+              examId: true,
+              title: true,
+              examType: true,
+              passMarks: true,
+              totalMarks: true,
             },
           },
         },

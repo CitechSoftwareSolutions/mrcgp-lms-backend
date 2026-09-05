@@ -143,7 +143,13 @@ async function registerStudent(inputData) {
     address: normalizedAddress,
   };
 
-  const enrollmentData = batchId && Number(batchId) > 0 ? { batchId: Number(batchId) } : null;
+  let enrollmentData = null;
+  if (batchId && Number(batchId) > 0) {
+    const existingBatch = await studentRepository.findBatchById(Number(batchId));
+    if (existingBatch) {
+      enrollmentData = { batchId: Number(batchId) };
+    }
+  }
 
   // 11. Create User and Student records atomically
   const { user, student, enrollment } = await studentRepository.createStudentWithUser({
