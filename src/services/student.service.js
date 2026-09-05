@@ -1,0 +1,1072 @@
+const bcrypt = require("bcryptjs");
+const studentRepository = require("../repositories/student.repository");
+const { createToken } = require("../middleware/auth.middleware");
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const BCRYPT_SALT_ROUNDS = 10;
+const ALLOWED_USER_STATUSES = ["ACTIVE", "INACTIVE", "PENDING"];
+const ALLOWED_SORT_FIELDS = ["createdAt", "fullName", "email", "studentCode"];
+const ALLOWED_SORT_ORDERS = ["asc", "desc"];
+
+/**
+ * Generate a unique student code in the format STU-YYYY-XXXXX
+ * @returns {Promise<string>}
+ */
+async function generateStudentCode() {
+  const currentYear = new Date().getFullYear();
+  let unique = false;
+  let candidateCode = "";
+
+  while (!unique) {
+    const randomDigits = Math.floor(10000 + Math.random() * 90000);
+    candidateCode = `STU-${currentYear}-${randomDigits}`;
+
+    const existing = await studentRepository.findStudentByCode(candidateCode);
+    if (!existing) {
+      unique = true;
+    }
+  }
+
+  return candidateCode;
+}
+
+/**
+ * Validate and register a new student (doctor)
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function registerStudent(inputData) {
+  if (!inputData || typeof inputData !== "object") {
+    const error = new Error("Request body is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const { fullName, email, password, phone, dob, address, country, studentCode: customCode, batchId } = inputData;
+
+  // 1. Validate fullName
+  if (!fullName || typeof fullName !== "string" || fullName.trim().length < 2) {
+    const error = new Error("Full name is required and must be at least 2 characters long");
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalizedFullName = fullName.trim();
+
+  // 2. Validate email
+  if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+    const error = new Error("A valid email address is required");
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+
+  // 3. Validate password
+  if (!password || typeof password !== "string" || password.length < 8) {
+    const error = new Error("Password is required and must be at least 8 characters long");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 4. Validate optional phone
+  let normalizedPhone = null;
+  if (phone !== undefined && phone !== null && typeof phone === "string") {
+    const trimmedPhone = phone.trim();
+    if (trimmedPhone.length > 0) {
+      normalizedPhone = trimmedPhone;
+    }
+  }
+
+  // 5. Validate optional DOB
+  let parsedDob = null;
+  if (dob !== undefined && dob !== null && dob !== "") {
+    const dateObj = new Date(dob);
+    if (isNaN(dateObj.getTime())) {
+      const error = new Error("Invalid date of birth format. Please provide a valid date");
+      error.statusCode = 400;
+      throw error;
+    }
+    parsedDob = dateObj;
+  }
+
+  // 6. Validate optional address and country
+  let normalizedAddress = null;
+  const addressParts = [];
+  if (address && typeof address === "string" && address.trim().length > 0) {
+    addressParts.push(address.trim());
+  }
+  if (country && typeof country === "string" && country.trim().length > 0) {
+    addressParts.push(country.trim());
+  }
+  if (addressParts.length > 0) {
+    normalizedAddress = addressParts.join(", ");
+  }
+
+  // 7. Check for duplicate email
+  const existingUser = await studentRepository.findUserByEmail(normalizedEmail);
+  if (existingUser) {
+    const error = new Error("An account with this email address already exists");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 8. Hash password
+  const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+
+  // 9. Generate or validate student code
+  let finalStudentCode;
+  if (customCode && typeof customCode === "string" && customCode.trim().length > 0) {
+    const trimmedCode = customCode.trim().toUpperCase();
+    const existingStudentWithCode = await studentRepository.findStudentByCode(trimmedCode);
+    if (existingStudentWithCode) {
+      const error = new Error(`Student code "${trimmedCode}" is already taken`);
+      error.statusCode = 409;
+      throw error;
+    }
+    finalStudentCode = trimmedCode;
+  } else {
+    finalStudentCode = await generateStudentCode();
+  }
+
+  // 10. Prepare payloads
+  const userData = {
+    fullName: normalizedFullName,
+    email: normalizedEmail,
+    phone: normalizedPhone,
+    passwordHash,
+    role: "STUDENT",
+    status: "ACTIVE",
+  };
+
+  const studentData = {
+    studentCode: finalStudentCode,
+    dob: parsedDob,
+    address: normalizedAddress,
+  };
+
+  let enrollmentData = null;
+  if (batchId && Number(batchId) > 0) {
+    const existingBatch = await studentRepository.findBatchById(Number(batchId));
+    if (existingBatch) {
+      enrollmentData = { batchId: Number(batchId) };
+    }
+  }
+
+  // 11. Create User and Student records atomically
+  const { user, student, enrollment } = await studentRepository.createStudentWithUser({
+    userData,
+    studentData,
+    enrollmentData,
+  });
+
+  // 12. Generate access token
+  const tokenPayload = {
+    userId: user.userId,
+    email: user.email,
+    role: user.role,
+    studentId: student.studentId,
+  };
+  const accessToken = createToken(tokenPayload);
+
+  // 13. Return sanitized response
+  return {
+    user: {
+      userId: user.userId,
+      fullName: user.fullName,
+      email: user.email,
+      phone: user.phone,
+      role: user.role,
+      status: user.status,
+      createdAt: user.createdAt,
+    },
+    student: {
+      studentId: student.studentId,
+      studentCode: student.studentCode,
+      dob: student.dob,
+      address: student.address,
+    },
+    accessToken,
+  };
+}
+
+/**
+ * Get paginated, searched, and filtered list of students
+ * @param {object} queryParams
+ * @returns {Promise<object>}
+ */
+async function getStudents(queryParams = {}) {
+  const {
+    search,
+    status,
+    batchId,
+    courseId,
+    page = 1,
+    limit = 10,
+    sortBy = "createdAt",
+    sortOrder = "desc",
+  } = queryParams;
+
+  // 1. Sanitize pagination parameters
+  const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+  const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
+  const skip = (parsedPage - 1) * parsedLimit;
+
+  // 2. Build where clause
+  const where = {};
+
+  // Search filter (fullName, email, phone, studentCode)
+  if (search && typeof search === "string" && search.trim().length > 0) {
+    const term = search.trim();
+    where.OR = [
+      { studentCode: { contains: term, mode: "insensitive" } },
+      { user: { fullName: { contains: term, mode: "insensitive" } } },
+      { user: { email: { contains: term, mode: "insensitive" } } },
+      { user: { phone: { contains: term, mode: "insensitive" } } },
+    ];
+  }
+
+  // User status filter
+  if (status && typeof status === "string") {
+    const upperStatus = status.trim().toUpperCase();
+    if (ALLOWED_USER_STATUSES.includes(upperStatus)) {
+      where.user = {
+        ...(where.user || {}),
+        status: upperStatus,
+      };
+    } else {
+      const error = new Error(`Invalid status filter. Allowed values: ${ALLOWED_USER_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // Batch ID filter
+  if (batchId !== undefined && batchId !== null && batchId !== "") {
+    const parsedBatchId = parseInt(batchId, 10);
+    if (isNaN(parsedBatchId) || parsedBatchId <= 0) {
+      const error = new Error("batchId must be a valid positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.enrollments = {
+      some: {
+        batchId: parsedBatchId,
+      },
+    };
+  }
+
+  // Course ID filter
+  if (courseId !== undefined && courseId !== null && courseId !== "") {
+    const parsedCourseId = parseInt(courseId, 10);
+    if (isNaN(parsedCourseId) || parsedCourseId <= 0) {
+      const error = new Error("courseId must be a valid positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.enrollments = {
+      ...(where.enrollments || {}),
+      some: {
+        ...(where.enrollments?.some || {}),
+        batch: {
+          courseId: parsedCourseId,
+        },
+      },
+    };
+  }
+
+  // 3. Build sorting
+  const normalizedSortBy = ALLOWED_SORT_FIELDS.includes(sortBy) ? sortBy : "createdAt";
+  const normalizedSortOrder = ALLOWED_SORT_ORDERS.includes(sortOrder?.toLowerCase()) ? sortOrder.toLowerCase() : "desc";
+
+  let orderBy;
+  if (normalizedSortBy === "studentCode") {
+    orderBy = { studentCode: normalizedSortOrder };
+  } else {
+    orderBy = { user: { [normalizedSortBy]: normalizedSortOrder } };
+  }
+
+  // 4. Concurrently fetch students and count total matching
+  const [students, total] = await Promise.all([
+    studentRepository.findStudents({ where, skip, take: parsedLimit, orderBy }),
+    studentRepository.countStudents({ where }),
+  ]);
+
+  const totalPages = Math.ceil(total / parsedLimit);
+
+  return {
+    students,
+    pagination: {
+      total,
+      page: parsedPage,
+      limit: parsedLimit,
+      totalPages,
+      hasNextPage: parsedPage < totalPages,
+      hasPrevPage: parsedPage > 1,
+    },
+  };
+}
+
+/**
+ * Get detailed student profile by ID
+ * @param {string|number} idParam
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function getStudentById(idParam, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const student = await studentRepository.findStudentById(studentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // Authorization: Student can only view their own profile; Admin/Instructor can view any
+  if (
+    requestingUser &&
+    requestingUser.role === "STUDENT" &&
+    requestingUser.studentId !== student.studentId &&
+    requestingUser.userId !== student.userId
+  ) {
+    const error = new Error("Access denied: You can only view your own student profile");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  return student;
+}
+
+/**
+ * Update student profile data and linked user record
+ * @param {string|number} idParam
+ * @param {object} inputData
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function updateStudent(idParam, inputData, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (!inputData || typeof inputData !== "object") {
+    const error = new Error("Request body is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingStudent = await studentRepository.findStudentById(studentId);
+  if (!existingStudent) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // Authorization: Student can only update their own profile; Admin can update any; Instructor cannot modify
+  if (!requestingUser) {
+    const error = new Error("Authentication required");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  if (requestingUser.role === "STUDENT") {
+    if (
+      requestingUser.studentId !== existingStudent.studentId &&
+      requestingUser.userId !== existingStudent.userId
+    ) {
+      const error = new Error("Access denied: You can only update your own student profile");
+      error.statusCode = 403;
+      throw error;
+    }
+  } else if (requestingUser.role === "INSTRUCTOR") {
+    const error = new Error("Access denied: Instructors are not permitted to modify student accounts");
+    error.statusCode = 403;
+    throw error;
+  } else if (requestingUser.role !== "ADMIN") {
+    const error = new Error("Access denied: Insufficient permissions");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const { fullName, email, password, phone, profileImage, status, dob, address } = inputData;
+  const userData = {};
+  const studentData = {};
+
+  // 1. Full name
+  if (fullName !== undefined) {
+    if (typeof fullName !== "string" || fullName.trim().length < 2) {
+      const error = new Error("Full name must be at least 2 characters long");
+      error.statusCode = 400;
+      throw error;
+    }
+    userData.fullName = fullName.trim();
+  }
+
+  // 2. Email update
+  if (email !== undefined) {
+    if (typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
+      const error = new Error("A valid email address is required");
+      error.statusCode = 400;
+      throw error;
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail !== existingStudent.user.email) {
+      const duplicateUser = await studentRepository.findUserByEmail(normalizedEmail);
+      if (duplicateUser && duplicateUser.userId !== existingStudent.userId) {
+        const error = new Error("An account with this email address already exists");
+        error.statusCode = 409;
+        throw error;
+      }
+      userData.email = normalizedEmail;
+    }
+  }
+
+  // 3. Password update
+  if (password !== undefined) {
+    if (typeof password !== "string" || password.length < 8) {
+      const error = new Error("Password must be at least 8 characters long");
+      error.statusCode = 400;
+      throw error;
+    }
+    userData.passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+  }
+
+  // 4. Phone
+  if (phone !== undefined) {
+    userData.phone = typeof phone === "string" && phone.trim().length > 0 ? phone.trim() : null;
+  }
+
+  // 5. Profile Image
+  if (profileImage !== undefined) {
+    userData.profileImage = typeof profileImage === "string" && profileImage.trim().length > 0 ? profileImage.trim() : null;
+  }
+
+  // 6. Status update (Admin only)
+  if (status !== undefined) {
+    if (requestingUser.role !== "ADMIN") {
+      const error = new Error("Access denied: Only administrators can modify account status");
+      error.statusCode = 403;
+      throw error;
+    }
+    const upperStatus = typeof status === "string" ? status.trim().toUpperCase() : "";
+    if (!ALLOWED_USER_STATUSES.includes(upperStatus)) {
+      const error = new Error(`Invalid status. Allowed values: ${ALLOWED_USER_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    userData.status = upperStatus;
+  }
+
+  // 7. DOB
+  if (dob !== undefined) {
+    if (dob === null || dob === "") {
+      studentData.dob = null;
+    } else {
+      const dateObj = new Date(dob);
+      if (isNaN(dateObj.getTime())) {
+        const error = new Error("Invalid date of birth format. Please provide a valid date");
+        error.statusCode = 400;
+        throw error;
+      }
+      studentData.dob = dateObj;
+    }
+  }
+
+  // 8. Address
+  if (address !== undefined) {
+    studentData.address = typeof address === "string" && address.trim().length > 0 ? address.trim() : null;
+  }
+
+  return await studentRepository.updateStudent({
+    studentId,
+    userId: existingStudent.userId,
+    userData,
+    studentData,
+  });
+}
+
+/**
+ * Delete a student record and associated user account
+ * @param {string|number} idParam
+ * @returns {Promise<object>}
+ */
+async function deleteStudent(idParam) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingStudent = await studentRepository.findStudentById(studentId);
+  if (!existingStudent) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  await studentRepository.deleteStudentById(studentId, existingStudent.userId);
+
+  return {
+    studentId: existingStudent.studentId,
+    studentCode: existingStudent.studentCode,
+    fullName: existingStudent.user?.fullName,
+    email: existingStudent.user?.email,
+  };
+}
+
+/**
+ * Assign an individual student to a course batch
+ * @param {string|number} idParam
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function assignStudentToBatch(idParam, payload, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const batchId = parseInt(payload.batchId, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 1. Verify student exists and is active
+  const student = await studentRepository.findStudentById(studentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (student.user?.status !== "ACTIVE") {
+    const error = new Error(`Cannot assign batch to student with account status: ${student.user?.status || "UNKNOWN"}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 2. Verify batch exists and is active/open
+  const batch = await studentRepository.findBatchById(batchId);
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (batch.status !== "ACTIVE") {
+    const error = new Error(`Cannot enroll into batch with status: ${batch.status}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (batch.accessStatus !== "OPEN") {
+    const error = new Error("Cannot enroll into batch whose registration access is CLOSED");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 3. Verify batch capacity
+  const currentEnrollmentCount = await studentRepository.countBatchEnrollments(batchId, ["ACTIVE", "SUSPENDED"]);
+  if (currentEnrollmentCount >= batch.capacity) {
+    const error = new Error(`Batch capacity of ${batch.capacity} students has been reached`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 4. Check for duplicate enrollment
+  const existingEnrollment = await studentRepository.findEnrollment(studentId, batchId);
+  if (existingEnrollment) {
+    const error = new Error("Student is already enrolled in this batch");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 5. Create enrollment
+  const accessStatus = payload.accessStatus || "OPEN";
+  const status = payload.status || "ACTIVE";
+
+  const enrollment = await studentRepository.createEnrollment({
+    studentId,
+    batchId,
+    accessStatus,
+    status,
+  });
+
+  return enrollment;
+}
+
+/**
+ * Bulk assign multiple students to a batch
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function bulkAssignStudentsToBatch(payload, requestingUser) {
+  const batchId = parseInt(payload.batchId, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const rawStudentIds = Array.isArray(payload.studentIds) ? payload.studentIds : [];
+  const uniqueStudentIds = [...new Set(rawStudentIds.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id) && id > 0))];
+
+  if (uniqueStudentIds.length === 0) {
+    const error = new Error("studentIds must contain at least one valid positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 1. Verify batch exists and is active/open
+  const batch = await studentRepository.findBatchById(batchId);
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (batch.status !== "ACTIVE") {
+    const error = new Error(`Cannot enroll into batch with status: ${batch.status}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (batch.accessStatus !== "OPEN") {
+    const error = new Error("Cannot enroll into batch whose registration access is CLOSED");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 2. Verify all students exist and are active
+  const students = await studentRepository.findStudentsByIds(uniqueStudentIds);
+  const foundStudentIds = new Set(students.map((s) => s.studentId));
+  const missingStudentIds = uniqueStudentIds.filter((id) => !foundStudentIds.has(id));
+
+  if (missingStudentIds.length > 0) {
+    const error = new Error(`Students not found for IDs: ${missingStudentIds.join(", ")}`);
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const inactiveStudents = students.filter((s) => s.user?.status !== "ACTIVE");
+  if (inactiveStudents.length > 0) {
+    const inactiveIds = inactiveStudents.map((s) => s.studentId);
+    const error = new Error(`Cannot enroll students with inactive account status. Student IDs: ${inactiveIds.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 3. Filter out students already enrolled in this batch
+  const existingEnrollments = await Promise.all(
+    uniqueStudentIds.map(async (sId) => {
+      const enrollment = await studentRepository.findEnrollment(sId, batchId);
+      return enrollment ? sId : null;
+    })
+  );
+  const alreadyEnrolledSet = new Set(existingEnrollments.filter(Boolean));
+  const eligibleStudentIds = uniqueStudentIds.filter((id) => !alreadyEnrolledSet.has(id));
+
+  if (eligibleStudentIds.length === 0) {
+    const error = new Error("All specified students are already enrolled in this batch");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 4. Verify capacity can accommodate eligible students
+  const currentEnrollmentCount = await studentRepository.countBatchEnrollments(batchId, ["ACTIVE", "SUSPENDED"]);
+  const availableSlots = batch.capacity - currentEnrollmentCount;
+
+  if (eligibleStudentIds.length > availableSlots) {
+    const error = new Error(
+      `Cannot enroll ${eligibleStudentIds.length} students. Only ${availableSlots} slots remaining in batch capacity (${batch.capacity}).`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 5. Create bulk enrollments
+  const accessStatus = payload.accessStatus || "OPEN";
+  const status = payload.status || "ACTIVE";
+
+  const enrollmentsData = eligibleStudentIds.map((studentId) => ({
+    studentId,
+    batchId,
+    accessStatus,
+    status,
+  }));
+
+  const createdEnrollments = await studentRepository.createBulkEnrollments({ enrollmentsData });
+
+  return {
+    batch: {
+      batchId: batch.batchId,
+      batchName: batch.batchName,
+      capacity: batch.capacity,
+    },
+    totalRequested: uniqueStudentIds.length,
+    totalAssigned: createdEnrollments.length,
+    alreadyEnrolledCount: alreadyEnrolledSet.size,
+    enrollments: createdEnrollments,
+  };
+}
+
+/**
+ * Get all batch enrollments for a student
+ * @param {string|number} idParam
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function getStudentBatches(idParam, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const student = await studentRepository.findStudentById(studentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // RBAC Guard: Student can only view their own batches; Admin/Instructor can view any
+  if (
+    requestingUser &&
+    requestingUser.role === "STUDENT" &&
+    requestingUser.studentId !== student.studentId &&
+    requestingUser.userId !== student.userId
+  ) {
+    const error = new Error("Access denied: You can only view your own batch assignments");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const enrollments = await studentRepository.findStudentEnrollments(studentId);
+
+  return {
+    student: {
+      studentId: student.studentId,
+      studentCode: student.studentCode,
+      fullName: student.user?.fullName,
+      email: student.user?.email,
+    },
+    totalBatches: enrollments.length,
+    enrollments,
+  };
+}
+
+/**
+ * Update accessStatus (give/block LMS access) or status for a student's batch enrollment
+ * @param {string|number} idParam
+ * @param {string|number} batchIdParam
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function updateStudentBatchEnrollment(idParam, batchIdParam, payload, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const batchId = parseInt(batchIdParam, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingEnrollment = await studentRepository.findEnrollment(studentId, batchId);
+  if (!existingEnrollment) {
+    const error = new Error("Enrollment record not found for this student and batch");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const updateData = {};
+  if (payload.accessStatus !== undefined) {
+    updateData.accessStatus = payload.accessStatus;
+  }
+  if (payload.status !== undefined) {
+    updateData.status = payload.status;
+  }
+
+  const updatedEnrollment = await studentRepository.updateEnrollment(studentId, batchId, updateData);
+  return updatedEnrollment;
+}
+
+/**
+ * Unenroll/remove a student from a batch
+ * @param {string|number} idParam
+ * @param {string|number} batchIdParam
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function removeStudentFromBatch(idParam, batchIdParam, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const batchId = parseInt(batchIdParam, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingEnrollment = await studentRepository.findEnrollment(studentId, batchId);
+  if (!existingEnrollment) {
+    const error = new Error("Enrollment record not found for this student and batch");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  await studentRepository.deleteEnrollment(studentId, batchId);
+
+  return {
+    studentId,
+    batchId,
+    studentCode: existingEnrollment.student?.studentCode,
+    fullName: existingEnrollment.student?.user?.fullName,
+    batchName: existingEnrollment.batch?.batchName,
+  };
+}
+
+/**
+ * Transfer a student from one course batch to another
+ * @param {string|number} idParam
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function transferStudentBatch(idParam, payload, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const fromBatchId = parseInt(payload.fromBatchId, 10);
+  const toBatchId = parseInt(payload.toBatchId, 10);
+
+  if (isNaN(fromBatchId) || fromBatchId <= 0) {
+    const error = new Error("Invalid source batch ID (fromBatchId). Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (isNaN(toBatchId) || toBatchId <= 0) {
+    const error = new Error("Invalid target batch ID (toBatchId). Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (fromBatchId === toBatchId) {
+    const error = new Error("Target batch (toBatchId) cannot be the same as source batch (fromBatchId)");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 1. Verify student exists and is active
+  const student = await studentRepository.findStudentById(studentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (student.user?.status !== "ACTIVE") {
+    const error = new Error(`Cannot transfer student with account status: ${student.user?.status || "UNKNOWN"}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 2. Verify source enrollment exists
+  const sourceEnrollment = await studentRepository.findEnrollment(studentId, fromBatchId);
+  if (!sourceEnrollment) {
+    const error = new Error("Student is not currently enrolled in the source batch");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 3. Verify target batch exists, is active, and is open
+  const targetBatch = await studentRepository.findBatchById(toBatchId);
+  if (!targetBatch) {
+    const error = new Error("Target batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (targetBatch.status !== "ACTIVE") {
+    const error = new Error(`Cannot transfer into target batch with status: ${targetBatch.status}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (targetBatch.accessStatus !== "OPEN") {
+    const error = new Error("Cannot transfer into target batch whose registration access is CLOSED");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 4. Check if student is already enrolled in target batch
+  const existingTargetEnrollment = await studentRepository.findEnrollment(studentId, toBatchId);
+  if (existingTargetEnrollment) {
+    const error = new Error("Student is already enrolled in the target batch");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 5. Verify target batch capacity
+  const currentTargetEnrollments = await studentRepository.countBatchEnrollments(toBatchId, ["ACTIVE", "SUSPENDED"]);
+  if (currentTargetEnrollments >= targetBatch.capacity) {
+    const error = new Error(`Target batch capacity of ${targetBatch.capacity} students has been reached`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 6. Execute atomic batch transfer
+  const updatedEnrollment = await studentRepository.transferStudentBatch({
+    studentId,
+    fromBatchId,
+    toBatchId,
+  });
+
+  return {
+    student: {
+      studentId: student.studentId,
+      studentCode: student.studentCode,
+      fullName: student.user?.fullName,
+      email: student.user?.email,
+    },
+    transferredFrom: {
+      batchId: sourceEnrollment.batch?.batchId,
+      batchName: sourceEnrollment.batch?.batchName,
+    },
+    transferredTo: {
+      batchId: targetBatch.batchId,
+      batchName: targetBatch.batchName,
+      capacity: targetBatch.capacity,
+    },
+    reason: payload.reason || null,
+    enrollment: updatedEnrollment,
+  };
+}
+
+/**
+ * Formal unenrollment of a student with reason and status change or drop
+ * @param {string|number} idParam
+ * @param {string|number} batchIdParam
+ * @param {object} payload
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function unenrollStudentFromBatch(idParam, batchIdParam, payload, requestingUser) {
+  const studentId = parseInt(idParam, 10);
+  if (isNaN(studentId) || studentId <= 0) {
+    const error = new Error("Invalid student ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const batchId = parseInt(batchIdParam, 10);
+  if (isNaN(batchId) || batchId <= 0) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingEnrollment = await studentRepository.findEnrollment(studentId, batchId);
+  if (!existingEnrollment) {
+    const error = new Error("Enrollment record not found for this student and batch");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const action = (payload?.action || "DELETE").toUpperCase();
+  const reason = payload?.reason || null;
+
+  if (action === "SUSPEND") {
+    const updated = await studentRepository.updateEnrollment(studentId, batchId, { status: "SUSPENDED" });
+    return {
+      studentId,
+      batchId,
+      studentCode: existingEnrollment.student?.studentCode,
+      fullName: existingEnrollment.student?.user?.fullName,
+      batchName: existingEnrollment.batch?.batchName,
+      actionTaken: "SUSPENDED",
+      reason,
+      enrollment: updated,
+    };
+  }
+
+  if (action === "COMPLETE") {
+    const updated = await studentRepository.updateEnrollment(studentId, batchId, { status: "COMPLETED" });
+    return {
+      studentId,
+      batchId,
+      studentCode: existingEnrollment.student?.studentCode,
+      fullName: existingEnrollment.student?.user?.fullName,
+      batchName: existingEnrollment.batch?.batchName,
+      actionTaken: "COMPLETED",
+      reason,
+      enrollment: updated,
+    };
+  }
+
+  // Default: DELETE / DROP
+  await studentRepository.deleteEnrollment(studentId, batchId);
+
+  return {
+    studentId,
+    batchId,
+    studentCode: existingEnrollment.student?.studentCode,
+    fullName: existingEnrollment.student?.user?.fullName,
+    batchName: existingEnrollment.batch?.batchName,
+    actionTaken: "DELETED",
+    reason,
+  };
+}
+
+module.exports = {
+  registerStudent,
+  generateStudentCode,
+  getStudents,
+  getStudentById,
+  updateStudent,
+  deleteStudent,
+  assignStudentToBatch,
+  bulkAssignStudentsToBatch,
+  getStudentBatches,
+  updateStudentBatchEnrollment,
+  removeStudentFromBatch,
+  transferStudentBatch,
+  unenrollStudentFromBatch,
+  ALLOWED_USER_STATUSES,
+  ALLOWED_SORT_FIELDS,
+  ALLOWED_SORT_ORDERS,
+};
+
+

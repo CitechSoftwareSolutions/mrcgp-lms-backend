@@ -225,6 +225,13 @@ async function getCourses(queryParams = {}) {
 }
 
 /**
+ * Get all courses with optional filters (alias)
+ */
+async function getAllCourses(filters = {}) {
+  return await getCourses(filters);
+}
+
+/**
  * Retrieve single course by ID (LMS-COURSE-02)
  * @param {string|number} courseIdParam
  * @returns {Promise<object>}
@@ -445,6 +452,7 @@ async function deleteCourse(courseIdParam) {
 module.exports = {
   createCourse,
   getCourses,
+  getAllCourses,
   getCourseById,
   updateCourse,
   deleteCourse,

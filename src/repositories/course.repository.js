@@ -22,7 +22,27 @@ async function getCourses({ where = {}, orderBy = { createdAt: "desc" } } = {}) 
   return await prisma.course.findMany({
     where,
     orderBy,
+    include: {
+      batches: true,
+      _count: {
+        select: { batches: true },
+      },
+    },
   });
+}
+
+/**
+ * Retrieve all courses with optional filtering (alias for getCourses)
+ * @param {object} filters
+ * @returns {Promise<Array>}
+ */
+async function getAllCourses(filters = {}) {
+  const where = {};
+  if (filters.status) where.status = filters.status;
+  if (filters.search) {
+    where.courseName = { contains: filters.search, mode: "insensitive" };
+  }
+  return await getCourses({ where });
 }
 
 /**
@@ -33,7 +53,13 @@ async function getCourses({ where = {}, orderBy = { createdAt: "desc" } } = {}) 
 async function getCourseById(courseId) {
   return await prisma.course.findUnique({
     where: {
-      courseId,
+      courseId: Number(courseId),
+    },
+    include: {
+      batches: true,
+      _count: {
+        select: { batches: true },
+      },
     },
   });
 }
@@ -47,7 +73,7 @@ async function getCourseById(courseId) {
 async function updateCourse(courseId, courseData) {
   return await prisma.course.update({
     where: {
-      courseId,
+      courseId: Number(courseId),
     },
     data: courseData,
   });
@@ -61,7 +87,7 @@ async function updateCourse(courseId, courseData) {
 async function deleteCourse(courseId) {
   return await prisma.course.delete({
     where: {
-      courseId,
+      courseId: Number(courseId),
     },
   });
 }
@@ -73,7 +99,7 @@ async function deleteCourse(courseId) {
  */
 async function getCourseWithDependencyCounts(courseId) {
   return await prisma.course.findUnique({
-    where: { courseId },
+    where: { courseId: Number(courseId) },
     select: {
       courseId: true,
       courseName: true,
@@ -93,6 +119,7 @@ async function getCourseWithDependencyCounts(courseId) {
 module.exports = {
   createCourse,
   getCourses,
+  getAllCourses,
   getCourseById,
   updateCourse,
   deleteCourse,

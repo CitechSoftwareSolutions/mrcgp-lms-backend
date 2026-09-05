@@ -31,7 +31,6 @@ async function createCourse(req, res, next) {
       });
     }
 
-    // Centralized/unhandled error handling
     console.error("Error creating course:", error);
     return res.status(500).json({
       success: false,
@@ -53,6 +52,7 @@ async function getCourses(req, res, next) {
     return res.status(200).json({
       success: true,
       message: "Courses retrieved successfully",
+      count: courses.length,
       data: courses,
     });
   } catch (error) {
@@ -79,7 +79,8 @@ async function getCourses(req, res, next) {
  */
 async function getCourseById(req, res, next) {
   try {
-    const course = await courseService.getCourseById(req.params.courseId);
+    const courseId = req.params.courseId || req.params.id;
+    const course = await courseService.getCourseById(courseId);
 
     return res.status(200).json({
       success: true,
@@ -110,8 +111,9 @@ async function getCourseById(req, res, next) {
  */
 async function updateCourse(req, res, next) {
   try {
+    const courseId = req.params.courseId || req.params.id;
     const updatedCourse = await courseService.updateCourse(
-      req.params.courseId,
+      courseId,
       req.body
     );
 
@@ -158,7 +160,8 @@ async function updateCourse(req, res, next) {
  */
 async function deleteCourse(req, res, next) {
   try {
-    const deletedCourse = await courseService.deleteCourse(req.params.courseId);
+    const courseId = req.params.courseId || req.params.id;
+    const deletedCourse = await courseService.deleteCourse(courseId);
 
     return res.status(200).json({
       success: true,

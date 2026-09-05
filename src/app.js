@@ -5,6 +5,8 @@ const paymentRoute = require("./routes/payment.route");
 const discountRoute = require("./routes/discount.route");
 const batchRoutes = require("./routes/batch.route");
 const materialRoutes = require("./routes/material.route");
+const studentRoutes = require("./routes/student.route");
+const authRoutes = require("./routes/auth.route");
 
 const app = express();
 
@@ -17,22 +19,33 @@ app.get("/", (req, res) => {
 });
 
 // API Routes
+app.use("/api/auth", authRoutes);
 app.use("/api/courses", courseRoutes);
 app.use("/api/payments", paymentRoute);
 app.use("/api/discount-offers", discountRoute);
 app.use("/api/batches", batchRoutes);
 app.use("/api/materials", materialRoutes);
+app.use("/api/students", studentRoutes);
+
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {
-  const statusCode = err.statusCode || 500;
-  const status = err.status || "error";
+  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+    return res.status(400).json({
+      success: false,
+      status: "fail",
+      message: "Invalid JSON format in request body",
+    });
+  }
+
+  const statusCode = err.statusCode || err.status || 500;
+  const status = err.status && typeof err.status === "string" ? err.status : (statusCode >= 500 ? "error" : "fail");
   
   const response = {
+    success: false,
     status,
     message: err.message || "Internal Server Error",
   };
 
-  // Only expose stacktrace for internal server errors (500) in development mode
   if (process.env.NODE_ENV === "development" && statusCode === 500) {
     response.stack = err.stack;
   }
@@ -46,6 +59,4 @@ app.use((err, req, res, next) => {
   res.status(statusCode).json(response);
 });
 
-
 module.exports = app;
-
