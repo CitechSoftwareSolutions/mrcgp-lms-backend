@@ -1,38 +1,63 @@
 const express = require("express");
 const cors = require("cors");
-const { API_URL } = require("./config/env");
-const questionBankRoutes = require("./routes/Questionbank.routes");
-const practiceQuestionsRoutes = require("./routes/practiceQuestions.routes");
-const coursesRoutes = require("./routes/courses.routes");
-const quizzesRoutes = require("./routes/quizzes.routes");
-const batchesRoutes = require("./routes/batches.routes");
-const studentQuizzesRoutes = require("./routes/studentQuizzes.routes");
-const recordingsRoutes = require("./routes/recordings.routes");
-const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
-const bulkQuestionUploadRoutes = require("./routes/bulkQuestionUpload.routes");
-const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
-const analyticsRoutes = require("./routes/analytics.routes");
+const courseRoutes = require("./routes/course.route");
+const paymentRoute = require("./routes/payment.route");
+const discountRoute = require("./routes/discount.route");
+const batchRoutes = require("./routes/batch.route");
+const materialRoutes = require("./routes/material.route");
+const studentRoutes = require("./routes/student.route");
+const authRoutes = require("./routes/auth.route");
 
 const app = express();
 
 app.use(cors());
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 app.get("/", (req, res) => {
   res.json({ success: true, data: { service: "MedLMS API", url: API_URL }, message: "API is running" });
 });
 
-app.use("/api", coursesRoutes);
-app.use("/api", questionBankRoutes);
-app.use("/api", practiceQuestionsRoutes);
-app.use("/api", studentMockExamsRoutes);
-app.use("/api", analyticsRoutes);
-app.use("/api/quizzes", quizzesRoutes);
-app.use("/api/batches", batchesRoutes);
-app.use("/api/students", studentQuizzesRoutes);
-app.use("/api/recordings", recordingsRoutes);
-app.use("/api/student-portal", studentRecordingsRoutes);
-app.use("/api", bulkQuestionUploadRoutes);
+// API Routes
+app.use("/api/auth", authRoutes);
+app.use("/api/courses", courseRoutes);
+app.use("/api/payments", paymentRoute);
+app.use("/api/discount-offers", discountRoute);
+app.use("/api/batches", batchRoutes);
+app.use("/api/materials", materialRoutes);
+app.use("/api/students", studentRoutes);
+
+// Global Error Handling Middleware
+app.use((err, req, res, next) => {
+  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+    return res.status(400).json({
+      success: false,
+      status: "fail",
+      message: "Invalid JSON format in request body",
+    });
+  }
+
+  const statusCode = err.statusCode || err.status || 500;
+  const status = err.status && typeof err.status === "string" ? err.status : (statusCode >= 500 ? "error" : "fail");
+  
+  const response = {
+    success: false,
+    status,
+    message: err.message || "Internal Server Error",
+  };
+
+  if (process.env.NODE_ENV === "development" && statusCode === 500) {
+    response.stack = err.stack;
+  }
+
+  if (statusCode === 500) {
+    console.error(`[Internal Error] 500: ${err.message}`, err.stack);
+  } else {
+    console.warn(`[Client Warning] ${statusCode}: ${err.message}`);
+  }
+
+  res.status(statusCode).json(response);
+});
 
 module.exports = app;
 
