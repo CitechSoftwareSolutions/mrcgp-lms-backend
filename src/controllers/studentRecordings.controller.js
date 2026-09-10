@@ -1,4 +1,22 @@
 const prisma = require("../config/db");
+const { verifyToken } = require("../middleware/auth.middleware");
+
+function resolveStudentIdFromReq(req) {
+  if (req.query?.student_id && !isNaN(Number(req.query.student_id))) {
+    return Number(req.query.student_id);
+  }
+  const authHeader = req.headers?.authorization || req.headers?.Authorization;
+  if (authHeader && typeof authHeader === "string") {
+    const parts = authHeader.split(" ");
+    if (parts.length === 2 && parts[0].toLowerCase() === "bearer") {
+      const decoded = verifyToken(parts[1]);
+      if (decoded?.studentId) {
+        return Number(decoded.studentId);
+      }
+    }
+  }
+  return null;
+}
 
 /**
  * GET /api/students/recordings
@@ -6,12 +24,11 @@ const prisma = require("../config/db");
  */
 async function getStudentRecordings(req, res) {
   try {
-    const studentIdInput = req.query.student_id;
     const moduleIdInput = req.query.module_id;
     const search = req.query.search;
 
     // Resolve valid studentId
-    let studentId = Number(studentIdInput) || 1;
+    let studentId = resolveStudentIdFromReq(req) || 1;
     let student = await prisma.student.findUnique({
       where: { studentId },
       include: { user: true },
@@ -98,6 +115,8 @@ async function getStudentRecordings(req, res) {
       data: {
         student_name: student?.user?.fullName || "Nethmi Perera",
         student_code: student?.studentCode || "2026-MED-042",
+        student_id: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : "2026-MED-042"),
+        phone_number: student?.user?.phone || student?.guardianPhone || "+44 7700 900077",
         recordings: formattedRecordings,
       },
     });
@@ -114,13 +133,12 @@ async function getStudentRecordings(req, res) {
 async function getStudentRecordingById(req, res) {
   try {
     const materialId = Number(req.params.id);
-    const studentIdInput = req.query.student_id;
 
     if (isNaN(materialId)) {
       return res.status(400).json({ success: false, message: "Invalid recording ID" });
     }
 
-    let studentId = Number(studentIdInput) || 1;
+    let studentId = resolveStudentIdFromReq(req) || 1;
     let student = await prisma.student.findUnique({
       where: { studentId },
       include: { user: true },
@@ -201,6 +219,8 @@ async function getStudentRecordingById(req, res) {
         watermark: {
           student_name: student?.user?.fullName || "Nethmi Perera",
           student_code: student?.studentCode || "2026-MED-042",
+          student_id: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : "2026-MED-042"),
+          phone_number: student?.user?.phone || student?.guardianPhone || "+44 7700 900077",
         },
         module_sidebar: {
           recordings: formattedModuleRecordings,

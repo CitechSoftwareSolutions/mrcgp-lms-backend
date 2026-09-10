@@ -22,6 +22,7 @@ async function createQuestion(req, res) {
             question_text,
             marks,
             created_by: creatorId,
+            explanation: req.body.explanation,
             options,
         });
         return res.status(201).json({
@@ -120,6 +121,7 @@ function formatQuestion(q) {
         marks: q.marks,
         points: q.marks || 1,
         status: q.status === "ACTIVE" ? "published" : "draft",
+        explanation: q.explanation || "",
         created_at: q.createdAt,
         options: q.options?.map((o, idx) => ({
             option_id: o.optionId,
@@ -129,6 +131,7 @@ function formatQuestion(q) {
             text: o.optionText,
             is_correct: o.isCorrect,
             isCorrect: o.isCorrect,
+            explanation: o.explanation || "",
         })),
     };
 }

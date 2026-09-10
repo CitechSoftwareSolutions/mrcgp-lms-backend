@@ -33,7 +33,7 @@ async function getPracticeQuestions(req, res) {
             prisma.questionBank.findMany({
                 where,
                 include: {
-                    options: { select: { optionId: true, optionText: true, isCorrect: true } },
+                    options: { select: { optionId: true, optionText: true, isCorrect: true, explanation: true } },
                     practiceProgress: {
                         where: { studentId },
                         select: { isReviewed: true, selectedOptionId: true, answerText: true, isCorrect: true },
@@ -64,13 +64,14 @@ async function getPracticeQuestions(req, res) {
                         ? question.options.map((option) => ({
                             option_id: option.optionId,
                             option_text: option.optionText,
+                            explanation: progress?.isReviewed ? (option.explanation || null) : null,
                         }))
                         : [];
 
                     if (qTypeUpper === "TRUE_FALSE" && mappedOptions.length === 0) {
                         mappedOptions = [
-                            { option_id: 100001, option_text: "True" },
-                            { option_id: 100002, option_text: "False" },
+                            { option_id: 100001, option_text: "True", explanation: null },
+                            { option_id: 100002, option_text: "False", explanation: null },
                         ];
                     }
 
@@ -80,11 +81,13 @@ async function getPracticeQuestions(req, res) {
                         correctOptionId = 100001;
                     }
 
-                    const explanationText = correctOption
-                        ? `Expected answer / key learning point: ${correctOption.optionText}`
+                    const fallbackExplanation = correctOption
+                        ? (correctOption.explanation || `Expected answer / key learning point: ${correctOption.optionText}`)
                         : qTypeUpper === "TRUE_FALSE"
                         ? "Expected answer / key learning point: True"
                         : "Question reviewed successfully.";
+
+                    const explanationText = question.explanation || fallbackExplanation;
 
                     return {
                         question_id: question.questionId,
@@ -123,7 +126,7 @@ async function checkPracticeQuestion(req, res) {
         const [question, student] = await Promise.all([
             prisma.questionBank.findUnique({
                 where: { questionId },
-                include: { options: { select: { optionId: true, optionText: true, isCorrect: true } } },
+                include: { options: { select: { optionId: true, optionText: true, isCorrect: true, explanation: true } } },
             }),
             prisma.student.findUnique({ where: { studentId } }),
         ]);
@@ -189,14 +192,24 @@ async function checkPracticeQuestion(req, res) {
             },
         });
 
-        const correctText = correctOption ? correctOption.optionText : (question.options[0]?.optionText || (qTypeUpper === "TRUE_FALSE" ? "True" : null));
+        const fallbackExplanation = correctOption
+            ? (correctOption.explanation || `Expected answer / key learning point: ${correctOption.optionText}`)
+            : (question.options[0]?.explanation || (qTypeUpper === "TRUE_FALSE" ? "Expected answer: True" : "Question reviewed successfully."));
+
+        const explanationText = question.explanation || fallbackExplanation;
 
         return res.json({
             success: true,
             data: {
                 is_correct: isCorrect,
                 correct_option_id: correctOption?.optionId || (qTypeUpper === "TRUE_FALSE" ? 100001 : null),
-                explanation: correctText ? `Expected answer / key learning point: ${correctText}` : "Question reviewed successfully.",
+                explanation: explanationText,
+                options: question.options.map((opt) => ({
+                    option_id: opt.optionId,
+                    option_text: opt.optionText,
+                    is_correct: opt.isCorrect,
+                    explanation: opt.explanation || "",
+                })),
             },
         });
     } catch (error) {

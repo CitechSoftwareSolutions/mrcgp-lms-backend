@@ -391,6 +391,7 @@ model QuestionBank {
   createdBy    Int            @map("created_by")
   createdAt    DateTime       @default(now()) @map("created_at")
   status       QuestionStatus @map("status")
+  explanation  String?        @map("explanation")
 
   course         Course           @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
   module         Module?          @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
@@ -471,7 +472,8 @@ model QuestionOption {
   optionId   Int     @id @default(autoincrement()) @map("option_id")
   questionId Int     @map("question_id")
   optionText String  @map("option_text")
-  isCorrect  Boolean @map("is_correct")
+  isCorrect   Boolean @map("is_correct")
+  explanation String? @map("explanation")
 
   question         QuestionBank            @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
   studentAnswers   StudentAnswer[]

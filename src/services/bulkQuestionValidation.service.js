@@ -54,19 +54,43 @@ async function validateQuestionItem(values, courseId) {
     moduleId = null;
   }
 
+  const parseOptionBool = (val) => {
+    if (typeof val === "boolean") return val;
+    if (typeof val === "number") return val === 1;
+    const s = String(val || "").trim().toLowerCase();
+    return ["true", "yes", "y", "1", "t", "correct"].includes(s);
+  };
+
   const rawOptions = Array.isArray(values.options)
     ? values.options
     : Array.isArray(values.options_json) ? values.options_json : [];
-  const options = rawOptions
+  let options = rawOptions
     .map((option) => ({
       option_text: String(option.option_text || option.optionText || option.text || "").trim(),
-      is_correct: Boolean(option.is_correct ?? option.isCorrect),
+      is_correct: parseOptionBool(option.is_correct ?? option.isCorrect),
+      explanation: option.explanation !== undefined && option.explanation !== null ? String(option.explanation).trim() : "",
     }))
     .filter((option) => option.option_text);
 
+  if (questionType === "true_false" && options.length === 0) {
+    const modelAns = String(values.model_answer || values.modelAnswer || "true").trim().toLowerCase();
+    const isTrue = ["true", "t", "yes", "y", "1", "correct"].includes(modelAns);
+    options = [
+      { option_text: "True", is_correct: isTrue, explanation: isTrue ? String(values.explanation || "").trim() : "" },
+      { option_text: "False", is_correct: !isTrue, explanation: !isTrue ? String(values.explanation || "").trim() : "" },
+    ];
+  }
+
   if (OPTION_TYPES.has(questionType)) {
     if (options.length < 2) errors.push("At least 2 options are required");
-    if (!options.some((option) => option.is_correct)) errors.push("At least 1 correct answer is required");
+    const correctCount = options.filter((option) => option.is_correct).length;
+    if (correctCount === 0) errors.push("At least 1 correct answer is required (set TRUE for correct option)");
+    if (questionType === "sba" && correctCount > 1) {
+      errors.push("SBA (Single Best Answer) questions must have exactly 1 correct option");
+    }
+    if (questionType === "true_false" && correctCount > 1) {
+      errors.push("True/False questions must have exactly 1 correct option (True or False)");
+    }
   } else {
     if (rawOptions.some((option) => String(option.option_text || option.optionText || option.text || "").trim())) {
       warnings.push("Option columns are ignored for short-answer and essay questions");

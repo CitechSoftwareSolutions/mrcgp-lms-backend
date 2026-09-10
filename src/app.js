@@ -44,6 +44,7 @@ app.use("/api", bulkQuestionUploadRoutes);
 app.use("/api", practiceQuestionsRoutes);
 app.use("/api/students", studentQuizzesRoutes);
 app.use("/api/students", studentRecordingsRoutes);
+app.use("/api/student-portal", studentRecordingsRoutes);
 app.use("/api", studentMockExamsRoutes);
 app.use("/api", analyticsRoutes);
 app.use("/api", coursesRoutes);

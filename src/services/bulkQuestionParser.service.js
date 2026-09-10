@@ -3,9 +3,12 @@ const { validateQuestionItem } = require("./bulkQuestionValidation.service");
 
 const TEMPLATE_COLUMNS = [
   "question_type", "category", "module_name", "question_text", "marks", "difficulty",
-  "option_1_text", "option_1_is_correct", "option_2_text", "option_2_is_correct",
-  "option_3_text", "option_3_is_correct", "option_4_text", "option_4_is_correct",
-  "option_5_text", "option_5_is_correct", "option_6_text", "option_6_is_correct",
+  "option_1_text", "option_1_is_correct", "option_1_explanation",
+  "option_2_text", "option_2_is_correct", "option_2_explanation",
+  "option_3_text", "option_3_is_correct", "option_3_explanation",
+  "option_4_text", "option_4_is_correct", "option_4_explanation",
+  "option_5_text", "option_5_is_correct", "option_5_explanation",
+  "option_6_text", "option_6_is_correct", "option_6_explanation",
   "model_answer", "explanation",
 ];
 
@@ -13,15 +16,29 @@ function normalizeHeader(value) {
   return String(value || "").trim().toLowerCase().replace(/\s+/g, "_");
 }
 
+function parseBooleanValue(value) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value === 1;
+  const str = String(value || "").trim().toLowerCase();
+  return ["true", "yes", "y", "1", "t", "correct"].includes(str);
+}
+
 function normalizeRow(row) {
   const result = {};
   for (const [key, value] of Object.entries(row)) result[normalizeHeader(key)] = value;
   const options = [];
   for (let index = 1; index <= 6; index += 1) {
-    options.push({
-      option_text: result[`option_${index}_text`],
-      is_correct: [true, "true", "yes", "y", "1", 1].includes(result[`option_${index}_is_correct`]),
-    });
+    const text = result[`option_${index}_text`];
+    const isCorrectRaw = result[`option_${index}_is_correct`];
+    const explanation = result[`option_${index}_explanation`] || result[`option_${index}_rationale`];
+
+    if (text !== undefined && text !== null && String(text).trim() !== "") {
+      options.push({
+        option_text: String(text).trim(),
+        is_correct: parseBooleanValue(isCorrectRaw),
+        explanation: explanation !== undefined && explanation !== null ? String(explanation).trim() : "",
+      });
+    }
   }
   return { ...result, options };
 }
