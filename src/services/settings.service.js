@@ -245,12 +245,6 @@ async function getSessionInfo(req, user) {
         location: "Sri Lanka / Colombo",
       },
     ],
-    twoFactorStatus: {
-      enabled: false,
-      method: "None",
-      recommended: true,
-      message: "Two-factor authentication adds an extra layer of protection to your administrative account.",
-    },
   };
 }
 
