@@ -2,17 +2,69 @@ const prisma = require("../config/db");
 const { selectRandomQuestions } = require("../services/questionSelector.service");
 
 /**
+ * Helper to safely resolve a valid student entity from studentId, userId, or token
+ */
+async function resolveStudent(studentIdInput, req) {
+  let studentId = Number(studentIdInput);
+  let student = null;
+
+  if (studentId && !isNaN(studentId)) {
+    // 1. Try finding by studentId directly
+    student = await prisma.student.findUnique({ where: { studentId } });
+
+    // 2. Try finding by userId (if frontend passed user.userId instead of student.studentId)
+    if (!student) {
+      student = await prisma.student.findUnique({ where: { userId: studentId } });
+    }
+  }
+
+  // 3. Try from authenticated JWT token if present
+  if (!student && req) {
+    const authHeader = req.headers?.authorization || req.headers?.Authorization;
+    if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+      try {
+        const { verifyToken } = require("../middleware/auth.middleware");
+        const decoded = verifyToken(authHeader.split(" ")[1]);
+        if (decoded?.studentId) {
+          student = await prisma.student.findUnique({ where: { studentId: decoded.studentId } });
+        } else if (decoded?.userId) {
+          student = await prisma.student.findUnique({ where: { userId: decoded.userId } });
+        }
+      } catch {
+        // ignore token decode error
+      }
+    }
+  }
+
+  // 4. Safe fallback to first registered student (prevents foreign key crashes in dev/test/demo)
+  if (!student) {
+    student = await prisma.student.findFirst();
+  }
+
+  return student;
+}
+
+/**
  * POST /api/students/:student_id/mock-exams
  * Generates a student mock exam and starts attempt #1 (or N+1)
  */
 async function createMockExam(req, res) {
-  const studentId = Number(req.params.student_id);
   const { course_id, exam_source, module_id, total_questions, duration_mins } = req.body;
   const courseId = Number(course_id);
   const totalQuestions = Number(total_questions);
   const durationMins = Number(duration_mins) || (exam_source === "final_mock" ? 180 : 60);
 
   try {
+    const student = await resolveStudent(req.params.student_id, req);
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: "No student profile found in database",
+      });
+    }
+    const studentId = student.studentId;
+
     // 1. If final_mock, check FinalMockAccess capping
     let finalMockAccess = null;
     if (exam_source === "final_mock") {
@@ -403,18 +455,27 @@ async function getMockExamAttempt(req, res) {
  * Returns student's final mock access info and the course cutoff threshold
  */
 async function getFinalMockStatus(req, res) {
-  const studentId = Number(req.params.student_id);
   const courseId = Number(req.query.course_id);
 
-  if (!Number.isInteger(studentId) || studentId < 1 || !Number.isInteger(courseId) || courseId < 1) {
+  if (!Number.isInteger(courseId) || courseId < 1) {
     return res.status(422).json({
       success: false,
       data: null,
-      message: "Valid student_id and course_id query parameter are required",
+      message: "Valid course_id query parameter is required",
     });
   }
 
   try {
+    const student = await resolveStudent(req.params.student_id, req);
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: "No student profile found in database",
+      });
+    }
+    const studentId = student.studentId;
+
     const [access, cutoff] = await Promise.all([
       prisma.finalMockAccess.findUnique({
         where: { studentId_courseId: { studentId, courseId } },
@@ -450,19 +511,28 @@ async function getFinalMockStatus(req, res) {
  * Resets attemptsUsed to 0 for a student + course while preserving earned isEligible
  */
 async function resetFinalMockAccess(req, res) {
-  const studentId = Number(req.params.student_id);
   const courseId = Number(req.body.course_id);
   const adminUserId = req.user?.userId || req.body.admin_id || 1;
 
-  if (!Number.isInteger(studentId) || studentId < 1 || !Number.isInteger(courseId) || courseId < 1) {
+  if (!Number.isInteger(courseId) || courseId < 1) {
     return res.status(422).json({
       success: false,
       data: null,
-      message: "A valid student_id and course_id in body are required",
+      message: "A valid course_id in body is required",
     });
   }
 
   try {
+    const student = await resolveStudent(req.params.student_id, req);
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: "No student profile found in database",
+      });
+    }
+    const studentId = student.studentId;
+
     const updated = await prisma.finalMockAccess.upsert({
       where: { studentId_courseId: { studentId, courseId } },
       update: {

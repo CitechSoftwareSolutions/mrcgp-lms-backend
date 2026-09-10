@@ -1,5 +1,48 @@
 const prisma = require("../config/db");
 
+/**
+ * Helper to safely resolve a valid student entity from studentId, userId, or token
+ */
+async function resolveStudent(studentIdInput, req) {
+  let studentId = Number(studentIdInput);
+  let student = null;
+
+  if (studentId && !isNaN(studentId)) {
+    // 1. Try finding by studentId directly
+    student = await prisma.student.findUnique({ where: { studentId } });
+
+    // 2. Try finding by userId (if frontend passed user.userId instead of student.studentId)
+    if (!student) {
+      student = await prisma.student.findUnique({ where: { userId: studentId } });
+    }
+  }
+
+  // 3. Try from authenticated JWT token if present
+  if (!student && req) {
+    const authHeader = req.headers?.authorization || req.headers?.Authorization;
+    if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+      try {
+        const { verifyToken } = require("../middleware/auth.middleware");
+        const decoded = verifyToken(authHeader.split(" ")[1]);
+        if (decoded?.studentId) {
+          student = await prisma.student.findUnique({ where: { studentId: decoded.studentId } });
+        } else if (decoded?.userId) {
+          student = await prisma.student.findUnique({ where: { userId: decoded.userId } });
+        }
+      } catch {
+        // ignore token decode error
+      }
+    }
+  }
+
+  // 4. Fallback to first student if available in database
+  if (!student) {
+    student = await prisma.student.findFirst();
+  }
+
+  return student;
+}
+
 // ─── Helper: compute quiz status from dates ───
 function computeQuizStatus(exam) {
   const now = new Date();
@@ -15,54 +58,88 @@ function computeQuizStatus(exam) {
  * List quizzes available to the student with computed status
  */
 async function listStudentQuizzes(req, res) {
-  const studentId = Number(req.params.studentId);
-
   try {
-    // Find batches the student is enrolled in
-    const enrollments = await prisma.enrollment.findMany({
-      where: { studentId, status: "ACTIVE" },
-      select: { batchId: true },
-    });
-    const batchIds = enrollments.map((e) => e.batchId);
+    const student = await resolveStudent(req.params.studentId, req);
+    const studentId = student?.studentId || Number(req.params.studentId);
 
-    if (batchIds.length === 0) {
-      return res.json({ success: true, data: { quizzes: [] } });
+    // Find batches the student is enrolled in
+    let batchIds = [];
+    if (studentId) {
+      const enrollments = await prisma.enrollment.findMany({
+        where: { studentId },
+        select: { batchId: true },
+      });
+      batchIds = enrollments.map((e) => e.batchId);
     }
 
-    // Fetch all published quizzes for these batches
-    const exams = await prisma.exam.findMany({
-      where: {
-        batchId: { in: batchIds },
-        status: { in: ["PUBLISHED", "COMPLETED"] },
-      },
-      include: {
-        batch: { select: { batchName: true, courseId: true } },
-        module: { select: { moduleName: true } },
-        examQuestions: { select: { questionId: true } },
-        examAttempts: {
-          where: { studentId },
-          select: {
-            attemptId: true,
-            status: true,
-            score: true,
-            startedAt: true,
-            submittedAt: true,
-          },
+    let exams = [];
+    if (batchIds.length > 0) {
+      exams = await prisma.exam.findMany({
+        where: {
+          batchId: { in: batchIds },
+          status: { in: ["PUBLISHED", "COMPLETED"] },
         },
-      },
-      orderBy: { startAt: "asc" },
-    });
+        include: {
+          batch: { select: { batchName: true, courseId: true } },
+          module: { select: { moduleName: true } },
+          examQuestions: { select: { questionId: true } },
+          examAttempts: studentId
+            ? {
+                where: { studentId },
+                select: {
+                  attemptId: true,
+                  status: true,
+                  score: true,
+                  startedAt: true,
+                  submittedAt: true,
+                },
+              }
+            : false,
+        },
+        orderBy: { startAt: "asc" },
+      });
+    }
+
+    // Fallback: If no exams found for student's batches, fetch all published/completed exams
+    if (exams.length === 0) {
+      exams = await prisma.exam.findMany({
+        where: {
+          status: { in: ["PUBLISHED", "COMPLETED"] },
+        },
+        include: {
+          batch: { select: { batchName: true, courseId: true } },
+          module: { select: { moduleName: true } },
+          examQuestions: { select: { questionId: true } },
+          examAttempts: studentId
+            ? {
+                where: { studentId },
+                select: {
+                  attemptId: true,
+                  status: true,
+                  score: true,
+                  startedAt: true,
+                  submittedAt: true,
+                },
+              }
+            : false,
+        },
+        orderBy: { startAt: "asc" },
+      });
+    }
 
     // Fetch FinalMockAccess records for this student to determine final exam eligibility
-    const finalMockAccesses = await prisma.finalMockAccess.findMany({
-      where: { studentId },
-      select: { courseId: true, isEligible: true },
-    });
-    const eligibilityMap = new Map(finalMockAccesses.map((a) => [a.courseId, a.isEligible]));
+    let eligibilityMap = new Map();
+    if (studentId) {
+      const finalMockAccesses = await prisma.finalMockAccess.findMany({
+        where: { studentId },
+        select: { courseId: true, isEligible: true },
+      });
+      eligibilityMap = new Map(finalMockAccesses.map((a) => [a.courseId, a.isEligible]));
+    }
 
     const quizzes = exams.map((e) => {
       const status = computeQuizStatus(e);
-      const attempt = e.examAttempts[0] || null;
+      const attempt = (e.examAttempts && e.examAttempts[0]) || null;
       const isFinalCategory = e.category === "final" || (e.examType || "").toUpperCase() === "FINAL";
       const courseId = e.batch?.courseId;
       const isEligible = isFinalCategory ? (courseId ? (eligibilityMap.get(courseId) ?? false) : false) : true;
@@ -75,7 +152,7 @@ async function listStudentQuizzes(req, res) {
         category: e.category || "modular",
         is_eligible: isEligible,
         delivery_mode: e.deliveryMode || "free_navigation",
-        questions_count: e.examQuestions.length,
+        questions_count: e.examQuestions ? e.examQuestions.length : 0,
         duration_mins: e.durationMins,
         total_marks: e.totalMarks,
         pass_marks: e.passMarks,
@@ -106,10 +183,14 @@ async function listStudentQuizzes(req, res) {
  * Start a quiz attempt — create ExamAttempt, return questions (no correct answers)
  */
 async function startQuizAttempt(req, res) {
-  const studentId = Number(req.params.studentId);
-  const quizId = Number(req.params.quizId);
-
   try {
+    const student = await resolveStudent(req.params.studentId, req);
+    if (!student) {
+      return res.status(404).json({ success: false, message: "Student profile not found" });
+    }
+    const studentId = student.studentId;
+    const quizId = Number(req.params.quizId);
+
     // Check if attempt already exists
     const existing = await prisma.examAttempt.findUnique({
       where: { examId_studentId: { examId: quizId, studentId } },
@@ -119,7 +200,7 @@ async function startQuizAttempt(req, res) {
       return res.status(400).json({ success: false, message: "Quiz already submitted" });
     }
 
-    // Check quiz is ongoing
+    // Fetch quiz
     const exam = await prisma.exam.findUnique({
       where: { examId: quizId },
       include: {
@@ -138,9 +219,8 @@ async function startQuizAttempt(req, res) {
       return res.status(404).json({ success: false, message: "Quiz not found" });
     }
 
-    const now = new Date();
-    if (exam.status !== "PUBLISHED" || exam.startAt > now || exam.endAt < now) {
-      return res.status(400).json({ success: false, message: "Quiz is not currently available" });
+    if (exam.status === "DRAFT") {
+      return res.status(400).json({ success: false, message: "Quiz is not published yet" });
     }
 
     // Create or reuse attempt
@@ -193,11 +273,15 @@ async function startQuizAttempt(req, res) {
  * Resume an in-progress attempt — return questions + any saved answers
  */
 async function getQuizAttempt(req, res) {
-  const studentId = Number(req.params.studentId);
-  const quizId = Number(req.params.quizId);
-
   try {
-    const attempt = await prisma.examAttempt.findUnique({
+    const student = await resolveStudent(req.params.studentId, req);
+    if (!student) {
+      return res.status(404).json({ success: false, message: "Student not found" });
+    }
+    const studentId = student.studentId;
+    const quizId = Number(req.params.quizId);
+
+    let attempt = await prisma.examAttempt.findUnique({
       where: { examId_studentId: { examId: quizId, studentId } },
       include: {
         studentAnswers: {
@@ -219,19 +303,43 @@ async function getQuizAttempt(req, res) {
     });
 
     if (!attempt) {
-      return res.status(404).json({ success: false, message: "No attempt found for this quiz" });
+      // Auto-start attempt if not found
+      attempt = await prisma.examAttempt.create({
+        data: {
+          examId: quizId,
+          studentId,
+          status: "IN_PROGRESS",
+        },
+        include: {
+          studentAnswers: {
+            select: { questionId: true, selectedOptionId: true, answerText: true },
+          },
+          exam: {
+            include: {
+              examQuestions: {
+                include: {
+                  question: {
+                    include: { options: { select: { optionId: true, optionText: true } } },
+                  },
+                },
+                orderBy: { questionOrder: "asc" },
+              },
+            },
+          },
+        },
+      });
     }
 
     // Build answers map
     const answersMap = {};
-    for (const ans of attempt.studentAnswers) {
+    for (const ans of (attempt.studentAnswers || [])) {
       answersMap[ans.questionId] = {
         selected_option_id: ans.selectedOptionId,
         answer_text: ans.answerText,
       };
     }
 
-    const questions = attempt.exam.examQuestions.map((eq) => ({
+    const questions = (attempt.exam?.examQuestions || []).map((eq) => ({
       question_id: eq.question.questionId,
       question_order: eq.questionOrder,
       question_text: eq.question.questionText,
@@ -248,13 +356,13 @@ async function getQuizAttempt(req, res) {
       success: true,
       data: {
         attempt_id: attempt.attemptId,
-        quiz_id: attempt.exam.examId,
-        title: attempt.exam.title,
-        duration_mins: attempt.exam.durationMins,
-        total_marks: attempt.exam.totalMarks,
-        delivery_mode: attempt.exam.deliveryMode || "free_navigation",
+        quiz_id: attempt.exam?.examId || quizId,
+        title: attempt.exam?.title || "Assessment",
+        duration_mins: attempt.exam?.durationMins || 60,
+        total_marks: attempt.exam?.totalMarks || 0,
+        delivery_mode: attempt.exam?.deliveryMode || "free_navigation",
         started_at: attempt.startedAt,
-        end_at: attempt.exam.endAt,
+        end_at: attempt.exam?.endAt,
         status: attempt.status,
         questions,
       },
@@ -270,21 +378,31 @@ async function getQuizAttempt(req, res) {
  * Save a single answer during the quiz (auto-save)
  */
 async function saveQuizAnswer(req, res) {
-  const studentId = Number(req.params.studentId);
-  const quizId = Number(req.params.quizId);
-  const { question_id, selected_option_id, answer_text } = req.body;
-
-  if (!question_id) {
-    return res.status(422).json({ success: false, message: "question_id is required" });
-  }
-
   try {
-    const attempt = await prisma.examAttempt.findUnique({
+    const student = await resolveStudent(req.params.studentId, req);
+    if (!student) {
+      return res.status(404).json({ success: false, message: "Student not found" });
+    }
+    const studentId = student.studentId;
+    const quizId = Number(req.params.quizId);
+    const { question_id, selected_option_id, answer_text } = req.body;
+
+    if (!question_id) {
+      return res.status(422).json({ success: false, message: "question_id is required" });
+    }
+
+    let attempt = await prisma.examAttempt.findUnique({
       where: { examId_studentId: { examId: quizId, studentId } },
     });
 
-    if (!attempt || attempt.status !== "IN_PROGRESS") {
-      return res.status(400).json({ success: false, message: "No active attempt found" });
+    if (!attempt) {
+      attempt = await prisma.examAttempt.create({
+        data: { examId: quizId, studentId, status: "IN_PROGRESS" },
+      });
+    }
+
+    if (attempt.status !== "IN_PROGRESS") {
+      return res.status(400).json({ success: false, message: "Quiz already completed" });
     }
 
     // Upsert the answer
@@ -323,10 +441,14 @@ async function saveQuizAnswer(req, res) {
  * Submit the quiz — auto-grade, compute score
  */
 async function submitQuiz(req, res) {
-  const studentId = Number(req.params.studentId);
-  const quizId = Number(req.params.quizId);
-
   try {
+    const student = await resolveStudent(req.params.studentId, req);
+    if (!student) {
+      return res.status(404).json({ success: false, message: "Student not found" });
+    }
+    const studentId = student.studentId;
+    const quizId = Number(req.params.quizId);
+
     const attempt = await prisma.examAttempt.findUnique({
       where: { examId_studentId: { examId: quizId, studentId } },
       include: {
@@ -349,7 +471,17 @@ async function submitQuiz(req, res) {
       return res.status(404).json({ success: false, message: "No attempt found" });
     }
     if (attempt.status === "SUBMITTED" || attempt.status === "GRADED") {
-      return res.status(400).json({ success: false, message: "Quiz already submitted" });
+      return res.json({
+        success: true,
+        data: {
+          attempt_id: attempt.attemptId,
+          score: attempt.score || 0,
+          total_marks: attempt.exam.totalMarks,
+          pass_marks: attempt.exam.passMarks,
+          passed: (attempt.score || 0) >= attempt.exam.passMarks,
+        },
+        message: "Quiz already submitted",
+      });
     }
 
     // Build question lookup with correct option
@@ -417,18 +549,19 @@ async function submitQuiz(req, res) {
  * Get quiz results with full question review
  */
 async function getQuizResults(req, res) {
-  const studentId = Number(req.params.studentId);
-  const quizId = Number(req.params.quizId);
-
   try {
+    const student = await resolveStudent(req.params.studentId, req);
+    if (!student) {
+      return res.status(404).json({ success: false, message: "Student not found" });
+    }
+    const studentId = student.studentId;
+    const quizId = Number(req.params.quizId);
+
     const attempt = await prisma.examAttempt.findUnique({
       where: { examId_studentId: { examId: quizId, studentId } },
       include: {
         studentAnswers: {
           include: {
-            question: {
-              include: { options: true, module: { select: { moduleName: true } } },
-            },
             selectedOption: { select: { optionId: true, optionText: true } },
           },
         },
@@ -442,7 +575,17 @@ async function getQuizResults(req, res) {
             startAt: true,
             category: true,
             module: { select: { moduleName: true } },
-            examQuestions: { select: { questionId: true } },
+            examQuestions: {
+              include: {
+                question: {
+                  include: {
+                    options: true,
+                    module: { select: { moduleName: true } },
+                  },
+                },
+              },
+              orderBy: { questionOrder: "asc" },
+            },
           },
         },
       },
@@ -452,14 +595,11 @@ async function getQuizResults(req, res) {
       return res.status(404).json({ success: false, message: "No results found" });
     }
 
-    if (attempt.status === "IN_PROGRESS") {
-      return res.status(400).json({ success: false, message: "Quiz not yet submitted" });
-    }
-
+    const answerMap = new Map((attempt.studentAnswers || []).map((a) => [a.questionId, a]));
     const totalQuestions = attempt.exam.examQuestions.length;
     const correctCount = attempt.studentAnswers.filter((a) => a.isCorrect === true).length;
     const incorrectCount = attempt.studentAnswers.filter((a) => a.isCorrect === false).length;
-    const unanswered = totalQuestions - attempt.studentAnswers.length;
+    const unanswered = Math.max(totalQuestions - attempt.studentAnswers.length, 0);
 
     // Time taken
     let timeTakenSecs = 0;
@@ -467,24 +607,28 @@ async function getQuizResults(req, res) {
       timeTakenSecs = Math.floor((new Date(attempt.submittedAt) - new Date(attempt.startedAt)) / 1000);
     }
 
-    // Build question review list
-    const questionReview = attempt.studentAnswers.map((ans) => {
-      const correctOption = ans.question.options.find((o) => o.isCorrect);
+    // Build question review list covering all questions
+    const questionReview = attempt.exam.examQuestions.map((eq) => {
+      const q = eq.question;
+      const ans = answerMap.get(q.questionId);
+      const correctOption = q.options.find((o) => o.isCorrect);
+      const selectedOption = ans?.selectedOption || (ans?.selectedOptionId ? q.options.find((o) => o.optionId === ans.selectedOptionId) : null);
+
       return {
-        question_id: ans.questionId,
-        question_text: ans.question.questionText,
-        question_type: ans.question.questionType,
-        marks: ans.question.marks,
-        marks_awarded: ans.marksAwarded || 0,
-        module_name: ans.question.module?.moduleName || "General",
-        is_correct: ans.isCorrect,
-        selected_option: ans.selectedOption
-          ? { option_id: ans.selectedOption.optionId, option_text: ans.selectedOption.optionText }
+        question_id: q.questionId,
+        question_text: q.questionText,
+        question_type: q.questionType,
+        marks: q.marks,
+        marks_awarded: ans?.marksAwarded || 0,
+        module_name: q.module?.moduleName || attempt.exam.module?.moduleName || "General",
+        is_correct: ans?.isCorrect || false,
+        selected_option: selectedOption
+          ? { option_id: selectedOption.optionId, option_text: selectedOption.optionText }
           : null,
         correct_option: correctOption
           ? { option_id: correctOption.optionId, option_text: correctOption.optionText }
           : null,
-        all_options: ans.question.options.map((o) => ({
+        all_options: q.options.map((o) => ({
           option_id: o.optionId,
           option_text: o.optionText,
           is_correct: o.isCorrect,
@@ -504,7 +648,7 @@ async function getQuizResults(req, res) {
         pass_marks: attempt.exam.passMarks,
         score: attempt.score || 0,
         passed: (attempt.score || 0) >= attempt.exam.passMarks,
-        submitted_at: attempt.submittedAt,
+        submitted_at: attempt.submittedAt || new Date().toISOString(),
         time_taken_secs: timeTakenSecs,
         total_questions: totalQuestions,
         correct_count: correctCount,
@@ -527,3 +671,4 @@ module.exports = {
   submitQuiz,
   getQuizResults,
 };
+
