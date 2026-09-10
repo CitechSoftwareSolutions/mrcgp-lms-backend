@@ -110,10 +110,11 @@ function generateTokenPair(user) {
  * Express middleware to authenticate Bearer token
  */
 function authenticateToken(req, res, next) {
-  const authHeader = req.headers["authorization"] || req.headers["Authorization"];
+  const authHeader = req.headers["authorization"] || req.headers["Authorization"] || (req.get && req.get("authorization"));
   if (!authHeader) {
     return res.status(401).json({
       success: false,
+      status: "fail",
       message: "Access token is required",
     });
   }
@@ -122,6 +123,7 @@ function authenticateToken(req, res, next) {
   if (parts.length !== 2 || parts[0].toLowerCase() !== "bearer") {
     return res.status(401).json({
       success: false,
+      status: "fail",
       message: "Invalid authorization header format. Expected 'Bearer <token>'",
     });
   }
@@ -132,6 +134,7 @@ function authenticateToken(req, res, next) {
   if (!decoded) {
     return res.status(401).json({
       success: false,
+      status: "fail",
       message: "Invalid or expired token",
     });
   }
@@ -145,17 +148,23 @@ function authenticateToken(req, res, next) {
  * @param  {...string} allowedRoles
  */
 function authorizeRoles(...allowedRoles) {
+  const normalizedAllowed = allowedRoles.map((role) => String(role).toUpperCase());
+
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({
         success: false,
+        status: "fail",
         message: "Authentication required",
       });
     }
 
-    if (!allowedRoles.includes(req.user.role)) {
+    const userRole = typeof req.user.role === "string" ? req.user.role.toUpperCase() : "";
+
+    if (!normalizedAllowed.includes(userRole)) {
       return res.status(403).json({
         success: false,
+        status: "fail",
         message: "Access denied: insufficient permissions",
       });
     }
@@ -173,6 +182,7 @@ function requireSelfOrAdmin(idParamKey = "id") {
     if (!req.user) {
       return res.status(401).json({
         success: false,
+        status: "fail",
         message: "Authentication required",
       });
     }
@@ -196,6 +206,7 @@ function requireSelfOrAdmin(idParamKey = "id") {
 
     return res.status(403).json({
       success: false,
+      status: "fail",
       message: "Access denied: insufficient permissions to access this resource",
     });
   };
@@ -217,4 +228,4 @@ module.exports = {
   generateTokenPair,
   ACCESS_TOKEN_EXPIRY,
   REFRESH_TOKEN_EXPIRY,
-};
+};

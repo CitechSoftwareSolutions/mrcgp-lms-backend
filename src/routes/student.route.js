@@ -16,8 +16,11 @@ const {
 
 const router = express.Router();
 
-// POST /api/students/register - Public student/doctor registration
+// POST /api/students/register - Public/Admin student registration
 router.post("/register", studentController.registerStudent);
+
+// POST /api/students - Admin student creation
+router.post("/", authenticateToken, requireAdmin, studentController.registerStudent);
 
 // POST /api/students/batches/bulk-assign - Bulk assign multiple students to a batch (ADMIN only)
 router.post(
@@ -34,6 +37,27 @@ router.get(
   authenticateToken,
   requireAdminOrInstructor,
   studentController.getStudents
+);
+
+// GET /api/students/dashboard - Get authenticated student's dashboard data (STUDENT or ADMIN)
+router.get(
+  "/dashboard",
+  authenticateToken,
+  studentController.getStudentDashboard
+);
+
+// PATCH /api/students/notifications/:id/read - Mark single notification as read
+router.patch(
+  "/notifications/:id/read",
+  authenticateToken,
+  studentController.markNotificationRead
+);
+
+// POST /api/students/notifications/mark-all-read - Mark all notifications as read
+router.post(
+  "/notifications/mark-all-read",
+  authenticateToken,
+  studentController.markAllNotificationsRead
 );
 
 // GET /api/students/:id - Get student details by ID (ADMIN, INSTRUCTOR, or Self)
