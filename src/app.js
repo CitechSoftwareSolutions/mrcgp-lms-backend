@@ -7,6 +7,7 @@ const batchRoutes = require("./routes/batch.route");
 const materialRoutes = require("./routes/material.route");
 const studentRoutes = require("./routes/student.route");
 const authRoutes = require("./routes/auth.route");
+const adminRoutes = require("./routes/admin.route");
 
 const app = express();
 
@@ -20,6 +21,7 @@ app.get("/", (req, res) => {
 
 // API Routes
 app.use("/api/auth", authRoutes);
+app.use("/api/admin", adminRoutes);
 app.use("/api/courses", courseRoutes);
 app.use("/api/payments", paymentRoute);
 app.use("/api/discount-offers", discountRoute);
