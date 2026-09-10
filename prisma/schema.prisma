@@ -1,15 +1,715 @@
-datasource db {
-  provider = "postgresql"
-}
-
 generator client {
   provider     = "prisma-client-js"
   moduleFormat = "cjs"
 }
 
-// ==========================================
-// ENUMS
-// ==========================================
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  userId                 Int                       @id @default(autoincrement()) @map("user_id")
+  fullName               String                    @map("full_name")
+  email                  String                    @unique @map("email")
+  phone                  String?                   @map("phone")
+  passwordHash           String                    @map("password_hash")
+  role                   UserRole                  @map("role")
+  profileImage           String?                   @map("profile_image")
+  status                 UserStatus                @map("status")
+  createdAt              DateTime                  @default(now()) @map("created_at")
+  updatedAt              DateTime                  @updatedAt @map("updated_at")
+  gradedSubmissions      AssignmentSubmission[]    @relation("GradedSubmissions")
+  createdAssignments     Assignment[]              @relation("CreatedAssignments")
+  createdAttendance      AttendanceSession[]       @relation("CreatedAttendance")
+  eligibilityUpdates     ExamEligibility[]         @relation("EligibilityUpdates")
+  createdExams           Exam[]                    @relation("CreatedExams")
+  finalMockResets        FinalMockAccess[]         @relation("FinalMockResets")
+  instructor             Instructor?
+  lectureMaterials       LectureMaterial[]
+  notificationRecipients NotificationRecipient[]
+  createdNotifications   Notification[]            @relation("CreatedNotifications")
+  createdQuestionBank    QuestionBank[]            @relation("CreatedQuestionBank")
+  bulkUploadBatches      QuestionBulkUploadBatch[]
+  resolvedRecorrections  RecorrectionRequest[]     @relation("ResolvedRecorrections")
+  student                Student?
+
+  @@map("users")
+}
+
+model Student {
+  studentId             Int                       @id @default(autoincrement()) @map("student_id")
+  userId                Int                       @unique @map("user_id")
+  studentCode           String                    @unique @map("student_code")
+  dob                   DateTime?                 @map("dob")
+  address               String?                   @map("address")
+  guardianName          String?                   @map("guardian_name")
+  guardianPhone         String?                   @map("guardian_phone")
+  assignmentSubmissions AssignmentSubmission[]
+  attendanceRecords     AttendanceRecord[]
+  enrollments           Enrollment[]
+  examAttempts          ExamAttempt[]
+  examEligibilities     ExamEligibility[]
+  finalMockAccess       FinalMockAccess[]
+  materialProgress      MaterialProgress[]
+  recorrectionRequests  RecorrectionRequest[]
+  mockExams             StudentMockExam[]
+  practiceProgress      StudentPracticeProgress[]
+  progress              StudentProgress[]
+  user                  User                      @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@map("students")
+}
+
+model Instructor {
+  instructorId        Int                  @id @default(autoincrement()) @map("instructor_id")
+  userId              Int                  @unique @map("user_id")
+  bio                 String?              @map("bio")
+  specialization      String?              @map("specialization")
+  user                User                 @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  lecturerAssignments LecturerAssignment[]
+
+  @@map("instructors")
+}
+
+model Course {
+  courseId                Int                       @id @default(autoincrement()) @map("course_id")
+  courseName              String                    @map("course_name")
+  description             String?                   @map("description")
+  price                   Decimal                   @map("price") @db.Decimal(10, 2)
+  durationWeeks           Int                       @map("duration_weeks")
+  status                  CourseStatus              @map("status")
+  createdAt               DateTime                  @default(now()) @map("created_at")
+  currency_code           String?                   @db.VarChar(3)
+  batches                 Batch[]
+  course_delivery_options course_delivery_options[]
+  course_payment_options  course_payment_options[]
+  discountOffers          DiscountOffer[]
+  finalExamCutoff         FinalExamCutoff?
+  finalMockAccess         FinalMockAccess[]
+  lecturerAssignments     LecturerAssignment[]
+  modules                 Module[]
+  paymentPlans            PaymentPlan[]
+  questionBank            QuestionBank[]
+  bulkUploadBatches       QuestionBulkUploadBatch[]
+  mockExams               StudentMockExam[]
+
+  @@map("courses")
+}
+
+model Batch {
+  batchId             Int                  @id @default(autoincrement()) @map("batch_id")
+  courseId            Int                  @map("course_id")
+  batchName           String               @map("batch_name")
+  startDate           DateTime?            @map("start_date")
+  endDate             DateTime?            @map("end_date")
+  capacity            Int                  @map("capacity")
+  accessStatus        AccessStatus         @map("access_status")
+  status              BatchStatus          @map("status")
+  createdAt           DateTime             @default(now()) @map("created_at")
+  batchType           BatchType?           @map("batch_type")
+  assignments         Assignment[]
+  attendanceSessions  AttendanceSession[]
+  course              Course               @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  course_sessions     course_sessions[]
+  enrollments         Enrollment[]
+  exams               Exam[]
+  lectureMaterials    LectureMaterial[]
+  lecturerAssignments LecturerAssignment[]
+
+  @@map("batches")
+}
+
+model LecturerAssignment {
+  assignmentId Int        @id @default(autoincrement()) @map("assignment_id")
+  instructorId Int        @map("instructor_id")
+  courseId     Int        @map("course_id")
+  batchId      Int?       @map("batch_id")
+  assignedAt   DateTime   @default(now()) @map("assigned_at")
+  batch        Batch?     @relation(fields: [batchId], references: [batchId])
+  course       Course     @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  instructor   Instructor @relation(fields: [instructorId], references: [instructorId], onDelete: Cascade)
+
+  @@map("lecturer_assignments")
+}
+
+model Enrollment {
+  enrollmentId        Int                  @id @default(autoincrement()) @map("enrollment_id")
+  studentId           Int                  @map("student_id")
+  batchId             Int                  @map("batch_id")
+  enrolledAt          DateTime             @default(now()) @map("enrolled_at")
+  accessStatus        AccessStatus         @map("access_status")
+  status              EnrollmentStatus     @map("status")
+  batch               Batch                @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  student             Student              @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  paymentInstallments PaymentInstallment[]
+  payments            Payment[]
+
+  @@unique([studentId, batchId])
+  @@map("enrollments")
+}
+
+model Module {
+  moduleId           Int                      @id @default(autoincrement()) @map("module_id")
+  courseId           Int                      @map("course_id")
+  moduleName         String                   @map("module_name")
+  moduleOrder        Int                      @map("module_order")
+  description        String?                  @map("description")
+  status             ModuleStatus             @map("status")
+  assignments        Assignment[]
+  attendanceSessions AttendanceSession[]
+  exams              Exam[]
+  lectureMaterials   LectureMaterial[]
+  course             Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  questionBank       QuestionBank[]
+  bulkUploadItems    QuestionBulkUploadItem[]
+  mockExams          StudentMockExam[]
+  studentProgress    StudentProgress[]
+
+  @@map("modules")
+}
+
+model LectureMaterial {
+  materialId       Int                @id @default(autoincrement()) @map("material_id")
+  moduleId         Int                @map("module_id")
+  batchId          Int                @map("batch_id")
+  materialType     MaterialType       @map("material_type")
+  title            String             @map("title")
+  fileUrl          String?            @map("file_url")
+  durationSecs     Int?               @map("duration_secs")
+  pageCount        Int?               @map("page_count")
+  version          Int?               @default(1) @map("version")
+  visibility       MaterialVisibility @default(VISIBLE) @map("visibility")
+  deadlineAt       DateTime?          @map("deadline_at")
+  uploadedBy       Int                @map("uploaded_by")
+  uploadedAt       DateTime           @default(now()) @map("uploaded_at")
+  status           MaterialStatus     @default(ACTIVE) @map("status")
+  description      String?            @map("description")
+  thumbnailUrl     String?            @map("thumbnail_url")
+  batch            Batch              @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  module           Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
+  uploader         User               @relation(fields: [uploadedBy], references: [userId])
+  materialProgress MaterialProgress[]
+
+  @@map("lecture_materials")
+}
+
+model QuestionBank {
+  questionId       Int                       @id @default(autoincrement()) @map("question_id")
+  courseId         Int                       @map("course_id")
+  questionText     String                    @map("question_text")
+  questionType     QuestionType              @map("question_type")
+  marks            Float                     @map("marks")
+  createdBy        Int                       @map("created_by")
+  createdAt        DateTime                  @default(now()) @map("created_at")
+  status           QuestionStatus            @map("status")
+  category         String                    @default("modular")
+  moduleId         Int?                      @map("module_id")
+  explanation      String?                   @map("explanation")
+  examQuestions    ExamQuestion[]
+  course           Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  creator          User                      @relation("CreatedQuestionBank", fields: [createdBy], references: [userId])
+  module           Module?                   @relation(fields: [moduleId], references: [moduleId])
+  options          QuestionOption[]
+  studentAnswers   StudentAnswer[]
+  mockExamAnswers  StudentMockExamAnswer[]
+  practiceProgress StudentPracticeProgress[]
+
+  @@map("question_bank")
+}
+
+model QuestionBulkUploadBatch {
+  batchId     Int                      @id @default(autoincrement()) @map("batch_id")
+  courseId    Int                      @map("course_id")
+  uploadedBy  Int                      @map("uploaded_by")
+  status      String                   @default("draft")
+  totalRows   Int                      @map("total_rows")
+  validRows   Int                      @map("valid_rows")
+  invalidRows Int                      @map("invalid_rows")
+  createdAt   DateTime                 @default(now()) @map("created_at")
+  publishedAt DateTime?                @map("published_at")
+  course      Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  uploader    User                     @relation(fields: [uploadedBy], references: [userId])
+  items       QuestionBulkUploadItem[]
+
+  @@map("question_bulk_upload_batches")
+}
+
+model QuestionBulkUploadItem {
+  itemId             Int                     @id @default(autoincrement()) @map("item_id")
+  batchId            Int                     @map("batch_id")
+  rowNumber          Int                     @map("row_number")
+  questionType       String                  @map("question_type")
+  category           String
+  moduleId           Int?                    @map("module_id")
+  moduleName         String?                 @map("module_name")
+  questionText       String                  @default("") @map("question_text")
+  marks              Float?
+  difficulty         String?
+  optionsJson        Json                    @map("options_json")
+  modelAnswer        String?                 @map("model_answer")
+  explanation        String?
+  validationErrors   Json                    @default("[]") @map("validation_errors")
+  validationWarnings Json                    @default("[]") @map("validation_warnings")
+  isIncluded         Boolean                 @default(true) @map("is_included")
+  createdAt          DateTime                @default(now()) @map("created_at")
+  updatedAt          DateTime                @updatedAt @map("updated_at")
+  batch              QuestionBulkUploadBatch @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  module             Module?                 @relation(fields: [moduleId], references: [moduleId])
+
+  @@unique([batchId, rowNumber])
+  @@index([batchId, rowNumber])
+  @@map("question_bulk_upload_items")
+}
+
+model StudentPracticeProgress {
+  id               Int          @id @default(autoincrement())
+  studentId        Int          @map("student_id")
+  questionId       Int          @map("question_id")
+  selectedOptionId Int?         @map("selected_option_id")
+  isCorrect        Boolean?     @map("is_correct")
+  isReviewed       Boolean      @default(false) @map("is_reviewed")
+  reviewedAt       DateTime?    @map("reviewed_at")
+  answerText       String?      @map("answer_text")
+  question         QuestionBank @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+  student          Student      @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+
+  @@unique([studentId, questionId])
+  @@map("student_practice_progress")
+}
+
+model QuestionOption {
+  optionId        Int                     @id @default(autoincrement()) @map("option_id")
+  questionId      Int                     @map("question_id")
+  optionText      String                  @map("option_text")
+  isCorrect       Boolean                 @map("is_correct")
+  explanation     String?                 @map("explanation")
+  question        QuestionBank            @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+  studentAnswers  StudentAnswer[]
+  mockExamAnswers StudentMockExamAnswer[]
+
+  @@map("question_options")
+}
+
+model Exam {
+  examId            Int               @id @default(autoincrement()) @map("exam_id")
+  batchId           Int               @map("batch_id")
+  moduleId          Int?              @map("module_id")
+  title             String            @map("title")
+  examType          ExamType          @map("exam_type")
+  totalMarks        Float             @map("total_marks")
+  passMarks         Float             @map("pass_marks")
+  durationMins      Int               @map("duration_mins")
+  startAt           DateTime          @map("start_at")
+  endAt             DateTime          @map("end_at")
+  liveStreamUrl     String?           @map("live_stream_url")
+  createdBy         Int               @map("created_by")
+  status            ExamStatus        @map("status")
+  category          String            @default("modular") @map("category")
+  selectionMode     String            @default("manual") @map("selection_mode")
+  questionPool      String?           @map("question_pool")
+  randomPerStudent  Boolean           @default(false) @map("random_per_student")
+  easyCount         Int?              @map("easy_count")
+  mediumCount       Int?              @map("medium_count")
+  hardCount         Int?              @map("hard_count")
+  rescheduleReason  String?           @map("reschedule_reason")
+  notifyStudents    Boolean           @default(false) @map("notify_students")
+  deliveryMode      String            @default("free_navigation") @map("delivery_mode")
+  examAttempts      ExamAttempt[]
+  examEligibilities ExamEligibility[]
+  examQuestions     ExamQuestion[]
+  batch             Batch             @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  creator           User              @relation("CreatedExams", fields: [createdBy], references: [userId])
+  module            Module?           @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
+
+  @@map("exams")
+}
+
+model ExamQuestion {
+  id            Int          @id @default(autoincrement()) @map("id")
+  examId        Int          @map("exam_id")
+  questionId    Int          @map("question_id")
+  questionOrder Int          @map("question_order")
+  exam          Exam         @relation(fields: [examId], references: [examId], onDelete: Cascade)
+  question      QuestionBank @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+
+  @@unique([examId, questionId])
+  @@map("exam_questions")
+}
+
+model ExamAttempt {
+  attemptId      Int               @id @default(autoincrement()) @map("attempt_id")
+  examId         Int               @map("exam_id")
+  studentId      Int               @map("student_id")
+  startedAt      DateTime          @default(now()) @map("started_at")
+  submittedAt    DateTime?         @map("submitted_at")
+  score          Float?            @map("score")
+  status         ExamAttemptStatus @map("status")
+  exam           Exam              @relation(fields: [examId], references: [examId], onDelete: Cascade)
+  student        Student           @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  studentAnswers StudentAnswer[]
+
+  @@unique([examId, studentId])
+  @@map("exam_attempts")
+}
+
+model StudentAnswer {
+  answerId         Int             @id @default(autoincrement()) @map("answer_id")
+  attemptId        Int             @map("attempt_id")
+  questionId       Int             @map("question_id")
+  selectedOptionId Int?            @map("selected_option_id")
+  answerText       String?         @map("answer_text")
+  isCorrect        Boolean?        @map("is_correct")
+  marksAwarded     Float?          @map("marks_awarded")
+  attempt          ExamAttempt     @relation(fields: [attemptId], references: [attemptId], onDelete: Cascade)
+  question         QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+  selectedOption   QuestionOption? @relation(fields: [selectedOptionId], references: [optionId])
+
+  @@map("student_answers")
+}
+
+model ExamEligibility {
+  eligibilityId Int               @id @default(autoincrement()) @map("eligibility_id")
+  examId        Int               @map("exam_id")
+  studentId     Int               @map("student_id")
+  isEligible    Boolean           @map("is_eligible")
+  method        EligibilityMethod @map("method")
+  updatedBy     Int               @map("updated_by")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+  exam          Exam              @relation(fields: [examId], references: [examId], onDelete: Cascade)
+  student       Student           @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  updater       User              @relation("EligibilityUpdates", fields: [updatedBy], references: [userId])
+
+  @@unique([examId, studentId])
+  @@map("exam_eligibility")
+}
+
+model Assignment {
+  assignmentId Int                    @id @default(autoincrement()) @map("assignment_id")
+  batchId      Int                    @map("batch_id")
+  moduleId     Int                    @map("module_id")
+  title        String                 @map("title")
+  description  String?                @map("description")
+  fileUrl      String?                @map("file_url")
+  deadlineAt   DateTime               @map("deadline_at")
+  totalMarks   Float                  @map("total_marks")
+  createdBy    Int                    @map("created_by")
+  createdAt    DateTime               @default(now()) @map("created_at")
+  status       AssignmentStatus       @map("status")
+  submissions  AssignmentSubmission[]
+  batch        Batch                  @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  creator      User                   @relation("CreatedAssignments", fields: [createdBy], references: [userId])
+  module       Module                 @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
+
+  @@map("assignments")
+}
+
+model AssignmentSubmission {
+  submissionId Int              @id @default(autoincrement()) @map("submission_id")
+  assignmentId Int              @map("assignment_id")
+  studentId    Int              @map("student_id")
+  fileUrl      String           @map("file_url")
+  submittedAt  DateTime         @default(now()) @map("submitted_at")
+  grade        Float?           @map("grade")
+  feedback     String?          @map("feedback")
+  gradedBy     Int?             @map("graded_by")
+  gradedAt     DateTime?        @map("graded_at")
+  status       SubmissionStatus @map("status")
+  assignment   Assignment       @relation(fields: [assignmentId], references: [assignmentId], onDelete: Cascade)
+  grader       User?            @relation("GradedSubmissions", fields: [gradedBy], references: [userId])
+  student      Student          @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+
+  @@map("assignment_submissions")
+}
+
+model RecorrectionRequest {
+  requestId    Int                @id @default(autoincrement()) @map("request_id")
+  studentId    Int                @map("student_id")
+  relatedType  String             @map("related_type")
+  relatedId    Int?               @map("related_id")
+  reason       String             @map("reason")
+  status       RecorrectionStatus @map("status")
+  requestedAt  DateTime           @default(now()) @map("requested_at")
+  resolvedBy   Int?               @map("resolved_by")
+  resolvedAt   DateTime?          @map("resolved_at")
+  responseNote String?            @map("response_note")
+  resolver     User?              @relation("ResolvedRecorrections", fields: [resolvedBy], references: [userId])
+  student      Student            @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+
+  @@map("recorrection_requests")
+}
+
+model AttendanceSession {
+  sessionId         Int                   @id @default(autoincrement()) @map("session_id")
+  batchId           Int                   @map("batch_id")
+  moduleId          Int                   @map("module_id")
+  sessionDate       DateTime              @map("session_date")
+  sessionType       AttendanceSessionType @map("session_type")
+  createdBy         Int                   @map("created_by")
+  attendanceRecords AttendanceRecord[]
+  batch             Batch                 @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  creator           User                  @relation("CreatedAttendance", fields: [createdBy], references: [userId])
+  module            Module                @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
+
+  @@map("attendance_sessions")
+}
+
+model AttendanceRecord {
+  recordId  Int               @id @default(autoincrement()) @map("record_id")
+  sessionId Int               @map("session_id")
+  studentId Int               @map("student_id")
+  status    AttendanceStatus  @map("status")
+  markedAt  DateTime          @default(now()) @map("marked_at")
+  session   AttendanceSession @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
+  student   Student           @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+
+  @@unique([sessionId, studentId])
+  @@map("attendance_records")
+}
+
+model StudentProgress {
+  progressId    Int            @id @default(autoincrement()) @map("progress_id")
+  studentId     Int            @map("student_id")
+  moduleId      Int            @map("module_id")
+  status        ProgressStatus @map("status")
+  completionPct Float          @map("completion_pct")
+  lastAccessed  DateTime?      @map("last_accessed")
+  module        Module         @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
+  student       Student        @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+
+  @@unique([studentId, moduleId])
+  @@map("student_progress")
+}
+
+model MaterialProgress {
+  id          Int             @id @default(autoincrement()) @map("id")
+  studentId   Int             @map("student_id")
+  materialId  Int             @map("material_id")
+  watchedSecs Int?            @map("watched_secs")
+  lastPage    Int?            @map("last_page")
+  isCompleted Boolean         @map("is_completed")
+  updatedAt   DateTime        @updatedAt @map("updated_at")
+  material    LectureMaterial @relation(fields: [materialId], references: [materialId], onDelete: Cascade)
+  student     Student         @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+
+  @@unique([studentId, materialId])
+  @@map("material_progress")
+}
+
+model Notification {
+  notificationId Int                     @id @default(autoincrement()) @map("notification_id")
+  title          String                  @map("title")
+  message        String                  @map("message")
+  notifType      NotificationType        @map("notif_type")
+  targetType     String                  @map("target_type")
+  targetId       Int?                    @map("target_id")
+  createdBy      Int                     @map("created_by")
+  createdAt      DateTime                @default(now()) @map("created_at")
+  recipients     NotificationRecipient[]
+  creator        User                    @relation("CreatedNotifications", fields: [createdBy], references: [userId])
+
+  @@map("notifications")
+}
+
+model NotificationRecipient {
+  id             Int          @id @default(autoincrement()) @map("id")
+  notificationId Int          @map("notification_id")
+  userId         Int          @map("user_id")
+  isRead         Boolean      @default(false) @map("is_read")
+  readAt         DateTime?    @map("read_at")
+  notification   Notification @relation(fields: [notificationId], references: [notificationId], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@map("notification_recipients")
+}
+
+model Payment {
+  paymentId           Int                  @id @default(autoincrement()) @map("payment_id")
+  enrollmentId        Int                  @map("enrollment_id")
+  amount              Decimal              @map("amount") @db.Decimal(10, 2)
+  paymentMethod       String               @map("payment_method")
+  transactionRef      String               @unique @map("transaction_ref")
+  status              PaymentStatus        @map("status")
+  paidAt              DateTime             @default(now()) @map("paid_at")
+  discountAmount      Decimal?             @map("discount_amount") @db.Decimal(10, 2)
+  discountOfferId     String?              @map("discount_offer_id")
+  paymentInstallments PaymentInstallment[]
+  discountOffer       DiscountOffer?       @relation(fields: [discountOfferId], references: [id])
+  enrollment          Enrollment           @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
+
+  @@map("payments")
+}
+
+model PaymentPlan {
+  planId              Int                  @id @default(autoincrement()) @map("plan_id")
+  courseId            Int                  @map("course_id")
+  planName            String               @map("plan_name")
+  totalAmount         Decimal              @map("total_amount") @db.Decimal(10, 2)
+  numInstallments     Int                  @map("num_installments")
+  status              PaymentPlanStatus    @map("status")
+  paymentInstallments PaymentInstallment[]
+  course              Course               @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+
+  @@map("payment_plans")
+}
+
+model PaymentInstallment {
+  installmentId Int               @id @default(autoincrement()) @map("installment_id")
+  enrollmentId  Int               @map("enrollment_id")
+  planId        Int               @map("plan_id")
+  installmentNo Int               @map("installment_no")
+  dueDate       DateTime          @map("due_date")
+  amountDue     Decimal           @map("amount_due") @db.Decimal(10, 2)
+  status        InstallmentStatus @map("status")
+  paymentId     Int?              @map("payment_id")
+  enrollment    Enrollment        @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
+  payment       Payment?          @relation(fields: [paymentId], references: [paymentId])
+  plan          PaymentPlan       @relation(fields: [planId], references: [planId], onDelete: Cascade)
+
+  @@map("payment_installments")
+}
+
+model FinalExamCutoff {
+  id          Int      @id @default(autoincrement())
+  courseId    Int      @unique @map("course_id")
+  cutoffMarks Float    @map("cutoff_marks")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  course      Course   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+
+  @@map("final_exam_cutoffs")
+}
+
+model FinalMockAccess {
+  id           Int       @id @default(autoincrement())
+  studentId    Int       @map("student_id")
+  courseId     Int       @map("course_id")
+  attemptsUsed Int       @default(0) @map("attempts_used")
+  maxAttempts  Int       @default(3) @map("max_attempts")
+  isEligible   Boolean   @default(false) @map("is_eligible")
+  lastResetAt  DateTime? @map("last_reset_at")
+  lastResetBy  Int?      @map("last_reset_by")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  course       Course    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  resetBy      User?     @relation("FinalMockResets", fields: [lastResetBy], references: [userId])
+  student      Student   @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+
+  @@unique([studentId, courseId])
+  @@map("final_mock_access")
+}
+
+model StudentMockExam {
+  id             Int                      @id @default(autoincrement())
+  studentId      Int                      @map("student_id")
+  courseId       Int                      @map("course_id")
+  moduleId       Int?                     @map("module_id")
+  examSource     String                   @map("exam_source")
+  totalQuestions Int                      @map("total_questions")
+  durationMins   Int                      @map("duration_mins")
+  createdAt      DateTime                 @default(now()) @map("created_at")
+  attempts       StudentMockExamAttempt[]
+  course         Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module         Module?                  @relation(fields: [moduleId], references: [moduleId])
+  student        Student                  @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+
+  @@map("student_mock_exams")
+}
+
+model StudentMockExamAttempt {
+  id            Int                     @id @default(autoincrement())
+  mockExamId    Int                     @map("mock_exam_id")
+  attemptNumber Int                     @map("attempt_number")
+  status        String                  @default("in_progress") @map("status")
+  score         Float?                  @map("score")
+  totalMarks    Float?                  @map("total_marks")
+  percentage    Float?                  @map("percentage")
+  isAboveCutoff Boolean?                @map("is_above_cutoff")
+  startedAt     DateTime                @default(now()) @map("started_at")
+  submittedAt   DateTime?               @map("submitted_at")
+  answers       StudentMockExamAnswer[]
+  mockExam      StudentMockExam         @relation(fields: [mockExamId], references: [id], onDelete: Cascade)
+
+  @@map("student_mock_exam_attempts")
+}
+
+model StudentMockExamAnswer {
+  id               Int                    @id @default(autoincrement())
+  attemptId        Int                    @map("attempt_id")
+  questionId       Int                    @map("question_id")
+  selectedOptionId Int?                   @map("selected_option_id")
+  isCorrect        Boolean?               @map("is_correct")
+  answerText       String?                @map("answer_text")
+  attempt          StudentMockExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question         QuestionBank           @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+  selectedOption   QuestionOption?        @relation(fields: [selectedOptionId], references: [optionId])
+
+  @@map("student_mock_exam_answers")
+}
+
+model DiscountOffer {
+  id          String              @id @default(uuid()) @map("id")
+  name        String              @map("name")
+  courseId    Int?                @map("course_id")
+  triggerType DiscountTriggerType @map("trigger_type")
+  valueType   DiscountValueType   @map("value_type")
+  value       Decimal             @map("value") @db.Decimal(10, 2)
+  maxDiscount Decimal?            @map("max_discount") @db.Decimal(10, 2)
+  validFrom   DateTime?           @map("valid_from")
+  validTo     DateTime?           @map("valid_to")
+  status      DiscountStatus      @default(ACTIVE) @map("status")
+  createdBy   Int                 @map("created_by")
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+  course      Course?             @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  payments    Payment[]
+
+  @@map("discount_offers")
+}
+
+model course_delivery_options {
+  delivery_option_id Int          @id @default(autoincrement())
+  course_id          Int
+  mode               DeliveryMode
+  price              Decimal      @db.Decimal(10, 2)
+  is_active          Boolean      @default(true)
+  created_at         DateTime     @default(now())
+  updated_at         DateTime
+  courses            Course       @relation(fields: [course_id], references: [courseId], onDelete: Cascade)
+
+  @@unique([course_id, mode])
+}
+
+model course_payment_options {
+  payment_option_id Int               @id @default(autoincrement())
+  course_id         Int
+  payment_type      CoursePaymentType
+  is_enabled        Boolean           @default(true)
+  created_at        DateTime          @default(now())
+  updated_at        DateTime
+  courses           Course            @relation(fields: [course_id], references: [courseId], onDelete: Cascade)
+
+  @@unique([course_id, payment_type])
+}
+
+model course_sessions {
+  session_id         Int                 @id @default(autoincrement())
+  batch_id           Int
+  session_number     Int
+  title              String?
+  scheduled_start_at DateTime
+  scheduled_end_at   DateTime
+  timezone           String              @default("UTC")
+  live_url           String?
+  status             CourseSessionStatus @default(SCHEDULED)
+  original_start_at  DateTime?
+  original_end_at    DateTime?
+  reschedule_reason  String?
+  created_at         DateTime            @default(now())
+  updated_at         DateTime
+  batches            Batch               @relation(fields: [batch_id], references: [batchId], onDelete: Cascade)
+
+  @@unique([batch_id, session_number])
+}
 
 enum UserRole {
   ADMIN
@@ -77,6 +777,9 @@ enum QuestionType {
   MCQ
   TRUE_FALSE
   SHORT_ANSWER
+  ESSAY
+  SBA
+  EMQ
 }
 
 enum QuestionStatus {
@@ -88,6 +791,7 @@ enum ExamType {
   MIDTERM
   FINAL
   QUIZ
+  MOCK
 }
 
 enum ExamStatus {
@@ -182,522 +886,22 @@ enum DiscountStatus {
   INACTIVE
 }
 
-// ==========================================
-// MODELS
-// ==========================================
-
-model User {
-  userId       Int        @id @default(autoincrement()) @map("user_id")
-  fullName     String     @map("full_name")
-  email        String     @unique @map("email")
-  phone        String?    @map("phone")
-  passwordHash String     @map("password_hash")
-  role         UserRole   @map("role")
-  profileImage String?    @map("profile_image")
-  status       UserStatus @map("status")
-  createdAt    DateTime   @default(now()) @map("created_at")
-  updatedAt    DateTime   @updatedAt @map("updated_at")
-
-  student                Student?
-  instructor             Instructor?
-  notificationRecipients NotificationRecipient[]
-  createdNotifications   Notification[]          @relation("CreatedNotifications")
-  createdQuestionBank    QuestionBank[]          @relation("CreatedQuestionBank")
-  createdExams           Exam[]                  @relation("CreatedExams")
-  eligibilityUpdates     ExamEligibility[]       @relation("EligibilityUpdates")
-  createdAssignments     Assignment[]            @relation("CreatedAssignments")
-  gradedSubmissions      AssignmentSubmission[]  @relation("GradedSubmissions")
-  resolvedRecorrections  RecorrectionRequest[]   @relation("ResolvedRecorrections")
-  createdAttendance      AttendanceSession[]     @relation("CreatedAttendance")
-  lectureMaterials       LectureMaterial[]
-
-  @@map("users")
+enum CoursePaymentType {
+  FULL_PAYMENT
+  TWO_INSTALLMENTS
+  MONTHLY
 }
 
-model Student {
-  studentId     Int       @id @default(autoincrement()) @map("student_id")
-  userId        Int       @unique @map("user_id")
-  studentCode   String    @unique @map("student_code")
-  dob           DateTime? @map("dob")
-  address       String?   @map("address")
-  guardianName  String?   @map("guardian_name")
-  guardianPhone String?   @map("guardian_phone")
-
-  user                  User                   @relation(fields: [userId], references: [userId], onDelete: Cascade)
-  enrollments           Enrollment[]
-  examAttempts          ExamAttempt[]
-  examEligibilities     ExamEligibility[]
-  assignmentSubmissions AssignmentSubmission[]
-  recorrectionRequests  RecorrectionRequest[]
-  attendanceRecords     AttendanceRecord[]
-  progress              StudentProgress[]
-  materialProgress      MaterialProgress[]
-
-  @@map("students")
+enum CourseSessionStatus {
+  SCHEDULED
+  RESCHEDULED
+  CANCELLED
+  COMPLETED
 }
 
-model Instructor {
-  instructorId   Int     @id @default(autoincrement()) @map("instructor_id")
-  userId         Int     @unique @map("user_id")
-  bio            String? @map("bio")
-  specialization String? @map("specialization")
-
-  user                User                 @relation(fields: [userId], references: [userId], onDelete: Cascade)
-  lecturerAssignments LecturerAssignment[]
-
-  @@map("instructors")
-}
-
-model Course {
-  courseId      Int          @id @default(autoincrement()) @map("course_id")
-  courseName    String       @map("course_name")
-  description   String?      @map("description")
-  price         Decimal      @map("price") @db.Decimal(10, 2)
-  durationWeeks Int          @map("duration_weeks")
-  status        CourseStatus @map("status")
-  createdAt     DateTime     @default(now()) @map("created_at")
-
-  batches             Batch[]
-  modules             Module[]
-  questionBank        QuestionBank[]
-  paymentPlans        PaymentPlan[]
-  lecturerAssignments LecturerAssignment[]
-  discountOffers      DiscountOffer[]
-
-  @@map("courses")
-}
-
-model Batch {
-  batchId      Int          @id @default(autoincrement()) @map("batch_id")
-  courseId     Int          @map("course_id")
-  batchName    String       @map("batch_name")
-  batchType    BatchType?   @map("batch_type")
-  startDate    DateTime?    @map("start_date")
-  endDate      DateTime?    @map("end_date")
-  capacity     Int          @map("capacity")
-  accessStatus AccessStatus @map("access_status")
-  status       BatchStatus  @map("status")
-  createdAt    DateTime     @default(now()) @map("created_at")
-
-  course              Course               @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  lecturerAssignments LecturerAssignment[]
-  enrollments         Enrollment[]
-  lectureMaterials    LectureMaterial[]
-  exams               Exam[]
-  assignments         Assignment[]
-  attendanceSessions  AttendanceSession[]
-
-  @@map("batches")
-}
-
-model LecturerAssignment {
-  assignmentId Int      @id @default(autoincrement()) @map("assignment_id")
-  instructorId Int      @map("instructor_id")
-  courseId     Int      @map("course_id")
-  batchId      Int?     @map("batch_id")
-  assignedAt   DateTime @default(now()) @map("assigned_at")
-
-  instructor Instructor @relation(fields: [instructorId], references: [instructorId], onDelete: Cascade)
-  course     Course     @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  batch      Batch?     @relation(fields: [batchId], references: [batchId], onDelete: SetNull)
-
-  @@map("lecturer_assignments")
-}
-
-model Enrollment {
-  enrollmentId Int              @id @default(autoincrement()) @map("enrollment_id")
-  studentId    Int              @map("student_id")
-  batchId      Int              @map("batch_id")
-  enrolledAt   DateTime         @default(now()) @map("enrolled_at")
-  accessStatus AccessStatus     @map("access_status")
-  status       EnrollmentStatus @map("status")
-
-  student             Student              @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  batch               Batch                @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
-  payments            Payment[]
-  paymentInstallments PaymentInstallment[]
-
-  @@unique([studentId, batchId])
-  @@map("enrollments")
-}
-
-model Module {
-  moduleId    Int          @id @default(autoincrement()) @map("module_id")
-  courseId    Int          @map("course_id")
-  moduleName  String       @map("module_name")
-  moduleOrder Int          @map("module_order")
-  description String?      @map("description")
-  status      ModuleStatus @map("status")
-
-  course             Course              @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  lectureMaterials   LectureMaterial[]
-  exams              Exam[]
-  assignments        Assignment[]
-  attendanceSessions AttendanceSession[]
-  studentProgress    StudentProgress[]
-
-  @@map("modules")
-}
-
-model LectureMaterial {
-  materialId   Int                @id @default(autoincrement()) @map("material_id")
-  moduleId     Int                @map("module_id")
-  batchId      Int                @map("batch_id")
-  materialType MaterialType       @map("material_type")
-  title        String             @map("title")
-  fileUrl      String?            @map("file_url")
-  durationSecs Int?               @map("duration_secs")
-  pageCount    Int?               @map("page_count")
-  version      Int?               @map("version")
-  visibility   MaterialVisibility @map("visibility")
-  deadlineAt   DateTime?          @map("deadline_at")
-  uploadedBy   Int                @map("uploaded_by")
-  uploadedAt   DateTime           @default(now()) @map("uploaded_at")
-  status       MaterialStatus     @map("status")
-
-  module           Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
-  batch            Batch              @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
-  uploader         User               @relation(fields: [uploadedBy], references: [userId], onDelete: Restrict)
-  materialProgress MaterialProgress[]
-
-  @@map("lecture_materials")
-}
-
-model QuestionBank {
-  questionId   Int            @id @default(autoincrement()) @map("question_id")
-  courseId     Int            @map("course_id")
-  questionText String         @map("question_text")
-  questionType QuestionType   @map("question_type")
-  marks        Float          @map("marks")
-  createdBy    Int            @map("created_by")
-  createdAt    DateTime       @default(now()) @map("created_at")
-  status       QuestionStatus @map("status")
-
-  course         Course           @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  creator        User             @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
-  options        QuestionOption[]
-  examQuestions  ExamQuestion[]
-  studentAnswers StudentAnswer[]
-
-  @@map("question_bank")
-}
-
-model QuestionOption {
-  optionId   Int     @id @default(autoincrement()) @map("option_id")
-  questionId Int     @map("question_id")
-  optionText String  @map("option_text")
-  isCorrect  Boolean @map("is_correct")
-
-  question       QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
-  studentAnswers StudentAnswer[]
-
-  @@map("question_options")
-}
-
-model Exam {
-  examId        Int        @id @default(autoincrement()) @map("exam_id")
-  batchId       Int        @map("batch_id")
-  moduleId      Int        @map("module_id")
-  title         String     @map("title")
-  examType      ExamType   @map("exam_type")
-  totalMarks    Float      @map("total_marks")
-  passMarks     Float      @map("pass_marks")
-  durationMins  Int        @map("duration_mins")
-  startAt       DateTime   @map("start_at")
-  endAt         DateTime   @map("end_at")
-  liveStreamUrl String?    @map("live_stream_url")
-  createdBy     Int        @map("created_by")
-  status        ExamStatus @map("status")
-
-  batch             Batch             @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
-  module            Module            @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
-  creator           User              @relation("CreatedExams", fields: [createdBy], references: [userId], onDelete: Restrict)
-  examQuestions     ExamQuestion[]
-  examAttempts      ExamAttempt[]
-  examEligibilities ExamEligibility[]
-
-  @@map("exams")
-}
-
-model ExamQuestion {
-  id            Int @id @default(autoincrement()) @map("id")
-  examId        Int @map("exam_id")
-  questionId    Int @map("question_id")
-  questionOrder Int @map("question_order")
-
-  exam     Exam         @relation(fields: [examId], references: [examId], onDelete: Cascade)
-  question QuestionBank @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
-
-  @@unique([examId, questionId])
-  @@map("exam_questions")
-}
-
-model ExamAttempt {
-  attemptId   Int               @id @default(autoincrement()) @map("attempt_id")
-  examId      Int               @map("exam_id")
-  studentId   Int               @map("student_id")
-  startedAt   DateTime          @default(now()) @map("started_at")
-  submittedAt DateTime?         @map("submitted_at")
-  score       Float?            @map("score")
-  status      ExamAttemptStatus @map("status")
-
-  exam           Exam            @relation(fields: [examId], references: [examId], onDelete: Cascade)
-  student        Student         @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  studentAnswers StudentAnswer[]
-
-  @@unique([examId, studentId])
-  @@map("exam_attempts")
-}
-
-model StudentAnswer {
-  answerId         Int      @id @default(autoincrement()) @map("answer_id")
-  attemptId        Int      @map("attempt_id")
-  questionId       Int      @map("question_id")
-  selectedOptionId Int?     @map("selected_option_id")
-  answerText       String?  @map("answer_text")
-  isCorrect        Boolean? @map("is_correct")
-  marksAwarded     Float?   @map("marks_awarded")
-
-  attempt        ExamAttempt     @relation(fields: [attemptId], references: [attemptId], onDelete: Cascade)
-  question       QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
-  selectedOption QuestionOption? @relation(fields: [selectedOptionId], references: [optionId], onDelete: SetNull)
-
-  @@map("student_answers")
-}
-
-model ExamEligibility {
-  eligibilityId Int               @id @default(autoincrement()) @map("eligibility_id")
-  examId        Int               @map("exam_id")
-  studentId     Int               @map("student_id")
-  isEligible    Boolean           @map("is_eligible")
-  method        EligibilityMethod @map("method")
-  updatedBy     Int               @map("updated_by")
-  updatedAt     DateTime          @updatedAt @map("updated_at")
-
-  exam    Exam    @relation(fields: [examId], references: [examId], onDelete: Cascade)
-  student Student @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  updater User    @relation("EligibilityUpdates", fields: [updatedBy], references: [userId], onDelete: Restrict)
-
-  @@unique([examId, studentId])
-  @@map("exam_eligibility")
-}
-
-model Assignment {
-  assignmentId Int              @id @default(autoincrement()) @map("assignment_id")
-  batchId      Int              @map("batch_id")
-  moduleId     Int              @map("module_id")
-  title        String           @map("title")
-  description  String?          @map("description")
-  fileUrl      String?          @map("file_url")
-  deadlineAt   DateTime         @map("deadline_at")
-  totalMarks   Float            @map("total_marks")
-  createdBy    Int              @map("created_by")
-  createdAt    DateTime         @default(now()) @map("created_at")
-  status       AssignmentStatus @map("status")
-
-  batch       Batch                  @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
-  module      Module                 @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
-  creator     User                   @relation("CreatedAssignments", fields: [createdBy], references: [userId], onDelete: Restrict)
-  submissions AssignmentSubmission[]
-
-  @@map("assignments")
-}
-
-model AssignmentSubmission {
-  submissionId Int              @id @default(autoincrement()) @map("submission_id")
-  assignmentId Int              @map("assignment_id")
-  studentId    Int              @map("student_id")
-  fileUrl      String           @map("file_url")
-  submittedAt  DateTime         @default(now()) @map("submitted_at")
-  grade        Float?           @map("grade")
-  feedback     String?          @map("feedback")
-  gradedBy     Int?             @map("graded_by")
-  gradedAt     DateTime?        @map("graded_at")
-  status       SubmissionStatus @map("status")
-
-  assignment Assignment @relation(fields: [assignmentId], references: [assignmentId], onDelete: Cascade)
-  student    Student    @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  grader     User?      @relation("GradedSubmissions", fields: [gradedBy], references: [userId], onDelete: SetNull)
-
-  @@map("assignment_submissions")
-}
-
-model RecorrectionRequest {
-  requestId    Int                @id @default(autoincrement()) @map("request_id")
-  studentId    Int                @map("student_id")
-  relatedType  String             @map("related_type")
-  relatedId    Int?               @map("related_id")
-  reason       String             @map("reason")
-  status       RecorrectionStatus @map("status")
-  requestedAt  DateTime           @default(now()) @map("requested_at")
-  resolvedBy   Int?               @map("resolved_by")
-  resolvedAt   DateTime?          @map("resolved_at")
-  responseNote String?            @map("response_note")
-
-  student  Student @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  resolver User?   @relation("ResolvedRecorrections", fields: [resolvedBy], references: [userId], onDelete: SetNull)
-
-  @@map("recorrection_requests")
-}
-
-model AttendanceSession {
-  sessionId   Int                   @id @default(autoincrement()) @map("session_id")
-  batchId     Int                   @map("batch_id")
-  moduleId    Int                   @map("module_id")
-  sessionDate DateTime              @map("session_date")
-  sessionType AttendanceSessionType @map("session_type")
-  createdBy   Int                   @map("created_by")
-
-  batch             Batch              @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
-  module            Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
-  creator           User               @relation("CreatedAttendance", fields: [createdBy], references: [userId], onDelete: Restrict)
-  attendanceRecords AttendanceRecord[]
-
-  @@map("attendance_sessions")
-}
-
-model AttendanceRecord {
-  recordId  Int              @id @default(autoincrement()) @map("record_id")
-  sessionId Int              @map("session_id")
-  studentId Int              @map("student_id")
-  status    AttendanceStatus @map("status")
-  markedAt  DateTime         @default(now()) @map("marked_at")
-
-  session AttendanceSession @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
-  student Student           @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-
-  @@unique([sessionId, studentId])
-  @@map("attendance_records")
-}
-
-model StudentProgress {
-  progressId    Int            @id @default(autoincrement()) @map("progress_id")
-  studentId     Int            @map("student_id")
-  moduleId      Int            @map("module_id")
-  status        ProgressStatus @map("status")
-  completionPct Float          @map("completion_pct")
-  lastAccessed  DateTime?      @map("last_accessed")
-
-  student Student @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  module  Module  @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
-
-  @@unique([studentId, moduleId])
-  @@map("student_progress")
-}
-
-model MaterialProgress {
-  id          Int      @id @default(autoincrement()) @map("id")
-  studentId   Int      @map("student_id")
-  materialId  Int      @map("material_id")
-  watchedSecs Int?     @map("watched_secs")
-  lastPage    Int?     @map("last_page")
-  isCompleted Boolean  @map("is_completed")
-  updatedAt   DateTime @updatedAt @map("updated_at")
-
-  student  Student         @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  material LectureMaterial @relation(fields: [materialId], references: [materialId], onDelete: Cascade)
-
-  @@unique([studentId, materialId])
-  @@map("material_progress")
-}
-
-model Notification {
-  notificationId Int              @id @default(autoincrement()) @map("notification_id")
-  title          String           @map("title")
-  message        String           @map("message")
-  notifType      NotificationType @map("notif_type")
-  targetType     String           @map("target_type")
-  targetId       Int?             @map("target_id")
-  createdBy      Int              @map("created_by")
-  createdAt      DateTime         @default(now()) @map("created_at")
-
-  creator    User                    @relation("CreatedNotifications", fields: [createdBy], references: [userId], onDelete: Restrict)
-  recipients NotificationRecipient[]
-
-  @@map("notifications")
-}
-
-model NotificationRecipient {
-  id             Int       @id @default(autoincrement()) @map("id")
-  notificationId Int       @map("notification_id")
-  userId         Int       @map("user_id")
-  isRead         Boolean   @default(false) @map("is_read")
-  readAt         DateTime? @map("read_at")
-
-  notification Notification @relation(fields: [notificationId], references: [notificationId], onDelete: Cascade)
-  user         User         @relation(fields: [userId], references: [userId], onDelete: Cascade)
-
-  @@map("notification_recipients")
-}
-
-model Payment {
-  paymentId       Int           @id @default(autoincrement()) @map("payment_id")
-  enrollmentId    Int           @map("enrollment_id")
-  amount          Decimal       @map("amount") @db.Decimal(10, 2)
-  paymentMethod   String        @map("payment_method")
-  transactionRef  String        @unique @map("transaction_ref")
-  status          PaymentStatus @map("status")
-  paidAt          DateTime      @default(now()) @map("paid_at")
-  discountOfferId String?       @map("discount_offer_id")
-  discountAmount  Decimal?      @db.Decimal(10, 2) @map("discount_amount")
-
-  enrollment          Enrollment           @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
-  paymentInstallments PaymentInstallment[]
-  discountOffer       DiscountOffer?       @relation(fields: [discountOfferId], references: [id], onDelete: SetNull)
-
-  @@map("payments")
-}
-
-model PaymentPlan {
-  planId          Int               @id @default(autoincrement()) @map("plan_id")
-  courseId        Int               @map("course_id")
-  planName        String            @map("plan_name")
-  totalAmount     Decimal           @map("total_amount") @db.Decimal(10, 2)
-  numInstallments Int               @map("num_installments")
-  status          PaymentPlanStatus @map("status")
-
-  course              Course               @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  paymentInstallments PaymentInstallment[]
-
-  @@map("payment_plans")
-}
-
-model PaymentInstallment {
-  installmentId Int               @id @default(autoincrement()) @map("installment_id")
-  enrollmentId  Int               @map("enrollment_id")
-  planId        Int               @map("plan_id")
-  installmentNo Int               @map("installment_no")
-  dueDate       DateTime          @map("due_date")
-  amountDue     Decimal           @map("amount_due") @db.Decimal(10, 2)
-  status        InstallmentStatus @map("status")
-  paymentId     Int?              @map("payment_id")
-
-  enrollment Enrollment  @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
-  plan       PaymentPlan @relation(fields: [planId], references: [planId], onDelete: Cascade)
-  payment    Payment?    @relation(fields: [paymentId], references: [paymentId], onDelete: SetNull)
-
-  @@map("payment_installments")
-}
-
-model DiscountOffer {
-  id          String              @id @default(uuid()) @map("id")
-  name        String              @map("name")
-  courseId    Int?                @map("course_id")
-  triggerType DiscountTriggerType @map("trigger_type")
-  valueType   DiscountValueType   @map("value_type")
-  value       Decimal             @db.Decimal(10, 2) @map("value")
-  maxDiscount Decimal?            @db.Decimal(10, 2) @map("max_discount")
-  validFrom   DateTime?           @map("valid_from")
-  validTo     DateTime?           @map("valid_to")
-  status      DiscountStatus      @default(ACTIVE) @map("status")
-  createdBy   Int                 @map("created_by")
-  createdAt   DateTime            @default(now()) @map("created_at")
-  updatedAt   DateTime            @updatedAt @map("updated_at")
-
-  course      Course?             @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  payments    Payment[]
-
-  @@map("discount_offers")
+enum DeliveryMode {
+  INDIVIDUAL
+  GROUP
 }
 
 model SystemSetting {
@@ -717,4 +921,3 @@ model UserPreference {
 
   @@map("user_preferences")
 }
-
