@@ -15,7 +15,7 @@ const router = express.Router();
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5MB
+    fileSize: 15 * 1024 * 1024, // 15MB
   },
 });
 
@@ -25,7 +25,7 @@ function handleImageUpload(req, res, next) {
       if (err.code === "LIMIT_FILE_SIZE") {
         return res.status(413).json({
           success: false,
-          message: "Image file size exceeds the maximum allowed limit of 5MB",
+          message: "Image file size exceeds the maximum allowed limit of 15MB",
         });
       }
       return res.status(400).json({
