@@ -212,15 +212,19 @@ async function getUserPreferences(userId) {
  * Save User Preferences
  */
 async function saveUserPreferences(userId, preferences) {
+  const existing = await getUserPreferences(userId);
   const merged = {
     ...DEFAULT_USER_PREFERENCES,
+    ...existing,
     ...preferences,
     appearance: {
       ...DEFAULT_USER_PREFERENCES.appearance,
+      ...(existing.appearance || {}),
       ...(preferences.appearance || {}),
     },
     notifications: {
       ...DEFAULT_USER_PREFERENCES.notifications,
+      ...(existing.notifications || {}),
       ...(preferences.notifications || {}),
     },
   };
