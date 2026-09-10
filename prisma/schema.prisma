@@ -699,3 +699,22 @@ model DiscountOffer {
 
   @@map("discount_offers")
 }
+
+model SystemSetting {
+  settingKey   String   @id @map("setting_key")
+  settingValue Json     @map("setting_value")
+  category     String   @default("GENERAL") @map("category")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  updatedBy    Int?     @map("updated_by")
+
+  @@map("system_settings")
+}
+
+model UserPreference {
+  userId      Int      @id @map("user_id")
+  preferences Json     @map("preferences")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("user_preferences")
+}
+
