@@ -39,6 +39,27 @@ router.get(
   studentController.getStudents
 );
 
+// GET /api/students/dashboard - Get authenticated student's dashboard data (STUDENT or ADMIN)
+router.get(
+  "/dashboard",
+  authenticateToken,
+  studentController.getStudentDashboard
+);
+
+// PATCH /api/students/notifications/:id/read - Mark single notification as read
+router.patch(
+  "/notifications/:id/read",
+  authenticateToken,
+  studentController.markNotificationRead
+);
+
+// POST /api/students/notifications/mark-all-read - Mark all notifications as read
+router.post(
+  "/notifications/mark-all-read",
+  authenticateToken,
+  studentController.markAllNotificationsRead
+);
+
 // GET /api/students/:id - Get student details by ID (ADMIN, INSTRUCTOR, or Self)
 router.get(
   "/:id",

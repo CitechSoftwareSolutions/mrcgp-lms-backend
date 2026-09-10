@@ -419,6 +419,96 @@ async function unenrollStudentFromBatch(req, res, next) {
   }
 }
 
+/**
+ * Controller to fetch student dashboard data
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getStudentDashboard(req, res, next) {
+  try {
+    const data = await studentService.getStudentDashboard(req.user, req.query.studentId);
+    return res.status(200).json({
+      success: true,
+      message: "Student dashboard data retrieved successfully",
+      data,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error retrieving student dashboard:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while retrieving student dashboard",
+    });
+  }
+}
+
+/**
+ * Controller to mark single notification as read
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function markNotificationRead(req, res, next) {
+  try {
+    const result = await studentService.markNotificationRead(req.user, req.params.id);
+    return res.status(200).json({
+      success: true,
+      message: "Notification marked as read",
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error marking notification as read:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while marking notification as read",
+    });
+  }
+}
+
+/**
+ * Controller to mark all notifications as read
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function markAllNotificationsRead(req, res, next) {
+  try {
+    const result = await studentService.markAllNotificationsRead(req.user);
+    return res.status(200).json({
+      success: true,
+      message: "All notifications marked as read",
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error marking all notifications as read:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while marking all notifications as read",
+    });
+  }
+}
+
 module.exports = {
   registerStudent,
   getStudents,
@@ -432,6 +522,10 @@ module.exports = {
   removeStudentFromBatch,
   transferStudentBatch,
   unenrollStudentFromBatch,
+  getStudentDashboard,
+  markNotificationRead,
+  markAllNotificationsRead,
 };
+
 
 

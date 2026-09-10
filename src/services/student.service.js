@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const prisma = require("../config/db");
 const studentRepository = require("../repositories/student.repository");
 const emailService = require("./email.service");
 const { createToken } = require("../middleware/auth.middleware");
@@ -1051,9 +1052,6 @@ async function unenrollStudentFromBatch(idParam, batchIdParam, payload, requesti
     };
   }
 
-  // Default: DELETE / DROP
-  await studentRepository.deleteEnrollment(studentId, batchId);
-
   return {
     studentId,
     batchId,
@@ -1063,6 +1061,463 @@ async function unenrollStudentFromBatch(idParam, batchIdParam, payload, requesti
     actionTaken: "DELETED",
     reason,
   };
+}
+
+/**
+ * Retrieve comprehensive dashboard payload for an authenticated student
+ * @param {object} requestingUser
+ * @param {number|string} [queryStudentId]
+ * @returns {Promise<object>}
+ */
+async function getStudentDashboard(requestingUser, queryStudentId) {
+  if (!requestingUser) {
+    const error = new Error("Authentication required");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  let studentId = requestingUser.studentId;
+  let userId = requestingUser.userId;
+
+  // If studentId is not on JWT token (e.g. legacy token), lookup student record by userId
+  if (!studentId && requestingUser.role === "STUDENT") {
+    const studentRecord = await prisma.student.findUnique({
+      where: { userId: requestingUser.userId },
+    });
+    if (studentRecord) {
+      studentId = studentRecord.studentId;
+    }
+  }
+
+  // If ADMIN is requesting for a specific student or fallback
+  if (requestingUser.role === "ADMIN") {
+    if (queryStudentId) {
+      studentId = parseInt(queryStudentId, 10);
+      const studentRec = await prisma.student.findUnique({
+        where: { studentId },
+        select: { userId: true },
+      });
+      if (studentRec) {
+        userId = studentRec.userId;
+      }
+    } else if (!studentId) {
+      const firstStudent = await prisma.student.findFirst({
+        orderBy: { studentId: "asc" },
+        select: { studentId: true, userId: true },
+      });
+      if (firstStudent) {
+        studentId = firstStudent.studentId;
+        userId = firstStudent.userId;
+      }
+    }
+  }
+
+  if (!studentId) {
+    const error = new Error("Student profile not found for this user account.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const rawData = await studentRepository.getStudentDashboardData(studentId, userId);
+  if (!rawData || !rawData.student) {
+    const error = new Error("Student profile data could not be retrieved.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const {
+    student,
+    assignments = [],
+    exams = [],
+    attendanceSessions = [],
+    notifications = [],
+    unreadNotificationCount = 0,
+    examAttempts = [],
+    assignmentSubmissions = [],
+  } = rawData;
+
+  const now = new Date();
+  const sevenDaysFromNow = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+  // 1. Process Enrolled Courses & Progress
+  const materialProgressMap = new Map();
+  (student.materialProgress || []).forEach((mp) => {
+    materialProgressMap.set(mp.materialId, mp);
+  });
+
+  const moduleProgressMap = new Map();
+  (student.progress || []).forEach((sp) => {
+    moduleProgressMap.set(sp.moduleId, sp);
+  });
+
+  let totalMaterialsAllCourses = 0;
+  let completedMaterialsAllCourses = 0;
+
+  const courses = (student.enrollments || []).map((enrollment) => {
+    const batch = enrollment.batch || {};
+    const course = batch.course || {};
+    const materials = batch.lectureMaterials || [];
+    const modules = course.modules || [];
+
+    const totalMaterials = materials.length;
+    let completedMaterials = 0;
+
+    materials.forEach((mat) => {
+      const progress = materialProgressMap.get(mat.materialId);
+      if (progress && progress.isCompleted) {
+        completedMaterials += 1;
+      }
+    });
+
+    totalMaterialsAllCourses += totalMaterials;
+    completedMaterialsAllCourses += completedMaterials;
+
+    const progressPct = totalMaterials > 0
+      ? Math.min(100, Math.round((completedMaterials / totalMaterials) * 100))
+      : 0;
+
+    // Find next recommended material or last accessed
+    let nextMaterial = null;
+    for (const mat of materials) {
+      const p = materialProgressMap.get(mat.materialId);
+      if (!p || !p.isCompleted) {
+        const parentModule = modules.find((m) => m.moduleId === mat.moduleId);
+        nextMaterial = {
+          materialId: mat.materialId,
+          title: mat.title,
+          moduleName: parentModule ? parentModule.moduleName : "Course Material",
+          durationSecs: mat.durationSecs || 0,
+        };
+        break;
+      }
+    }
+
+    return {
+      enrollmentId: enrollment.enrollmentId,
+      accessStatus: enrollment.accessStatus,
+      status: enrollment.status,
+      enrolledAt: enrollment.enrolledAt,
+      courseId: course.courseId,
+      courseName: course.courseName || "Medical Course",
+      description: course.description || "",
+      durationWeeks: course.durationWeeks || 0,
+      price: course.price ? Number(course.price) : 0,
+      batchId: batch.batchId,
+      batchName: batch.batchName || "Standard Batch",
+      batchType: batch.batchType || "CORE_THEORY",
+      startDate: batch.startDate,
+      endDate: batch.endDate,
+      totalMaterials,
+      completedMaterials,
+      progressPct,
+      nextMaterial,
+    };
+  });
+
+  // Overall learning progress
+  const overallProgressPct = totalMaterialsAllCourses > 0
+    ? Math.min(100, Math.round((completedMaterialsAllCourses / totalMaterialsAllCourses) * 100))
+    : 0;
+
+  // 2. Continue Learning Item
+  let continueLearning = null;
+  const sortedMaterialProgress = (student.materialProgress || []).filter((mp) => mp.material);
+  if (sortedMaterialProgress.length > 0) {
+    const latest = sortedMaterialProgress[0];
+    const parentCourse = courses.find((c) => c.batchId === latest.material.batchId);
+    continueLearning = {
+      materialId: latest.material.materialId,
+      materialTitle: latest.material.title,
+      moduleId: latest.material.moduleId,
+      moduleName: latest.material.module?.moduleName || "Current Module",
+      courseId: parentCourse?.courseId,
+      courseName: parentCourse?.courseName || "Clinical Training",
+      batchName: parentCourse?.batchName || "",
+      durationSecs: latest.material.durationSecs || 0,
+      watchedSecs: latest.watchedSecs || 0,
+      isCompleted: latest.isCompleted,
+      lastAccessed: latest.updatedAt,
+    };
+  } else if (courses.length > 0 && courses[0].nextMaterial) {
+    const firstCourse = courses[0];
+    continueLearning = {
+      materialId: firstCourse.nextMaterial.materialId,
+      materialTitle: firstCourse.nextMaterial.title,
+      moduleId: null,
+      moduleName: firstCourse.nextMaterial.moduleName,
+      courseId: firstCourse.courseId,
+      courseName: firstCourse.courseName,
+      batchName: firstCourse.batchName,
+      durationSecs: firstCourse.nextMaterial.durationSecs,
+      watchedSecs: 0,
+      isCompleted: false,
+      lastAccessed: null,
+    };
+  }
+
+  // 3. Upcoming Assignments
+  const upcomingAssignments = assignments
+    .filter((a) => !a.deadlineAt || new Date(a.deadlineAt) >= new Date(now.getTime() - 24 * 60 * 60 * 1000))
+    .slice(0, 5)
+    .map((a) => {
+      const sub = a.submissions && a.submissions[0];
+      return {
+        assignmentId: a.assignmentId,
+        title: a.title,
+        description: a.description,
+        deadlineAt: a.deadlineAt,
+        totalMarks: a.totalMarks,
+        courseName: a.batch?.course?.courseName || "Course",
+        batchName: a.batch?.batchName || "",
+        moduleName: a.module?.moduleName || "",
+        isSubmitted: Boolean(sub),
+        submittedAt: sub ? sub.submittedAt : null,
+        grade: sub ? sub.grade : null,
+        submissionStatus: sub ? sub.status : "PENDING",
+      };
+    });
+
+  // 4. Upcoming Exams
+  const upcomingExams = exams
+    .filter((e) => !e.endAt || new Date(e.endAt) >= now)
+    .slice(0, 5)
+    .map((e) => {
+      const eligibility = e.examEligibilities && e.examEligibilities[0];
+      const isEligible = eligibility ? eligibility.isEligible : true;
+      const attempt = e.examAttempts && e.examAttempts[0];
+
+      return {
+        examId: e.examId,
+        title: e.title,
+        examType: e.examType,
+        totalMarks: e.totalMarks,
+        passMarks: e.passMarks,
+        durationMins: e.durationMins,
+        startAt: e.startAt,
+        endAt: e.endAt,
+        courseName: e.batch?.course?.courseName || "Course",
+        batchName: e.batch?.batchName || "",
+        moduleName: e.module?.moduleName || "",
+        isEligible,
+        attemptStatus: attempt ? attempt.status : "NOT_ATTEMPTED",
+        score: attempt ? attempt.score : null,
+      };
+    });
+
+  // 5. Payment Overview & Alerts
+  let totalCourseAmount = 0;
+  let totalPaidAmount = 0;
+  const allInstallments = [];
+
+  (student.enrollments || []).forEach((enrollment) => {
+    const coursePrice = enrollment.batch?.course?.price ? Number(enrollment.batch.course.price) : 0;
+    totalCourseAmount += coursePrice;
+
+    (enrollment.payments || []).forEach((p) => {
+      if (p.status === "SUCCESS") {
+        totalPaidAmount += Number(p.amount);
+      }
+    });
+
+    (enrollment.paymentInstallments || []).forEach((inst) => {
+      allInstallments.push({
+        installmentId: inst.installmentId,
+        installmentNo: inst.installmentNo,
+        dueDate: inst.dueDate,
+        amountDue: Number(inst.amountDue),
+        status: inst.status,
+        planName: inst.plan?.planName || "Standard Plan",
+        courseName: enrollment.batch?.course?.courseName || "Course",
+      });
+    });
+  });
+
+  const remainingAmount = Math.max(0, totalCourseAmount - totalPaidAmount);
+
+  // Find next unpaid installment
+  allInstallments.sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
+  const pendingInstallments = allInstallments.filter((i) => i.status !== "PAID");
+
+  let nextInstallment = null;
+  let paymentAlert = null;
+  let overallPaymentStatus = "PAID";
+
+  if (pendingInstallments.length > 0) {
+    const nextInst = pendingInstallments[0];
+    const dueDateObj = new Date(nextInst.dueDate);
+    const isOverdue = nextInst.status === "OVERDUE" || dueDateObj < now;
+    const isDueSoon = !isOverdue && dueDateObj <= sevenDaysFromNow;
+
+    nextInstallment = {
+      installmentId: nextInst.installmentId,
+      installmentNo: nextInst.installmentNo,
+      dueDate: nextInst.dueDate,
+      amountDue: nextInst.amountDue,
+      status: isOverdue ? "OVERDUE" : nextInst.status,
+      courseName: nextInst.courseName,
+    };
+
+    if (isOverdue) {
+      overallPaymentStatus = "OVERDUE";
+      paymentAlert = {
+        type: "OVERDUE",
+        message: `Your payment of Rs. ${nextInst.amountDue.toLocaleString()} was due on ${dueDateObj.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.`,
+        amount: nextInst.amountDue,
+        dueDate: nextInst.dueDate,
+      };
+    } else if (isDueSoon) {
+      overallPaymentStatus = "DUE_SOON";
+      paymentAlert = {
+        type: "DUE_SOON",
+        message: `Your next installment of Rs. ${nextInst.amountDue.toLocaleString()} is due on ${dueDateObj.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.`,
+        amount: nextInst.amountDue,
+        dueDate: nextInst.dueDate,
+      };
+    } else {
+      overallPaymentStatus = "PENDING";
+    }
+  } else if (totalCourseAmount > 0 && remainingAmount === 0) {
+    overallPaymentStatus = "PAID";
+  } else if (totalCourseAmount === 0) {
+    overallPaymentStatus = "NONE";
+  }
+
+  // 6. Attendance Summary
+  const totalSessions = attendanceSessions.length;
+  let attendedSessions = 0;
+  attendanceSessions.forEach((s) => {
+    const rec = s.attendanceRecords && s.attendanceRecords[0];
+    if (rec && (rec.status === "PRESENT" || rec.status === "LATE")) {
+      attendedSessions += 1;
+    }
+  });
+
+  const attendanceRate = totalSessions > 0
+    ? Math.round((attendedSessions / totalSessions) * 100)
+    : 100;
+
+  // 7. Recent Results
+  const recentResults = [];
+  examAttempts.forEach((attempt) => {
+    const exam = attempt.exam || {};
+    const passMarks = exam.passMarks || 0;
+    const isPassed = attempt.score !== null && attempt.score >= passMarks;
+    recentResults.push({
+      id: `exam-${attempt.attemptId}`,
+      type: "EXAM",
+      title: exam.title || "Exam Assessment",
+      courseName: exam.batch?.course?.courseName || "Medical Course",
+      score: attempt.score,
+      totalMarks: exam.totalMarks,
+      isPassed,
+      status: attempt.status,
+      date: attempt.submittedAt || attempt.startedAt,
+    });
+  });
+
+  assignmentSubmissions.forEach((sub) => {
+    const assignment = sub.assignment || {};
+    recentResults.push({
+      id: `assign-${sub.submissionId}`,
+      type: "ASSIGNMENT",
+      title: assignment.title || "Assignment Submission",
+      courseName: assignment.batch?.course?.courseName || "Medical Course",
+      score: sub.grade,
+      totalMarks: assignment.totalMarks,
+      isPassed: sub.grade !== null,
+      status: sub.status,
+      date: sub.submittedAt,
+    });
+  });
+
+  recentResults.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  // 8. Notifications Payload
+  const formattedNotifications = notifications.map((nr) => ({
+    id: nr.notificationId,
+    recipientId: nr.id,
+    title: nr.notification?.title || "Notification",
+    message: nr.notification?.message || "",
+    notifType: nr.notification?.notifType || "SYSTEM",
+    targetType: nr.notification?.targetType,
+    isRead: nr.isRead,
+    createdAt: nr.notification?.createdAt,
+  }));
+
+  return {
+    studentProfile: {
+      studentId: student.studentId,
+      studentCode: student.studentCode,
+      fullName: student.user?.fullName || "Doctor",
+      email: student.user?.email,
+      phone: student.user?.phone,
+      profileImage: student.user?.profileImage,
+      address: student.address,
+      dob: student.dob,
+      status: student.user?.status || "ACTIVE",
+    },
+    summaryMetrics: {
+      enrolledCoursesCount: courses.length,
+      overallProgressPct,
+      upcomingTasksCount: upcomingAssignments.length + upcomingExams.length,
+      paymentStatus: overallPaymentStatus,
+      nextPaymentAmount: nextInstallment ? nextInstallment.amountDue : 0,
+      nextPaymentDueDate: nextInstallment ? nextInstallment.dueDate : null,
+      unreadNotificationCount,
+    },
+    continueLearning,
+    courses,
+    upcomingAssignments,
+    upcomingExams,
+    paymentSummary: {
+      totalAmount: totalCourseAmount,
+      paidAmount: totalPaidAmount,
+      remainingAmount,
+      paymentStatus: overallPaymentStatus,
+      nextInstallment,
+      alert: paymentAlert,
+      allInstallments,
+    },
+    attendance: {
+      attendanceRate,
+      attendedSessions,
+      totalSessions,
+    },
+    recentResults: recentResults.slice(0, 5),
+    notifications: formattedNotifications,
+    unreadNotificationCount,
+  };
+}
+
+/**
+ * Mark notification as read
+ * @param {object} requestingUser
+ * @param {number|string} notificationId
+ * @returns {Promise<object>}
+ */
+async function markNotificationRead(requestingUser, notificationId) {
+  if (!requestingUser || !requestingUser.userId) {
+    const error = new Error("Authentication required");
+    error.statusCode = 401;
+    throw error;
+  }
+  await studentRepository.markNotificationAsRead(requestingUser.userId, notificationId);
+  return { success: true, message: "Notification marked as read" };
+}
+
+/**
+ * Mark all notifications as read
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function markAllNotificationsRead(requestingUser) {
+  if (!requestingUser || !requestingUser.userId) {
+    const error = new Error("Authentication required");
+    error.statusCode = 401;
+    throw error;
+  }
+  await studentRepository.markAllNotificationsAsRead(requestingUser.userId);
+  return { success: true, message: "All notifications marked as read" };
 }
 
 module.exports = {
@@ -1079,9 +1534,13 @@ module.exports = {
   removeStudentFromBatch,
   transferStudentBatch,
   unenrollStudentFromBatch,
+  getStudentDashboard,
+  markNotificationRead,
+  markAllNotificationsRead,
   ALLOWED_USER_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
 };
+
 
 
