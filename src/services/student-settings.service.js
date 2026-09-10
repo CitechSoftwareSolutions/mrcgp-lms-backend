@@ -3,9 +3,11 @@ const prisma = require("../config/db");
 const storageService = require("./storage.service");
 const { isValidEmail, normalizeEmail } = require("../utils/validation.util");
 
+const studentPreferencesCache = new Map();
+
 const DEFAULT_STUDENT_PREFERENCES = {
   appearance: {
-    theme: "system",
+    theme: "light",
     accentColor: "emerald",
     sidebarPreference: "expanded",
   },
@@ -487,10 +489,16 @@ async function getStudentPreferences(userId) {
     });
 
     if (record && record.preferences) {
-      return deepMerge(DEFAULT_STUDENT_PREFERENCES, record.preferences);
+      const merged = deepMerge(DEFAULT_STUDENT_PREFERENCES, record.preferences);
+      studentPreferencesCache.set(userId, merged);
+      return merged;
     }
   } catch (e) {
-    console.warn("UserPreference table lookup failed, using default:", e.message);
+    console.warn("UserPreference table lookup failed, using fallback:", e.message);
+  }
+
+  if (studentPreferencesCache.has(userId)) {
+    return studentPreferencesCache.get(userId);
   }
 
   return DEFAULT_STUDENT_PREFERENCES;
@@ -516,9 +524,11 @@ async function saveStudentPreferences(userId, newPreferences) {
       },
     });
 
+    studentPreferencesCache.set(userId, record.preferences);
     return record.preferences;
   } catch (e) {
     console.warn("UserPreference upsert failed, returning merged state:", e.message);
+    studentPreferencesCache.set(userId, merged);
     return merged;
   }
 }
