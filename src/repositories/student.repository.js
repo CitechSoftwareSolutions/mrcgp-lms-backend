@@ -871,7 +871,133 @@ async function getStudentDashboardData(studentId, userId) {
       })
     : [];
 
-  // 5. Fetch Notifications for the user
+  // 5. Ensure notifications exist for student events and fetch them
+  try {
+    const existingRecipients = await prisma.notificationRecipient.findMany({
+      where: { userId },
+      include: { notification: true },
+    });
+
+    const existingTargetMap = new Set(
+      existingRecipients.map((r) => `${r.notification.targetType}_${r.notification.targetId || 0}`)
+    );
+
+    const notificationsToCreate = [];
+
+    // Welcome / System Announcement
+    if (!existingTargetMap.has("SYSTEM_ANNOUNCEMENT_0")) {
+      notificationsToCreate.push({
+        title: "Welcome to MRCGP LMS",
+        message: "Your student portal is ready. Access live modules, lecture materials, practice questions, and mock exams.",
+        notifType: "ANNOUNCEMENT",
+        targetType: "SYSTEM_ANNOUNCEMENT",
+        targetId: null,
+      });
+    }
+
+    // New Assignments
+    assignments.forEach((assign) => {
+      const key = `ASSIGNMENT_NEW_${assign.assignmentId}`;
+      if (!existingTargetMap.has(key)) {
+        const courseName = assign.batch?.course?.courseName || "your course";
+        notificationsToCreate.push({
+          title: `New Assignment: ${assign.title}`,
+          message: `A new assignment has been published for ${courseName}. Total marks: ${assign.totalMarks}.`,
+          notifType: "ACADEMIC",
+          targetType: "ASSIGNMENT_NEW",
+          targetId: assign.assignmentId,
+        });
+      }
+
+      // Deadline reminder if due within 7 days and not submitted
+      const isSubmitted = (assign.submissions || []).some((s) => s.studentId === studentId);
+      const isDueSoon = new Date(assign.dueDate) > now && new Date(assign.dueDate) <= sevenDaysFromNow;
+      const deadlineKey = `ASSIGNMENT_DEADLINE_${assign.assignmentId}`;
+      if (!isSubmitted && isDueSoon && !existingTargetMap.has(deadlineKey)) {
+        notificationsToCreate.push({
+          title: `Deadline Reminder: ${assign.title}`,
+          message: `Urgent: Submission for ${assign.title} is due on ${new Date(assign.dueDate).toLocaleDateString()}.`,
+          notifType: "ACADEMIC",
+          targetType: "ASSIGNMENT_DEADLINE",
+          targetId: assign.assignmentId,
+        });
+      }
+    });
+
+    // Upcoming Exams & Mocks
+    exams.forEach((ex) => {
+      const key = `EXAM_UPCOMING_${ex.examId}`;
+      if (!existingTargetMap.has(key)) {
+        const courseName = ex.batch?.course?.courseName || "your course";
+        notificationsToCreate.push({
+          title: `Upcoming Mock Exam: ${ex.title}`,
+          message: `Practice exam scheduled for ${courseName}. Duration: ${ex.durationMins} mins, Pass marks: ${ex.passMarks}.`,
+          notifType: "ACADEMIC",
+          targetType: "EXAM_UPCOMING",
+          targetId: ex.examId,
+        });
+      }
+    });
+
+    // Study Materials
+    if (enrolledBatchIds.length > 0 && !existingTargetMap.has(`COURSE_MATERIAL_${enrolledBatchIds[0] || 0}`)) {
+      notificationsToCreate.push({
+        title: "New Lecture Recordings & Study Notes",
+        message: "New curriculum slides, video recordings, and clinical revision materials have been uploaded to your modules.",
+        notifType: "ACADEMIC",
+        targetType: "COURSE_MATERIAL",
+        targetId: enrolledBatchIds[0] || null,
+      });
+    }
+
+    // Payment Installments
+    (student.enrollments || []).forEach((enr) => {
+      (enr.paymentInstallments || []).forEach((inst) => {
+        if (inst.status !== "PAID") {
+          const instKey = `PAYMENT_INSTALLMENT_${inst.installmentId}`;
+          if (!existingTargetMap.has(instKey)) {
+            notificationsToCreate.push({
+              title: `Tuition Installment Due: #${inst.installmentNo}`,
+              message: `Reminder: Tuition installment of Rs. ${inst.amountDue} is due on ${new Date(inst.dueDate).toLocaleDateString()}.`,
+              notifType: "TRANSACTIONAL",
+              targetType: "PAYMENT_INSTALLMENT",
+              targetId: inst.installmentId,
+            });
+          }
+        }
+      });
+    });
+
+    // Create notifications and recipients in DB
+    for (const notifData of notificationsToCreate) {
+      try {
+        const newNotif = await prisma.notification.create({
+          data: {
+            title: notifData.title,
+            message: notifData.message,
+            notifType: notifData.notifType,
+            targetType: notifData.targetType,
+            targetId: notifData.targetId,
+            createdBy: userId,
+          },
+        });
+
+        await prisma.notificationRecipient.create({
+          data: {
+            notificationId: newNotif.notificationId,
+            userId,
+            isRead: false,
+          },
+        });
+      } catch (err) {
+        console.warn("Could not insert notification:", err.message);
+      }
+    }
+  } catch (err) {
+    console.warn("Error checking/creating student notifications:", err.message);
+  }
+
+  // Fetch all Notifications for the user
   const notifications = await prisma.notificationRecipient.findMany({
     where: { userId },
     include: {
@@ -880,7 +1006,7 @@ async function getStudentDashboardData(studentId, userId) {
     orderBy: {
       notification: { createdAt: "desc" },
     },
-    take: 10,
+    take: 20,
   });
 
   const unreadNotificationCount = await prisma.notificationRecipient.count({

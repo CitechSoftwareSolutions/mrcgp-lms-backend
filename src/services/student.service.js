@@ -2,6 +2,7 @@ const bcrypt = require("bcryptjs");
 const prisma = require("../config/db");
 const studentRepository = require("../repositories/student.repository");
 const emailService = require("./email.service");
+const studentSettingsService = require("./student-settings.service");
 const { createToken } = require("../middleware/auth.middleware");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1432,8 +1433,40 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
 
   recentResults.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-  // 8. Notifications Payload
-  const formattedNotifications = notifications.map((nr) => ({
+  // 8. Notifications Payload with Preference-Based Filtering
+  let notifPrefs = {};
+  try {
+    const prefs = await studentSettingsService.getStudentPreferences(userId);
+    notifPrefs = prefs?.notifications || {};
+  } catch (e) {
+    console.warn("Could not retrieve student notification preferences:", e.message);
+  }
+
+  const filteredRecipients = notifications.filter((nr) => {
+    const targetType = nr.notification?.targetType || "";
+
+    // Check assignments
+    if (targetType === "ASSIGNMENT_NEW" && notifPrefs.assignments?.newAssignment === false) return false;
+    if (targetType === "ASSIGNMENT_DEADLINE" && notifPrefs.assignments?.deadlineReminder === false) return false;
+    if (targetType === "ASSIGNMENT_RESULT" && notifPrefs.assignments?.resultPublished === false) return false;
+
+    // Check exams
+    if (targetType === "EXAM_UPCOMING" && notifPrefs.exams?.upcomingExam === false) return false;
+    if (targetType === "EXAM_REMINDER" && notifPrefs.exams?.examReminder === false) return false;
+    if (targetType === "EXAM_RESULT" && notifPrefs.exams?.resultAvailable === false) return false;
+
+    // Check materials & announcements
+    if (targetType === "COURSE_MATERIAL" && notifPrefs.courses?.newMaterial === false) return false;
+    if (targetType === "SYSTEM_ANNOUNCEMENT" && notifPrefs.courses?.announcements === false) return false;
+
+    // Check payments
+    if (targetType === "PAYMENT_INSTALLMENT" && notifPrefs.payments?.installmentReminder === false) return false;
+    if (targetType === "PAYMENT_OVERDUE" && notifPrefs.payments?.paymentOverdue === false) return false;
+
+    return true;
+  });
+
+  const formattedNotifications = filteredRecipients.map((nr) => ({
     id: nr.notificationId,
     recipientId: nr.id,
     title: nr.notification?.title || "Notification",
@@ -1443,6 +1476,8 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
     isRead: nr.isRead,
     createdAt: nr.notification?.createdAt,
   }));
+
+  const dynamicUnreadCount = formattedNotifications.filter((n) => !n.isRead).length;
 
   return {
     studentProfile: {
@@ -1463,7 +1498,7 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
       paymentStatus: overallPaymentStatus,
       nextPaymentAmount: nextInstallment ? nextInstallment.amountDue : 0,
       nextPaymentDueDate: nextInstallment ? nextInstallment.dueDate : null,
-      unreadNotificationCount,
+      unreadNotificationCount: dynamicUnreadCount,
     },
     continueLearning,
     courses,
@@ -1485,7 +1520,7 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
     },
     recentResults: recentResults.slice(0, 5),
     notifications: formattedNotifications,
-    unreadNotificationCount,
+    unreadNotificationCount: dynamicUnreadCount,
   };
 }
 
