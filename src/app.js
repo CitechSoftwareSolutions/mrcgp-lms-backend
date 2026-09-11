@@ -16,14 +16,13 @@ const studentQuizzesRoutes = require("./routes/studentQuizzes.routes");
 const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
 const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
 const analyticsRoutes = require("./routes/analytics.routes");
-const coursesRoutes = require("./routes/courses.routes");
-const batchesRoutes = require("./routes/batches.routes");
+const adminRoutes = require("./routes/admin.route");
 
 const app = express();
 
 app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: "50mb" }));
+app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
 app.get("/", (req, res) => {
   res.json({ success: true, data: { service: "MedLMS API", url: process.env.API_URL }, message: "API is running" });
@@ -31,6 +30,7 @@ app.get("/", (req, res) => {
 
 // API Routes
 app.use("/api/auth", authRoutes);
+app.use("/api/admin", adminRoutes);
 app.use("/api/courses", courseRoutes);
 app.use("/api/payments", paymentRoute);
 app.use("/api/discount-offers", discountRoute);
