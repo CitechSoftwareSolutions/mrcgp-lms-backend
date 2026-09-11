@@ -75,8 +75,11 @@ enum MaterialStatus {
 
 enum QuestionType {
   MCQ
+  SBA
+  EMQ
   TRUE_FALSE
   SHORT_ANSWER
+  ESSAY
 }
 
 enum QuestionStatus {
@@ -203,6 +206,7 @@ model User {
   notificationRecipients NotificationRecipient[]
   createdNotifications   Notification[]          @relation("CreatedNotifications")
   createdQuestionBank    QuestionBank[]          @relation("CreatedQuestionBank")
+  bulkUploadBatches      QuestionBulkUploadBatch[]
   createdExams           Exam[]                  @relation("CreatedExams")
   eligibilityUpdates     ExamEligibility[]       @relation("EligibilityUpdates")
   createdAssignments     Assignment[]            @relation("CreatedAssignments")
@@ -210,6 +214,7 @@ model User {
   resolvedRecorrections  RecorrectionRequest[]   @relation("ResolvedRecorrections")
   createdAttendance      AttendanceSession[]     @relation("CreatedAttendance")
   lectureMaterials       LectureMaterial[]
+  finalMockResets        FinalMockAccess[]       @relation("FinalMockResets")
 
   @@map("users")
 }
@@ -232,6 +237,9 @@ model Student {
   attendanceRecords     AttendanceRecord[]
   progress              StudentProgress[]
   materialProgress      MaterialProgress[]
+  practiceProgress      StudentPracticeProgress[]
+  mockExams             StudentMockExam[]
+  finalMockAccess       FinalMockAccess[]
 
   @@map("students")
 }
@@ -260,9 +268,13 @@ model Course {
   batches             Batch[]
   modules             Module[]
   questionBank        QuestionBank[]
+  bulkUploadBatches   QuestionBulkUploadBatch[]
   paymentPlans        PaymentPlan[]
   lecturerAssignments LecturerAssignment[]
   discountOffers      DiscountOffer[]
+  finalExamCutoff     FinalExamCutoff?
+  finalMockAccess     FinalMockAccess[]
+  mockExams           StudentMockExam[]
 
   @@map("courses")
 }
@@ -335,6 +347,9 @@ model Module {
   assignments        Assignment[]
   attendanceSessions AttendanceSession[]
   studentProgress    StudentProgress[]
+  questionBank       QuestionBank[]
+  bulkUploadItems    QuestionBulkUploadItem[]
+  mockExams          StudentMockExam[]
 
   @@map("modules")
 }
@@ -345,15 +360,17 @@ model LectureMaterial {
   batchId      Int                @map("batch_id")
   materialType MaterialType       @map("material_type")
   title        String             @map("title")
+  description  String?            @map("description")
   fileUrl      String?            @map("file_url")
+  thumbnailUrl String?            @map("thumbnail_url")
   durationSecs Int?               @map("duration_secs")
   pageCount    Int?               @map("page_count")
-  version      Int?               @map("version")
-  visibility   MaterialVisibility @map("visibility")
+  version      Int?               @default(1) @map("version")
+  visibility   MaterialVisibility @default(VISIBLE) @map("visibility")
   deadlineAt   DateTime?          @map("deadline_at")
   uploadedBy   Int                @map("uploaded_by")
   uploadedAt   DateTime           @default(now()) @map("uploaded_at")
-  status       MaterialStatus     @map("status")
+  status       MaterialStatus     @default(ACTIVE) @map("status")
 
   module           Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
   batch            Batch              @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
@@ -366,51 +383,134 @@ model LectureMaterial {
 model QuestionBank {
   questionId   Int            @id @default(autoincrement()) @map("question_id")
   courseId     Int            @map("course_id")
+  moduleId     Int?           @map("module_id")
+  category     String         @default("modular")
   questionText String         @map("question_text")
   questionType QuestionType   @map("question_type")
   marks        Float          @map("marks")
   createdBy    Int            @map("created_by")
   createdAt    DateTime       @default(now()) @map("created_at")
   status       QuestionStatus @map("status")
+  explanation  String?        @map("explanation")
 
   course         Course           @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module         Module?          @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
   creator        User             @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
   options        QuestionOption[]
   examQuestions  ExamQuestion[]
   studentAnswers StudentAnswer[]
+  practiceProgress StudentPracticeProgress[]
+  mockExamAnswers  StudentMockExamAnswer[]
 
   @@map("question_bank")
+}
+
+model QuestionBulkUploadBatch {
+  batchId     Int       @id @default(autoincrement()) @map("batch_id")
+  courseId    Int       @map("course_id")
+  uploadedBy  Int       @map("uploaded_by")
+  status      String    @default("draft")
+  totalRows   Int       @map("total_rows")
+  validRows   Int       @map("valid_rows")
+  invalidRows Int       @map("invalid_rows")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  course   Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  uploader User                      @relation(fields: [uploadedBy], references: [userId], onDelete: Restrict)
+  items    QuestionBulkUploadItem[]
+
+  @@map("question_bulk_upload_batches")
+}
+
+model QuestionBulkUploadItem {
+  itemId           Int      @id @default(autoincrement()) @map("item_id")
+  batchId          Int      @map("batch_id")
+  rowNumber        Int      @map("row_number")
+  questionType     String   @map("question_type")
+  category         String
+  moduleId         Int?     @map("module_id")
+  moduleName       String?  @map("module_name")
+  questionText     String   @default("") @map("question_text")
+  marks            Float?
+  difficulty       String?
+  optionsJson      Json     @map("options_json")
+  modelAnswer      String?  @map("model_answer")
+  explanation      String?
+  validationErrors Json     @default("[]") @map("validation_errors")
+  validationWarnings Json   @default("[]") @map("validation_warnings")
+  isIncluded       Boolean  @default(true) @map("is_included")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  batch  QuestionBulkUploadBatch @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  module Module?                 @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
+
+  @@unique([batchId, rowNumber])
+  @@index([batchId, rowNumber])
+  @@map("question_bulk_upload_items")
+}
+
+model StudentPracticeProgress {
+  id               Int      @id @default(autoincrement())
+  studentId        Int      @map("student_id")
+  questionId       Int      @map("question_id")
+  selectedOptionId Int?     @map("selected_option_id")
+  answerText       String?  @map("answer_text")
+  isCorrect        Boolean? @map("is_correct")
+  isReviewed       Boolean  @default(false) @map("is_reviewed")
+  reviewedAt       DateTime? @map("reviewed_at")
+
+  student  Student     @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  question QuestionBank @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+
+  @@unique([studentId, questionId])
+  @@map("student_practice_progress")
 }
 
 model QuestionOption {
   optionId   Int     @id @default(autoincrement()) @map("option_id")
   questionId Int     @map("question_id")
   optionText String  @map("option_text")
-  isCorrect  Boolean @map("is_correct")
+  isCorrect   Boolean @map("is_correct")
+  explanation String? @map("explanation")
 
-  question       QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
-  studentAnswers StudentAnswer[]
+  question         QuestionBank            @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+  studentAnswers   StudentAnswer[]
+  mockExamAnswers  StudentMockExamAnswer[]
 
   @@map("question_options")
 }
 
 model Exam {
-  examId        Int        @id @default(autoincrement()) @map("exam_id")
-  batchId       Int        @map("batch_id")
-  moduleId      Int        @map("module_id")
-  title         String     @map("title")
-  examType      ExamType   @map("exam_type")
-  totalMarks    Float      @map("total_marks")
-  passMarks     Float      @map("pass_marks")
-  durationMins  Int        @map("duration_mins")
-  startAt       DateTime   @map("start_at")
-  endAt         DateTime   @map("end_at")
-  liveStreamUrl String?    @map("live_stream_url")
-  createdBy     Int        @map("created_by")
-  status        ExamStatus @map("status")
+  examId           Int        @id @default(autoincrement()) @map("exam_id")
+  batchId          Int        @map("batch_id")
+  moduleId         Int?       @map("module_id")
+  title            String     @map("title")
+  examType         ExamType   @map("exam_type")
+  category         String     @default("modular") @map("category")
+  totalMarks       Float      @map("total_marks")
+  passMarks        Float      @map("pass_marks")
+  durationMins     Int        @map("duration_mins")
+  startAt          DateTime   @map("start_at")
+  endAt            DateTime   @map("end_at")
+  liveStreamUrl    String?    @map("live_stream_url")
+  createdBy        Int        @map("created_by")
+  status           ExamStatus @map("status")
+
+  selectionMode    String     @default("manual") @map("selection_mode")
+  questionPool     String?    @map("question_pool")
+  randomPerStudent Boolean    @default(false) @map("random_per_student")
+  easyCount        Int?       @map("easy_count")
+  mediumCount      Int?       @map("medium_count")
+  hardCount        Int?       @map("hard_count")
+
+  rescheduleReason String?    @map("reschedule_reason")
+  notifyStudents   Boolean    @default(false) @map("notify_students")
+  deliveryMode     String     @default("free_navigation") @map("delivery_mode")
 
   batch             Batch             @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
-  module            Module            @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
+  module            Module?           @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
   creator           User              @relation("CreatedExams", fields: [createdBy], references: [userId], onDelete: Restrict)
   examQuestions     ExamQuestion[]
   examAttempts      ExamAttempt[]
@@ -678,6 +778,90 @@ model PaymentInstallment {
 
   @@map("payment_installments")
 }
+
+model FinalExamCutoff {
+  id          Int      @id @default(autoincrement())
+  courseId    Int      @unique @map("course_id")
+  cutoffMarks Float    @map("cutoff_marks")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  course Course @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+
+  @@map("final_exam_cutoffs")
+}
+
+model FinalMockAccess {
+  id           Int       @id @default(autoincrement())
+  studentId    Int       @map("student_id")
+  courseId     Int       @map("course_id")
+  attemptsUsed Int       @default(0) @map("attempts_used")
+  maxAttempts  Int       @default(3) @map("max_attempts")
+  isEligible   Boolean   @default(false) @map("is_eligible")
+  lastResetAt  DateTime? @map("last_reset_at")
+  lastResetBy  Int?      @map("last_reset_by")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  student Student @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  course  Course  @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  resetBy User?   @relation("FinalMockResets", fields: [lastResetBy], references: [userId], onDelete: SetNull)
+
+  @@unique([studentId, courseId])
+  @@map("final_mock_access")
+}
+
+model StudentMockExam {
+  id             Int      @id @default(autoincrement())
+  studentId      Int      @map("student_id")
+  courseId       Int      @map("course_id")
+  moduleId       Int?     @map("module_id")
+  examSource     String   @map("exam_source")
+  totalQuestions Int      @map("total_questions")
+  durationMins   Int      @map("duration_mins")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  student  Student                  @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  course   Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module   Module?                  @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
+  attempts StudentMockExamAttempt[]
+
+  @@map("student_mock_exams")
+}
+
+model StudentMockExamAttempt {
+  id            Int       @id @default(autoincrement())
+  mockExamId    Int       @map("mock_exam_id")
+  attemptNumber Int       @map("attempt_number")
+  status        String    @default("in_progress") @map("status")
+  score         Float?    @map("score")
+  totalMarks    Float?    @map("total_marks")
+  percentage    Float?    @map("percentage")
+  isAboveCutoff Boolean?  @map("is_above_cutoff")
+  startedAt     DateTime  @default(now()) @map("started_at")
+  submittedAt   DateTime? @map("submitted_at")
+
+  mockExam StudentMockExam         @relation(fields: [mockExamId], references: [id], onDelete: Cascade)
+  answers  StudentMockExamAnswer[]
+
+  @@map("student_mock_exam_attempts")
+}
+
+model StudentMockExamAnswer {
+  id               Int      @id @default(autoincrement())
+  attemptId        Int      @map("attempt_id")
+  questionId       Int      @map("question_id")
+  selectedOptionId Int?     @map("selected_option_id")
+  answerText       String?  @map("answer_text")
+  isCorrect        Boolean? @map("is_correct")
+
+  attempt        StudentMockExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question       QuestionBank           @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+  selectedOption QuestionOption?        @relation(fields: [selectedOptionId], references: [optionId], onDelete: SetNull)
+
+  @@map("student_mock_exam_answers")
+}
+
 
 model DiscountOffer {
   id          String              @id @default(uuid()) @map("id")

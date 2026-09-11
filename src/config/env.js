@@ -1,8 +1,10 @@
 require("dotenv").config();
 
 module.exports = {
+  PORT: Number(process.env.PORT) || 4000,
+  API_URL: process.env.API_URL || `http://localhost:${Number(process.env.PORT) || 4000}`,
+  CORS_ORIGIN: process.env.CORS_ORIGIN || "http://localhost:3000",
   NODE_ENV: process.env.NODE_ENV || "development",
-  PORT: process.env.PORT || 5000,
   DATABASE_URL: process.env.DATABASE_URL,
   JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET,
   JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET,

@@ -7,6 +7,15 @@ const batchRoutes = require("./routes/batch.route");
 const materialRoutes = require("./routes/material.route");
 const studentRoutes = require("./routes/student.route");
 const authRoutes = require("./routes/auth.route");
+const recordingsRoutes = require("./routes/recordings.routes");
+const questionBankRoutes = require("./routes/Questionbank.routes");
+const quizzesRoutes = require("./routes/quizzes.routes");
+const bulkQuestionUploadRoutes = require("./routes/bulkQuestionUpload.routes");
+const practiceQuestionsRoutes = require("./routes/practiceQuestions.routes");
+const studentQuizzesRoutes = require("./routes/studentQuizzes.routes");
+const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
+const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
+const analyticsRoutes = require("./routes/analytics.routes");
 const adminRoutes = require("./routes/admin.route");
 
 const app = express();
@@ -16,7 +25,7 @@ app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
 app.get("/", (req, res) => {
-  res.json({ message: "MRCGP LMS API is running" });
+  res.json({ success: true, data: { service: "MedLMS API", url: process.env.API_URL }, message: "API is running" });
 });
 
 // API Routes
@@ -28,6 +37,18 @@ app.use("/api/discount-offers", discountRoute);
 app.use("/api/batches", batchRoutes);
 app.use("/api/materials", materialRoutes);
 app.use("/api/students", studentRoutes);
+app.use("/api/recordings", recordingsRoutes);
+app.use("/api", questionBankRoutes);
+app.use("/api/quizzes", quizzesRoutes);
+app.use("/api", bulkQuestionUploadRoutes);
+app.use("/api", practiceQuestionsRoutes);
+app.use("/api/students", studentQuizzesRoutes);
+app.use("/api/students", studentRecordingsRoutes);
+app.use("/api/student-portal", studentRecordingsRoutes);
+app.use("/api", studentMockExamsRoutes);
+app.use("/api", analyticsRoutes);
+app.use("/api", coursesRoutes);
+app.use("/api/batches-list", batchesRoutes);
 
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {
@@ -62,3 +83,4 @@ app.use((err, req, res, next) => {
 });
 
 module.exports = app;
+
