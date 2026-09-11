@@ -1,5 +1,7 @@
 const express = require("express");
 const batchController = require("../controllers/batch.controller");
+const sessionController = require("../controllers/session.controller");
+const examController = require("../controllers/exam.controller");
 const { authenticateToken, authorizeRoles } = require("../middleware/auth.middleware");
 
 const router = express.Router();
@@ -42,6 +44,38 @@ router.delete(
   authenticateToken,
   authorizeRoles("ADMIN"),
   batchController.deleteBatch
+);
+
+// POST /api/batches/:batchId/sessions/generate - Generate recurring sessions
+router.post(
+  "/:batchId/sessions/generate",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  sessionController.generateBatchSchedule
+);
+
+// GET /api/batches/:batchId/sessions - Get batch sessions
+router.get(
+  "/:batchId/sessions",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  sessionController.getBatchSessions
+);
+
+// POST /api/batches/:batchId/exams - Schedule mock/final exam
+router.post(
+  "/:batchId/exams",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  examController.createBatchExam
+);
+
+// GET /api/batches/:batchId/exams - Get batch exams
+router.get(
+  "/:batchId/exams",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  examController.getBatchExams
 );
 
 module.exports = router;

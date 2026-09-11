@@ -8,7 +8,7 @@ const courseService = require("../services/course.service");
  */
 async function createCourse(req, res, next) {
   try {
-    const course = await courseService.createCourse(req.body);
+    const course = await courseService.createCourse(req.body, req.user?.userId);
 
     return res.status(201).json({
       success: true,
@@ -28,6 +28,14 @@ async function createCourse(req, res, next) {
       return res.status(409).json({
         success: false,
         message: "A course with conflicting unique attributes already exists",
+      });
+    }
+
+    // Handle Prisma transaction timeout (P2028)
+    if (error.code === "P2028") {
+      return res.status(503).json({
+        success: false,
+        message: "Database transaction timed out. Please try again.",
       });
     }
 
@@ -139,6 +147,13 @@ async function updateCourse(req, res, next) {
       return res.status(404).json({
         success: false,
         message: "Course not found",
+      });
+    }
+
+    if (error.code === "P2028") {
+      return res.status(503).json({
+        success: false,
+        message: "Database transaction timed out. Please try again.",
       });
     }
 

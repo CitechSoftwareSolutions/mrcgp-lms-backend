@@ -88,6 +88,25 @@ enum ExamType {
   MIDTERM
   FINAL
   QUIZ
+  MOCK
+}
+
+enum DeliveryMode {
+  INDIVIDUAL
+  GROUP
+}
+
+enum CoursePaymentType {
+  FULL_PAYMENT
+  TWO_INSTALLMENTS
+  MONTHLY
+}
+
+enum CourseSessionStatus {
+  SCHEDULED
+  RESCHEDULED
+  CANCELLED
+  COMPLETED
 }
 
 enum ExamStatus {
@@ -255,6 +274,7 @@ model Course {
   price         Decimal      @map("price") @db.Decimal(10, 2)
   durationWeeks Int          @map("duration_weeks")
   status        CourseStatus @map("status")
+  currencyCode  String?      @map("currency_code") @db.VarChar(3)
   createdAt     DateTime     @default(now()) @map("created_at")
 
   batches             Batch[]
@@ -263,6 +283,8 @@ model Course {
   paymentPlans        PaymentPlan[]
   lecturerAssignments LecturerAssignment[]
   discountOffers      DiscountOffer[]
+  deliveryOptions     CourseDeliveryOption[]
+  paymentOptions      CoursePaymentOption[]
 
   @@map("courses")
 }
@@ -286,6 +308,7 @@ model Batch {
   exams               Exam[]
   assignments         Assignment[]
   attendanceSessions  AttendanceSession[]
+  courseSessions      CourseSession[]
 
   @@map("batches")
 }
@@ -397,7 +420,7 @@ model QuestionOption {
 model Exam {
   examId        Int        @id @default(autoincrement()) @map("exam_id")
   batchId       Int        @map("batch_id")
-  moduleId      Int        @map("module_id")
+  moduleId      Int?       @map("module_id")
   title         String     @map("title")
   examType      ExamType   @map("exam_type")
   totalMarks    Float      @map("total_marks")
@@ -410,7 +433,7 @@ model Exam {
   status        ExamStatus @map("status")
 
   batch             Batch             @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
-  module            Module            @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
+  module            Module?           @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
   creator           User              @relation("CreatedExams", fields: [createdBy], references: [userId], onDelete: Restrict)
   examQuestions     ExamQuestion[]
   examAttempts      ExamAttempt[]
@@ -639,7 +662,7 @@ model Payment {
   status          PaymentStatus @map("status")
   paidAt          DateTime      @default(now()) @map("paid_at")
   discountOfferId String?       @map("discount_offer_id")
-  discountAmount  Decimal?      @db.Decimal(10, 2) @map("discount_amount")
+  discountAmount  Decimal?      @map("discount_amount") @db.Decimal(10, 2)
 
   enrollment          Enrollment           @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   paymentInstallments PaymentInstallment[]
@@ -685,8 +708,8 @@ model DiscountOffer {
   courseId    Int?                @map("course_id")
   triggerType DiscountTriggerType @map("trigger_type")
   valueType   DiscountValueType   @map("value_type")
-  value       Decimal             @db.Decimal(10, 2) @map("value")
-  maxDiscount Decimal?            @db.Decimal(10, 2) @map("max_discount")
+  value       Decimal             @map("value") @db.Decimal(10, 2)
+  maxDiscount Decimal?            @map("max_discount") @db.Decimal(10, 2)
   validFrom   DateTime?           @map("valid_from")
   validTo     DateTime?           @map("valid_to")
   status      DiscountStatus      @default(ACTIVE) @map("status")
@@ -694,8 +717,59 @@ model DiscountOffer {
   createdAt   DateTime            @default(now()) @map("created_at")
   updatedAt   DateTime            @updatedAt @map("updated_at")
 
-  course      Course?             @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  payments    Payment[]
+  course   Course?   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  payments Payment[]
 
   @@map("discount_offers")
+}
+
+model CourseDeliveryOption {
+  deliveryOptionId Int          @id @default(autoincrement()) @map("delivery_option_id")
+  courseId         Int          @map("course_id")
+  mode             DeliveryMode @map("mode")
+  price            Decimal      @map("price") @db.Decimal(10, 2)
+  isActive         Boolean      @default(true) @map("is_active")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  course Course @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+
+  @@unique([courseId, mode])
+  @@map("course_delivery_options")
+}
+
+model CoursePaymentOption {
+  paymentOptionId Int               @id @default(autoincrement()) @map("payment_option_id")
+  courseId        Int               @map("course_id")
+  paymentType     CoursePaymentType @map("payment_type")
+  isEnabled       Boolean           @default(true) @map("is_enabled")
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+
+  course Course @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+
+  @@unique([courseId, paymentType])
+  @@map("course_payment_options")
+}
+
+model CourseSession {
+  sessionId        Int                 @id @default(autoincrement()) @map("session_id")
+  batchId          Int                 @map("batch_id")
+  sessionNumber    Int                 @map("session_number")
+  title            String?             @map("title")
+  scheduledStartAt DateTime            @map("scheduled_start_at")
+  scheduledEndAt   DateTime            @map("scheduled_end_at")
+  timezone         String              @default("UTC") @map("timezone")
+  liveUrl          String?             @map("live_url")
+  status           CourseSessionStatus @default(SCHEDULED) @map("status")
+  originalStartAt  DateTime?           @map("original_start_at")
+  originalEndAt    DateTime?           @map("original_end_at")
+  rescheduleReason String?             @map("reschedule_reason")
+  createdAt        DateTime            @default(now()) @map("created_at")
+  updatedAt        DateTime            @updatedAt @map("updated_at")
+
+  batch Batch @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+
+  @@unique([batchId, sessionNumber])
+  @@map("course_sessions")
 }

@@ -3,6 +3,8 @@ const cors = require("cors");
 const courseRoutes = require("./routes/course.route");
 const batchRoutes = require("./routes/batch.route");
 const materialRoutes = require("./routes/material.route");
+const sessionRoutes = require("./routes/session.route");
+const examRoutes = require("./routes/exam.route");
 
 const app = express();
 
@@ -18,6 +20,8 @@ app.get("/", (req, res) => {
 app.use("/api/courses", courseRoutes);
 app.use("/api/batches", batchRoutes);
 app.use("/api/materials", materialRoutes);
+app.use("/api/sessions", sessionRoutes);
+app.use("/api/exams", examRoutes);
 
 module.exports = app;
 
