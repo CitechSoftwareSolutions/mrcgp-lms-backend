@@ -17,6 +17,8 @@ const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
 const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
 const analyticsRoutes = require("./routes/analytics.routes");
 const adminRoutes = require("./routes/admin.route");
+const sessionRoutes = require("./routes/session.route");
+const examRoutes = require("./routes/exam.route");
 
 const app = express();
 
@@ -81,6 +83,8 @@ app.use((err, req, res, next) => {
 
   res.status(statusCode).json(response);
 });
+app.use("/api/sessions", sessionRoutes);
+app.use("/api/exams", examRoutes);
 
 module.exports = app;
 

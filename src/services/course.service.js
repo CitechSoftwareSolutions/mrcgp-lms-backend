@@ -4,19 +4,34 @@ const ALLOWED_COURSE_STATUSES = ["ACTIVE", "INACTIVE", "DRAFT"];
 const ALLOWED_SORT_FIELDS = ["createdAt", "courseName", "price", "durationWeeks"];
 const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
+const ALLOWED_DELIVERY_MODES = ["INDIVIDUAL", "GROUP"];
+const ALLOWED_PAYMENT_TYPES = ["FULL_PAYMENT", "TWO_INSTALLMENTS", "MONTHLY"];
+const SUPPORTED_CURRENCIES = ["GBP", "USD", "EUR", "LKR"];
+
 /**
- * Validate and create a new course (LMS-COURSE-01)
+ * Validate and create a new course (LMS-COURSE-01 / COURSE-05 Extensions)
  * @param {object} inputData
+ * @param {number} [userId] - Authenticated admin user ID
  * @returns {Promise<object>}
  */
-async function createCourse(inputData) {
+async function createCourse(inputData, userId = null) {
   if (!inputData || typeof inputData !== "object") {
     const error = new Error("Request body is required");
     error.statusCode = 400;
     throw error;
   }
 
-  const { courseName, description, price, durationWeeks, status } = inputData;
+  const {
+    courseName,
+    description,
+    price,
+    durationWeeks,
+    status,
+    currencyCode,
+    deliveryOptions,
+    paymentOptions,
+    initialBatch,
+  } = inputData;
 
   // 1. Validate courseName
   if (!courseName || typeof courseName !== "string" || courseName.trim().length === 0) {
@@ -26,20 +41,7 @@ async function createCourse(inputData) {
   }
   const normalizedCourseName = courseName.trim();
 
-  // 2. Validate price
-  if (price === undefined || price === null || price === "" || isNaN(Number(price))) {
-    const error = new Error("Price is required and must be a valid number");
-    error.statusCode = 400;
-    throw error;
-  }
-  const numericPrice = Number(price);
-  if (numericPrice < 0) {
-    const error = new Error("Price must be a valid non-negative number");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  // 3. Validate durationWeeks
+  // 2. Validate durationWeeks (Academic Weeks)
   if (
     durationWeeks === undefined ||
     durationWeeks === null ||
@@ -47,13 +49,119 @@ async function createCourse(inputData) {
     !Number.isInteger(Number(durationWeeks)) ||
     Number(durationWeeks) < 1
   ) {
-    const error = new Error("Duration in weeks is required and must be a positive integer (at least 1)");
+    const error = new Error("Academic Weeks is required and must be a positive integer (at least 1)");
     error.statusCode = 400;
     throw error;
   }
   const normalizedDurationWeeks = Number(durationWeeks);
 
-  // 4. Validate & Normalize status
+  // 3. Validate & Normalize currencyCode (Required for new courses, must be in supported allow-list)
+  if (
+    currencyCode === undefined ||
+    currencyCode === null ||
+    currencyCode === "" ||
+    typeof currencyCode !== "string"
+  ) {
+    const error = new Error(`Currency code is required. Supported currencies: ${SUPPORTED_CURRENCIES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalizedCurrencyCode = currencyCode.trim().toUpperCase();
+  if (!SUPPORTED_CURRENCIES.includes(normalizedCurrencyCode)) {
+    const error = new Error(
+      `Unsupported currency code "${currencyCode}". Supported currencies: ${SUPPORTED_CURRENCIES.join(", ")}`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 4. Validate & Normalize deliveryOptions
+  const sanitizedDeliveryOptions = [];
+  if (deliveryOptions !== undefined && deliveryOptions !== null) {
+    if (!Array.isArray(deliveryOptions)) {
+      const error = new Error("deliveryOptions must be an array");
+      error.statusCode = 400;
+      throw error;
+    }
+    const seenModes = new Set();
+    for (const opt of deliveryOptions) {
+      if (!opt || typeof opt !== "object") {
+        const error = new Error("Each delivery option must be an object with mode and price");
+        error.statusCode = 400;
+        throw error;
+      }
+      const mode = (opt.mode || "").toUpperCase().trim();
+      if (!ALLOWED_DELIVERY_MODES.includes(mode)) {
+        const error = new Error(`Invalid delivery mode '${mode}'. Allowed: ${ALLOWED_DELIVERY_MODES.join(", ")}`);
+        error.statusCode = 400;
+        throw error;
+      }
+      if (seenModes.has(mode)) {
+        const error = new Error(`Duplicate delivery mode '${mode}' in deliveryOptions`);
+        error.statusCode = 400;
+        throw error;
+      }
+      seenModes.add(mode);
+
+      if (opt.price === undefined || opt.price === null || isNaN(Number(opt.price)) || Number(opt.price) < 0) {
+        const error = new Error(`Price for delivery mode '${mode}' must be a non-negative number`);
+        error.statusCode = 400;
+        throw error;
+      }
+      sanitizedDeliveryOptions.push({
+        mode,
+        price: Number(opt.price),
+        isActive: opt.isActive !== undefined ? Boolean(opt.isActive) : true,
+      });
+    }
+  }
+
+  // 5. Validate legacy price or derive from deliveryOptions
+  let numericPrice = null;
+  if (price !== undefined && price !== null && price !== "" && !isNaN(Number(price))) {
+    numericPrice = Number(price);
+    if (numericPrice < 0) {
+      const error = new Error("Price must be a valid non-negative number");
+      error.statusCode = 400;
+      throw error;
+    }
+  } else if (sanitizedDeliveryOptions.length > 0) {
+    // Default legacy price to group price or first available delivery price
+    const groupOpt = sanitizedDeliveryOptions.find((o) => o.mode === "GROUP");
+    numericPrice = groupOpt ? groupOpt.price : sanitizedDeliveryOptions[0].price;
+  } else {
+    const error = new Error("Price is required (either directly or via deliveryOptions)");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 6. Validate & Normalize paymentOptions
+  const sanitizedPaymentOptions = [];
+  if (paymentOptions !== undefined && paymentOptions !== null) {
+    if (!Array.isArray(paymentOptions)) {
+      const error = new Error("paymentOptions must be an array");
+      error.statusCode = 400;
+      throw error;
+    }
+    const seenTypes = new Set();
+    for (const item of paymentOptions) {
+      const pType = (typeof item === "string" ? item : item?.paymentType || "").toUpperCase().trim();
+      if (!ALLOWED_PAYMENT_TYPES.includes(pType)) {
+        const error = new Error(`Invalid payment type '${pType}'. Allowed: ${ALLOWED_PAYMENT_TYPES.join(", ")}`);
+        error.statusCode = 400;
+        throw error;
+      }
+      if (!seenTypes.has(pType)) {
+        seenTypes.add(pType);
+        sanitizedPaymentOptions.push({
+          paymentType: pType,
+          isEnabled: typeof item === "object" && item.isEnabled !== undefined ? Boolean(item.isEnabled) : true,
+        });
+      }
+    }
+  }
+
+  // 7. Validate & Normalize status
   let normalizedStatus = "DRAFT";
   if (status !== undefined && status !== null && status !== "") {
     if (typeof status !== "string") {
@@ -70,21 +178,187 @@ async function createCourse(inputData) {
     normalizedStatus = upperStatus;
   }
 
-  // 5. Normalize description
+  // 8. Normalize description
   let normalizedDescription = null;
   if (description !== undefined && description !== null && typeof description === "string") {
     const trimmed = description.trim();
     normalizedDescription = trimmed.length > 0 ? trimmed : null;
   }
 
-  // 6. Build sanitized payload for repository
+  // 9. Validate optional initialBatch
+  let sanitizedBatchData = null;
+  let sanitizedSessions = [];
+  let sanitizedExams = [];
+
+  if (initialBatch && typeof initialBatch === "object") {
+    if (!initialBatch.batchName || typeof initialBatch.batchName !== "string" || !initialBatch.batchName.trim()) {
+      const error = new Error("Initial batch name is required when configuring a batch");
+      error.statusCode = 400;
+      throw error;
+    }
+    const ALLOWED_BATCH_TYPES = ["CORE_THEORY", "RAPID_REVISION"];
+    const bType = (initialBatch.batchType || "CORE_THEORY").toUpperCase().trim();
+    if (!ALLOWED_BATCH_TYPES.includes(bType)) {
+      const error = new Error("Initial batch type must be CORE_THEORY or RAPID_REVISION");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    sanitizedBatchData = {
+      batchName: initialBatch.batchName.trim(),
+      batchType: bType,
+      capacity: Number(initialBatch.capacity) > 0 ? Number(initialBatch.capacity) : 50,
+      accessStatus: initialBatch.accessStatus === "CLOSED" ? "CLOSED" : "OPEN",
+      status: initialBatch.status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
+      startDate: initialBatch.startDate ? new Date(initialBatch.startDate) : null,
+      endDate: initialBatch.endDate ? new Date(initialBatch.endDate) : null,
+    };
+
+    if (Array.isArray(initialBatch.sessions)) {
+      sanitizedSessions = initialBatch.sessions.map((s, idx) => ({
+        sessionNumber: s.sessionNumber || idx + 1,
+        title: s.title || `Week ${idx + 1} Session`,
+        scheduledStartAt: new Date(s.scheduledStartAt),
+        scheduledEndAt: new Date(s.scheduledEndAt),
+        timezone: s.timezone || "UTC",
+        liveUrl: s.liveUrl || null,
+      }));
+    }
+
+    if (Array.isArray(initialBatch.exams)) {
+      if (initialBatch.exams.length > 0 && (!userId || !Number.isInteger(Number(userId)))) {
+        const error = new Error("Authenticated user ID is required when creating initial batch exams");
+        error.statusCode = 401;
+        throw error;
+      }
+      sanitizedExams = initialBatch.exams.map((e, idx) => {
+        const examTitle = (e?.title || "").trim();
+        if (!examTitle) {
+          const error = new Error(`Exam #${idx + 1}: title is required`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        if (!e.startAt || isNaN(new Date(e.startAt).getTime())) {
+          const error = new Error(`Exam "${examTitle}": valid startAt date/time is required`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        if (!e.endAt || isNaN(new Date(e.endAt).getTime())) {
+          const error = new Error(`Exam "${examTitle}": valid endAt date/time is required`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        const startAtDate = new Date(e.startAt);
+        const endAtDate = new Date(e.endAt);
+
+        if (endAtDate.getTime() <= startAtDate.getTime()) {
+          const error = new Error(`Exam "${examTitle}": endAt must be strictly after startAt`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        // Derive durationMins server-side from timestamps
+        const durationMins = Math.round((endAtDate.getTime() - startAtDate.getTime()) / (1000 * 60));
+        if (durationMins <= 0) {
+          const error = new Error(`Exam "${examTitle}": duration must be greater than 0 minutes`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        // Validate totalMarks
+        if (e.totalMarks === undefined || e.totalMarks === null || e.totalMarks === "" || isNaN(Number(e.totalMarks))) {
+          const error = new Error(`Exam "${examTitle}": totalMarks is required and must be a number`);
+          error.statusCode = 400;
+          throw error;
+        }
+        const numericTotalMarks = Number(e.totalMarks);
+        if (numericTotalMarks <= 0) {
+          const error = new Error(`Exam "${examTitle}": totalMarks must be strictly greater than 0`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        // Validate passMarks
+        if (e.passMarks === undefined || e.passMarks === null || e.passMarks === "" || isNaN(Number(e.passMarks))) {
+          const error = new Error(`Exam "${examTitle}": passMarks is required and must be a number`);
+          error.statusCode = 400;
+          throw error;
+        }
+        const numericPassMarks = Number(e.passMarks);
+        if (numericPassMarks < 0) {
+          const error = new Error(`Exam "${examTitle}": passMarks must be non-negative (>= 0)`);
+          error.statusCode = 400;
+          throw error;
+        }
+        if (numericPassMarks > numericTotalMarks) {
+          const error = new Error(`Exam "${examTitle}": passMarks (${numericPassMarks}) cannot exceed totalMarks (${numericTotalMarks})`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        const eType = (e.examType || "MOCK").toUpperCase().trim();
+        const ALLOWED_EXAM_TYPES = ["MIDTERM", "FINAL", "QUIZ", "MOCK"];
+        if (!ALLOWED_EXAM_TYPES.includes(eType)) {
+          const error = new Error(`Exam "${examTitle}": invalid examType '${eType}'. Allowed: ${ALLOWED_EXAM_TYPES.join(", ")}`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        // Explicit status assignment: new course exams are unpublished DRAFT by default
+        let examStatus = "DRAFT";
+        if (e.status !== undefined && e.status !== null && e.status !== "") {
+          const s = String(e.status).toUpperCase().trim();
+          const ALLOWED_EXAM_STATUSES = ["DRAFT", "PUBLISHED", "COMPLETED"];
+          if (!ALLOWED_EXAM_STATUSES.includes(s)) {
+            const error = new Error(`Exam "${examTitle}": invalid status '${s}'. Allowed: ${ALLOWED_EXAM_STATUSES.join(", ")}`);
+            error.statusCode = 400;
+            throw error;
+          }
+          examStatus = s;
+        }
+
+        return {
+          title: examTitle,
+          examType: eType,
+          startAt: startAtDate,
+          endAt: endAtDate,
+          totalMarks: numericTotalMarks,
+          passMarks: numericPassMarks,
+          durationMins,
+          status: examStatus,
+          createdBy: Number(userId),
+        };
+      });
+    }
+  }
+
+  // 10. Build sanitized payload for repository
   const coursePayload = {
     courseName: normalizedCourseName,
     description: normalizedDescription,
     price: numericPrice,
     durationWeeks: normalizedDurationWeeks,
     status: normalizedStatus,
+    currencyCode: normalizedCurrencyCode,
   };
+
+  if (
+    sanitizedDeliveryOptions.length > 0 ||
+    sanitizedPaymentOptions.length > 0 ||
+    sanitizedBatchData !== null
+  ) {
+    return await courseRepository.createCourseWithRelations(
+      coursePayload,
+      sanitizedDeliveryOptions,
+      sanitizedPaymentOptions,
+      sanitizedBatchData,
+      sanitizedSessions,
+      sanitizedExams
+    );
+  }
 
   return await courseRepository.createCourse(coursePayload);
 }
@@ -297,7 +571,16 @@ async function updateCourse(courseIdParam, inputData) {
   }
 
   // 3. Reject immutable / disallowed fields
-  const ALLOWED_UPDATE_FIELDS = ["courseName", "description", "price", "durationWeeks", "status"];
+  const ALLOWED_UPDATE_FIELDS = [
+    "courseName",
+    "description",
+    "price",
+    "durationWeeks",
+    "status",
+    "currencyCode",
+    "deliveryOptions",
+    "paymentOptions",
+  ];
   for (const key of inputKeys) {
     if (key === "courseId" || key === "createdAt") {
       const error = new Error(`Field '${key}' is immutable and cannot be updated`);
@@ -312,6 +595,8 @@ async function updateCourse(courseIdParam, inputData) {
   }
 
   const sanitizedPayload = {};
+  let sanitizedDeliveryOptions = null;
+  let sanitizedPaymentOptions = null;
 
   // 4. Validate & Normalize courseName
   if (inputData.courseName !== undefined) {
@@ -365,7 +650,7 @@ async function updateCourse(courseIdParam, inputData) {
       !Number.isInteger(Number(inputData.durationWeeks)) ||
       Number(inputData.durationWeeks) < 1
     ) {
-      const error = new Error("Duration in weeks must be a positive integer (at least 1)");
+      const error = new Error("Academic Weeks must be a positive integer (at least 1)");
       error.statusCode = 400;
       throw error;
     }
@@ -388,7 +673,92 @@ async function updateCourse(courseIdParam, inputData) {
     sanitizedPayload.status = upperStatus;
   }
 
-  // 9. Verify course existence
+  // 9. Validate & Normalize currencyCode
+  if (inputData.currencyCode !== undefined) {
+    if (inputData.currencyCode === null) {
+      sanitizedPayload.currencyCode = null;
+    } else if (
+      typeof inputData.currencyCode === "string" &&
+      SUPPORTED_CURRENCIES.includes(inputData.currencyCode.trim().toUpperCase())
+    ) {
+      sanitizedPayload.currencyCode = inputData.currencyCode.trim().toUpperCase();
+    } else {
+      const error = new Error(
+        `Currency code must be one of: ${SUPPORTED_CURRENCIES.join(", ")} or null`
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // 10. Validate & Normalize deliveryOptions
+  if (inputData.deliveryOptions !== undefined) {
+    if (inputData.deliveryOptions === null) {
+      sanitizedDeliveryOptions = [];
+    } else if (!Array.isArray(inputData.deliveryOptions)) {
+      const error = new Error("deliveryOptions must be an array or null");
+      error.statusCode = 400;
+      throw error;
+    } else {
+      sanitizedDeliveryOptions = [];
+      const seen = new Set();
+      for (const opt of inputData.deliveryOptions) {
+        const mode = (opt.mode || "").toUpperCase().trim();
+        if (!ALLOWED_DELIVERY_MODES.includes(mode)) {
+          const error = new Error(`Invalid delivery mode '${mode}'`);
+          error.statusCode = 400;
+          throw error;
+        }
+        if (seen.has(mode)) {
+          const error = new Error(`Duplicate delivery mode '${mode}'`);
+          error.statusCode = 400;
+          throw error;
+        }
+        seen.add(mode);
+        if (opt.price === undefined || isNaN(Number(opt.price)) || Number(opt.price) < 0) {
+          const error = new Error(`Price for delivery mode '${mode}' must be non-negative`);
+          error.statusCode = 400;
+          throw error;
+        }
+        sanitizedDeliveryOptions.push({
+          mode,
+          price: Number(opt.price),
+          isActive: opt.isActive !== undefined ? Boolean(opt.isActive) : true,
+        });
+      }
+    }
+  }
+
+  // 11. Validate & Normalize paymentOptions
+  if (inputData.paymentOptions !== undefined) {
+    if (inputData.paymentOptions === null) {
+      sanitizedPaymentOptions = [];
+    } else if (!Array.isArray(inputData.paymentOptions)) {
+      const error = new Error("paymentOptions must be an array or null");
+      error.statusCode = 400;
+      throw error;
+    } else {
+      sanitizedPaymentOptions = [];
+      const seen = new Set();
+      for (const item of inputData.paymentOptions) {
+        const pType = (typeof item === "string" ? item : item?.paymentType || "").toUpperCase().trim();
+        if (!ALLOWED_PAYMENT_TYPES.includes(pType)) {
+          const error = new Error(`Invalid payment type '${pType}'`);
+          error.statusCode = 400;
+          throw error;
+        }
+        if (!seen.has(pType)) {
+          seen.add(pType);
+          sanitizedPaymentOptions.push({
+            paymentType: pType,
+            isEnabled: typeof item === "object" && item.isEnabled !== undefined ? Boolean(item.isEnabled) : true,
+          });
+        }
+      }
+    }
+  }
+
+  // 12. Verify course existence
   const existingCourse = await courseRepository.getCourseById(numericCourseId);
   if (!existingCourse) {
     const error = new Error("Course not found");
@@ -396,8 +766,13 @@ async function updateCourse(courseIdParam, inputData) {
     throw error;
   }
 
-  // 10. Execute update in repository
-  return await courseRepository.updateCourse(numericCourseId, sanitizedPayload);
+  // 13. Execute update in repository
+  return await courseRepository.updateCourse(
+    numericCourseId,
+    sanitizedPayload,
+    sanitizedDeliveryOptions,
+    sanitizedPaymentOptions
+  );
 }
 
 /**
