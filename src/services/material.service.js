@@ -1,7 +1,8 @@
 const materialRepository = require("../repositories/material.repository");
 const storageService = require("./storage.service");
 
-const ALLOWED_MATERIAL_TYPES = ["VIDEO", "PDF", "LINK", "DOCUMENT"];
+const ALLOWED_MATERIAL_TYPES = ["PDF", "LINK", "DOCUMENT"];
+const VIDEO_DISALLOWED_MESSAGE = "Video materials must be managed via the Recordings module";
 const ALLOWED_VISIBILITY_VALUES = ["VISIBLE", "HIDDEN"];
 const ALLOWED_STATUS_VALUES = ["ACTIVE", "INACTIVE"];
 
@@ -107,6 +108,11 @@ async function createMaterial(inputData, file, uploaderId) {
     throw error;
   }
   const upperMaterialType = materialType.trim().toUpperCase();
+  if (upperMaterialType === "VIDEO") {
+    const error = new Error(VIDEO_DISALLOWED_MESSAGE);
+    error.statusCode = 400;
+    throw error;
+  }
   if (!ALLOWED_MATERIAL_TYPES.includes(upperMaterialType)) {
     const error = new Error(`Invalid material type. Allowed values are: ${ALLOWED_MATERIAL_TYPES.join(", ")}`);
     error.statusCode = 400;
@@ -250,12 +256,6 @@ async function createMaterial(inputData, file, uploaderId) {
         error.statusCode = 400;
         throw error;
       }
-    } else if (upperMaterialType === "VIDEO") {
-      if (!file.mimetype.startsWith("video/")) {
-        const error = new Error("Invalid file format for VIDEO material. Expected video/*");
-        error.statusCode = 400;
-        throw error;
-      }
     } else if (upperMaterialType === "DOCUMENT") {
       if (!ALLOWED_DOCUMENT_MIMES.includes(file.mimetype)) {
         const error = new Error("Invalid file format for DOCUMENT material");
@@ -382,12 +382,22 @@ async function getMaterials(queryParams = {}) {
       throw error;
     }
     const upperType = materialType.trim().toUpperCase();
+    if (upperType === "VIDEO") {
+      const error = new Error(VIDEO_DISALLOWED_MESSAGE);
+      error.statusCode = 400;
+      throw error;
+    }
     if (!ALLOWED_MATERIAL_TYPES.includes(upperType)) {
       const error = new Error(`Invalid material type filter. Allowed values are: ${ALLOWED_MATERIAL_TYPES.join(", ")}`);
       error.statusCode = 400;
       throw error;
     }
     where.materialType = upperType;
+  } else {
+    // When no materialType filter is supplied, return only PDF, DOCUMENT, LINK (never VIDEO)
+    where.materialType = {
+      in: ALLOWED_MATERIAL_TYPES,
+    };
   }
 
   // 5. Filter by visibility
@@ -553,6 +563,12 @@ async function getMaterialById(materialIdParam) {
     throw error;
   }
 
+  if (material.materialType === "VIDEO") {
+    const error = new Error(VIDEO_DISALLOWED_MESSAGE);
+    error.statusCode = 400;
+    throw error;
+  }
+
   return material;
 }
 
@@ -580,6 +596,12 @@ async function getMaterialForDownload(materialIdParam) {
   if (!material) {
     const error = new Error("Material not found");
     error.statusCode = 404;
+    throw error;
+  }
+
+  if (material.materialType === "VIDEO") {
+    const error = new Error(VIDEO_DISALLOWED_MESSAGE);
+    error.statusCode = 400;
     throw error;
   }
 
@@ -619,6 +641,12 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
   if (!existingMaterial) {
     const error = new Error("Material not found");
     error.statusCode = 404;
+    throw error;
+  }
+
+  if (existingMaterial.materialType === "VIDEO") {
+    const error = new Error(VIDEO_DISALLOWED_MESSAGE);
+    error.statusCode = 400;
     throw error;
   }
 
@@ -663,6 +691,11 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
       throw error;
     }
     const upperType = materialType.trim().toUpperCase();
+    if (upperType === "VIDEO") {
+      const error = new Error(VIDEO_DISALLOWED_MESSAGE);
+      error.statusCode = 400;
+      throw error;
+    }
     if (!ALLOWED_MATERIAL_TYPES.includes(upperType)) {
       const error = new Error(`Invalid material type. Allowed values are: ${ALLOWED_MATERIAL_TYPES.join(", ")}`);
       error.statusCode = 400;
@@ -854,12 +887,6 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
           error.statusCode = 400;
           throw error;
         }
-      } else if (effectiveMaterialType === "VIDEO") {
-        if (!replacementFile.mimetype.startsWith("video/")) {
-          const error = new Error("Invalid file format for VIDEO material. Expected video/*");
-          error.statusCode = 400;
-          throw error;
-        }
       } else if (effectiveMaterialType === "DOCUMENT") {
         if (!ALLOWED_DOCUMENT_MIMES.includes(replacementFile.mimetype)) {
           const error = new Error("Invalid file format for DOCUMENT material");
@@ -962,6 +989,12 @@ async function deleteMaterial(materialIdParam) {
     throw error;
   }
 
+  if (materialWithCounts.materialType === "VIDEO") {
+    const error = new Error(VIDEO_DISALLOWED_MESSAGE);
+    error.statusCode = 400;
+    throw error;
+  }
+
   // 3. Relational integrity check: check materialProgress dependencies
   if (materialWithCounts._count && materialWithCounts._count.materialProgress > 0) {
     const error = new Error(
@@ -996,6 +1029,7 @@ module.exports = {
   updateMaterial,
   deleteMaterial,
   ALLOWED_MATERIAL_TYPES,
+  VIDEO_DISALLOWED_MESSAGE,
   ALLOWED_VISIBILITY_VALUES,
   ALLOWED_STATUS_VALUES,
   ALLOWED_DOCUMENT_MIMES,
