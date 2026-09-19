@@ -18,6 +18,7 @@ const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
 const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
 const analyticsRoutes = require("./routes/analytics.routes");
 const adminRoutes = require("./routes/admin.route");
+const accountRoutes = require("./routes/account.route");
 const sessionRoutes = require("./routes/session.route");
 const examRoutes = require("./routes/exam.route");
 const coursesRoutes = require("./routes/courses.routes");
@@ -36,6 +37,7 @@ app.get("/", (req, res) => {
 // API Routes
 app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/account", accountRoutes);
 app.use("/api/courses", courseRoutes);
 app.use("/api/payments", paymentRoute);
 app.use("/api/payment-slips", paymentSlipRoutes);

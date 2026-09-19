@@ -1,4 +1,5 @@
 const studentService = require("../services/student.service");
+const studentNotificationService = require("../services/studentNotification.service");
 
 /**
  * Controller to handle student registration
@@ -450,6 +451,30 @@ async function getStudentDashboard(req, res, next) {
 }
 
 /**
+ * Controller to list the signed-in user's notifications (student reminders are refreshed first)
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ */
+async function getNotifications(req, res) {
+  try {
+    const data = await studentNotificationService.getNotificationsForUser(req.user, {
+      limit: req.query.limit,
+    });
+    return res.status(200).json({
+      success: true,
+      message: "Notifications retrieved successfully",
+      data,
+    });
+  } catch (error) {
+    console.error("Error retrieving notifications:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while retrieving notifications",
+    });
+  }
+}
+
+/**
  * Controller to mark single notification as read
  * @param {import("express").Request} req
  * @param {import("express").Response} res
@@ -523,6 +548,7 @@ module.exports = {
   transferStudentBatch,
   unenrollStudentFromBatch,
   getStudentDashboard,
+  getNotifications,
   markNotificationRead,
   markAllNotificationsRead,
 };

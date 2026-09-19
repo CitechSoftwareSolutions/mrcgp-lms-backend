@@ -9,6 +9,7 @@
     "test": "node tests/master_regression.test.js",
     "test:payments": "node tests/payment_handling.test.js",
     "test:payments:db": "node tests/payment_slips.integration.test.js",
+    "test:dashboard:db": "node tests/student_dashboard.integration.test.js",
     "seed:admin": "node scripts/seed_admin.js"
   },
   "repository": {

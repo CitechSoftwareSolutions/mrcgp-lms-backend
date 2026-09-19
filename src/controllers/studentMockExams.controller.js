@@ -1,47 +1,16 @@
 const prisma = require("../config/db");
 const { selectRandomQuestions } = require("../services/questionSelector.service");
+const { hasOpenCourseAccess } = require("../utils/courseAccess");
 
 /**
- * Helper to safely resolve a valid student entity from studentId, userId, or token
+ * The student this request is about. The route guard has already proven the
+ * signed-in student may act as this id (admins may name any student), so this
+ * only loads the record - it never guesses another student.
  */
 async function resolveStudent(studentIdInput, req) {
-  let studentId = Number(studentIdInput);
-  let student = null;
-
-  if (studentId && !isNaN(studentId)) {
-    // 1. Try finding by studentId directly
-    student = await prisma.student.findUnique({ where: { studentId } });
-
-    // 2. Try finding by userId (if frontend passed user.userId instead of student.studentId)
-    if (!student) {
-      student = await prisma.student.findUnique({ where: { userId: studentId } });
-    }
-  }
-
-  // 3. Try from authenticated JWT token if present
-  if (!student && req) {
-    const authHeader = req.headers?.authorization || req.headers?.Authorization;
-    if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-      try {
-        const { verifyToken } = require("../middleware/auth.middleware");
-        const decoded = verifyToken(authHeader.split(" ")[1]);
-        if (decoded?.studentId) {
-          student = await prisma.student.findUnique({ where: { studentId: decoded.studentId } });
-        } else if (decoded?.userId) {
-          student = await prisma.student.findUnique({ where: { userId: decoded.userId } });
-        }
-      } catch {
-        // ignore token decode error
-      }
-    }
-  }
-
-  // 4. Safe fallback to first registered student (prevents foreign key crashes in dev/test/demo)
-  if (!student) {
-    student = await prisma.student.findFirst();
-  }
-
-  return student;
+  const studentId = Number(req?.studentId || studentIdInput);
+  if (!studentId || isNaN(studentId)) return null;
+  return prisma.student.findUnique({ where: { studentId } });
 }
 
 /**
@@ -64,6 +33,14 @@ async function createMockExam(req, res) {
       });
     }
     const studentId = student.studentId;
+
+    if (req.user?.role === "STUDENT" && !(await hasOpenCourseAccess(studentId, courseId))) {
+      return res.status(403).json({
+        success: false,
+        data: null,
+        message: "You do not have access to this course's mock exams",
+      });
+    }
 
     // 1. If final_mock, check FinalMockAccess capping
     let finalMockAccess = null;
@@ -233,6 +210,14 @@ async function submitMockExamAttempt(req, res) {
     });
 
     if (!attempt) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: "Mock exam attempt not found",
+      });
+    }
+
+    if (req.user?.role === "STUDENT" && attempt.mockExam?.studentId !== req.studentId) {
       return res.status(404).json({
         success: false,
         data: null,
@@ -429,6 +414,14 @@ async function getMockExamAttempt(req, res) {
     });
 
     if (!attempt) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: "Mock exam attempt not found",
+      });
+    }
+
+    if (req.user?.role === "STUDENT" && attempt.mockExam?.studentId !== req.studentId) {
       return res.status(404).json({
         success: false,
         data: null,

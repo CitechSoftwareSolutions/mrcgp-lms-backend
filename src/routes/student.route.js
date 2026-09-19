@@ -1,5 +1,7 @@
 const express = require("express");
+const multer = require("multer");
 const studentController = require("../controllers/student.controller");
+const studentSettingsController = require("../controllers/student-settings.controller");
 const paymentController = require("../controllers/payment.controller");
 const slipController = require("../controllers/paymentSlip.controller");
 const { handleSlipUpload } = require("../middleware/uploadSlip");
@@ -19,6 +21,37 @@ const {
 } = require("../validators/student.validator");
 
 const router = express.Router();
+
+// Memory storage for student avatar uploads
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 15 * 1024 * 1024, // 15MB
+  },
+});
+
+function handleImageUpload(req, res, next) {
+  upload.single("image")(req, res, (err) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({
+          success: false,
+          message: "Image file size exceeds the maximum allowed limit of 15MB",
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: `Upload error: ${err.message}`,
+      });
+    } else if (err) {
+      return res.status(400).json({
+        success: false,
+        message: err.message,
+      });
+    }
+    next();
+  });
+}
 
 // POST /api/students/register - Public/Admin student registration
 router.post("/register", studentController.registerStudent);
@@ -50,6 +83,9 @@ router.get(
   studentController.getStudentDashboard
 );
 
+// GET /api/students/notifications - The signed-in user's notifications and unread count
+router.get("/notifications", authenticateToken, studentController.getNotifications);
+
 // PATCH /api/students/notifications/:id/read - Mark single notification as read
 router.patch(
   "/notifications/:id/read",
@@ -63,6 +99,22 @@ router.post(
   authenticateToken,
   studentController.markAllNotificationsRead
 );
+
+// ==========================================
+// STUDENT SETTINGS & PREFERENCES (the signed-in student's own account)
+// ==========================================
+router.get("/settings/profile", authenticateToken, studentSettingsController.getProfile);
+router.patch("/settings/profile", authenticateToken, studentSettingsController.updateProfile);
+router.post("/settings/profile/photo", authenticateToken, handleImageUpload, studentSettingsController.uploadProfilePhoto);
+router.delete("/settings/profile/photo", authenticateToken, studentSettingsController.removeProfilePhoto);
+
+router.patch("/settings/security/password", authenticateToken, studentSettingsController.changePassword);
+router.patch("/settings/security/email", authenticateToken, studentSettingsController.changeEmail);
+router.get("/settings/security/sessions", authenticateToken, studentSettingsController.getSessionInfo);
+
+router.get("/settings/preferences", authenticateToken, studentSettingsController.getPreferences);
+router.patch("/settings/preferences", authenticateToken, studentSettingsController.savePreferences);
+router.get("/settings/export-data", authenticateToken, studentSettingsController.exportData);
 
 // GET /api/students/:id - Get student details by ID (ADMIN, INSTRUCTOR, or Self)
 router.get(

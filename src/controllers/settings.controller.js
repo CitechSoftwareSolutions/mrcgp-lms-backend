@@ -161,6 +161,23 @@ class SettingsController {
   }
 
   /**
+   * GET /api/account/system
+   * Branding, date format and currency for any signed-in user
+   */
+  async getPublicSettings(req, res, next) {
+    try {
+      const data = await settingsService.getPublicSettings();
+      return res.status(200).json({
+        success: true,
+        message: "Settings retrieved successfully",
+        data,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  /**
    * PATCH /api/admin/settings/system
    */
   async saveSystemSettings(req, res, next) {

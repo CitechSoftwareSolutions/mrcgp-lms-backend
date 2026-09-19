@@ -1,46 +1,23 @@
 const prisma = require("../config/db");
 
 /**
- * Helper to safely resolve a valid student entity from studentId, userId, or token
+ * The student this request is about. The route guard has already proven the
+ * signed-in student may act as this id (admins may name any student), so this
+ * only loads the record - it never guesses another student.
  */
 async function resolveStudent(studentIdInput, req) {
-  let studentId = Number(studentIdInput);
-  let student = null;
+  const studentId = Number(req?.studentId || studentIdInput);
+  if (!studentId || isNaN(studentId)) return null;
+  return prisma.student.findUnique({ where: { studentId } });
+}
 
-  if (studentId && !isNaN(studentId)) {
-    // 1. Try finding by studentId directly
-    student = await prisma.student.findUnique({ where: { studentId } });
-
-    // 2. Try finding by userId (if frontend passed user.userId instead of student.studentId)
-    if (!student) {
-      student = await prisma.student.findUnique({ where: { userId: studentId } });
-    }
-  }
-
-  // 3. Try from authenticated JWT token if present
-  if (!student && req) {
-    const authHeader = req.headers?.authorization || req.headers?.Authorization;
-    if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-      try {
-        const { verifyToken } = require("../middleware/auth.middleware");
-        const decoded = verifyToken(authHeader.split(" ")[1]);
-        if (decoded?.studentId) {
-          student = await prisma.student.findUnique({ where: { studentId: decoded.studentId } });
-        } else if (decoded?.userId) {
-          student = await prisma.student.findUnique({ where: { userId: decoded.userId } });
-        }
-      } catch {
-        // ignore token decode error
-      }
-    }
-  }
-
-  // 4. Fallback to first student if available in database
-  if (!student) {
-    student = await prisma.student.findFirst();
-  }
-
-  return student;
+/** Batches the student is currently enrolled in AND allowed to use (LMS access open) */
+async function openBatchIdsFor(studentId) {
+  const enrollments = await prisma.enrollment.findMany({
+    where: { studentId, status: { in: ["ACTIVE", "COMPLETED"] }, accessStatus: "OPEN" },
+    select: { batchId: true },
+  });
+  return enrollments.map((e) => e.batchId);
 }
 
 // ─── Helper: compute quiz status from dates ───
@@ -60,17 +37,13 @@ function computeQuizStatus(exam) {
 async function listStudentQuizzes(req, res) {
   try {
     const student = await resolveStudent(req.params.studentId, req);
-    const studentId = student?.studentId || Number(req.params.studentId);
-
-    // Find batches the student is enrolled in
-    let batchIds = [];
-    if (studentId) {
-      const enrollments = await prisma.enrollment.findMany({
-        where: { studentId },
-        select: { batchId: true },
-      });
-      batchIds = enrollments.map((e) => e.batchId);
+    if (!student) {
+      return res.status(404).json({ success: false, message: "Student profile not found" });
     }
+    const studentId = student.studentId;
+
+    // Only quizzes of the batches the student is enrolled in and allowed to use
+    const batchIds = studentId ? await openBatchIdsFor(studentId) : [];
 
     let exams = [];
     if (batchIds.length > 0) {
@@ -83,45 +56,16 @@ async function listStudentQuizzes(req, res) {
           batch: { select: { batchName: true, courseId: true } },
           module: { select: { moduleName: true } },
           examQuestions: { select: { questionId: true } },
-          examAttempts: studentId
-            ? {
-                where: { studentId },
-                select: {
-                  attemptId: true,
-                  status: true,
-                  score: true,
-                  startedAt: true,
-                  submittedAt: true,
-                },
-              }
-            : false,
-        },
-        orderBy: { startAt: "asc" },
-      });
-    }
-
-    // Fallback: If no exams found for student's batches, fetch all published/completed exams
-    if (exams.length === 0) {
-      exams = await prisma.exam.findMany({
-        where: {
-          status: { in: ["PUBLISHED", "COMPLETED"] },
-        },
-        include: {
-          batch: { select: { batchName: true, courseId: true } },
-          module: { select: { moduleName: true } },
-          examQuestions: { select: { questionId: true } },
-          examAttempts: studentId
-            ? {
-                where: { studentId },
-                select: {
-                  attemptId: true,
-                  status: true,
-                  score: true,
-                  startedAt: true,
-                  submittedAt: true,
-                },
-              }
-            : false,
+          examAttempts: {
+            where: { studentId },
+            select: {
+              attemptId: true,
+              status: true,
+              score: true,
+              startedAt: true,
+              submittedAt: true,
+            },
+          },
         },
         orderBy: { startAt: "asc" },
       });
@@ -221,6 +165,34 @@ async function startQuizAttempt(req, res) {
 
     if (exam.status === "DRAFT") {
       return res.status(400).json({ success: false, message: "Quiz is not published yet" });
+    }
+
+    if (!existing) {
+      // A new attempt needs enrolment with open access, and the quiz must be running now
+      const openBatches = await openBatchIdsFor(studentId);
+      if (!openBatches.includes(exam.batchId)) {
+        return res.status(403).json({ success: false, message: "This quiz is not available to your account" });
+      }
+      const state = computeQuizStatus(exam);
+      if (state === "SCHEDULED") {
+        return res.status(400).json({ success: false, message: "This quiz has not started yet" });
+      }
+      if (state !== "ONGOING") {
+        return res.status(400).json({ success: false, message: "This quiz is closed" });
+      }
+      const isFinal = exam.category === "final" || (exam.examType || "").toUpperCase() === "FINAL";
+      if (isFinal) {
+        const batch = await prisma.batch.findUnique({ where: { batchId: exam.batchId }, select: { courseId: true } });
+        const access = batch
+          ? await prisma.finalMockAccess.findUnique({
+              where: { studentId_courseId: { studentId, courseId: batch.courseId } },
+              select: { isEligible: true },
+            })
+          : null;
+        if (!access?.isEligible) {
+          return res.status(403).json({ success: false, message: "You are not yet eligible for this final exam" });
+        }
+      }
     }
 
     // Create or reuse attempt

@@ -739,240 +739,158 @@ async function transferStudentBatch({ studentId, fromBatchId, toBatchId }) {
 }
 
 /**
- * Fetch all comprehensive dashboard data for a student
+ * Everything the student dashboard needs, in two rounds of parallel queries
+ * (the database is a network hop away, so the number of rounds is what costs).
  * @param {number} studentId
- * @param {number} userId
- * @returns {Promise<object>}
+ * @returns {Promise<object|null>}
  */
-async function getStudentDashboardData(studentId, userId) {
-  // 1. Fetch Student Profile with User
-  const student = await prisma.student.findUnique({
-    where: { studentId },
-    include: {
-      user: {
-        select: {
-          userId: true,
-          fullName: true,
-          email: true,
-          phone: true,
-          role: true,
-          profileImage: true,
-          status: true,
-          createdAt: true,
+async function getStudentDashboardData(studentId) {
+  const now = new Date();
+
+  const [student, enrollments, quizAttempts, mockAttempts] = await Promise.all([
+    prisma.student.findUnique({
+      where: { studentId },
+      select: {
+        studentId: true,
+        studentCode: true,
+        dob: true,
+        address: true,
+        user: {
+          select: { userId: true, fullName: true, email: true, phone: true, profileImage: true, status: true },
         },
       },
-      enrollments: {
-        where: {
-          status: { in: ["ACTIVE", "COMPLETED"] },
-        },
-        include: {
-          batch: {
-            include: {
-              course: {
-                include: {
-                  modules: {
-                    where: { status: "ACTIVE" },
-                    orderBy: { moduleOrder: "asc" },
-                  },
-                },
-              },
-              lectureMaterials: {
-                where: { status: "ACTIVE", visibility: "VISIBLE" },
-                orderBy: { uploadedAt: "desc" },
-              },
-            },
-          },
-          payments: {
-            orderBy: { paidAt: "desc" },
-          },
-          paymentInstallments: {
-            include: {
-              plan: true,
-            },
-            orderBy: { installmentNo: "asc" },
-          },
-        },
-        orderBy: { enrolledAt: "desc" },
-      },
-      progress: {
-        include: {
-          module: true,
-        },
-        orderBy: { lastAccessed: "desc" },
-      },
-      materialProgress: {
-        include: {
-          material: {
-            include: {
-              module: true,
+    }),
+    prisma.enrollment.findMany({
+      where: { studentId, status: { in: ["ACTIVE", "COMPLETED"] } },
+      orderBy: { enrolledAt: "desc" },
+      select: {
+        enrollmentId: true,
+        batchId: true,
+        accessStatus: true,
+        status: true,
+        enrolledAt: true,
+        batch: {
+          select: {
+            batchId: true,
+            batchName: true,
+            batchType: true,
+            startDate: true,
+            endDate: true,
+            course: {
+              select: { courseId: true, courseName: true, description: true, durationWeeks: true },
             },
           },
         },
-        orderBy: { updatedAt: "desc" },
       },
-    },
-  });
+    }),
+    prisma.examAttempt.findMany({
+      where: { studentId, status: { in: ["SUBMITTED", "GRADED"] } },
+      orderBy: { submittedAt: "desc" },
+      take: 5,
+      select: {
+        attemptId: true,
+        examId: true,
+        score: true,
+        status: true,
+        startedAt: true,
+        submittedAt: true,
+        exam: {
+          select: {
+            title: true,
+            examType: true,
+            totalMarks: true,
+            passMarks: true,
+            batch: { select: { course: { select: { courseName: true } } } },
+          },
+        },
+      },
+    }),
+    prisma.studentMockExamAttempt.findMany({
+      where: { status: "submitted", mockExam: { studentId } },
+      orderBy: { submittedAt: "desc" },
+      take: 5,
+      select: {
+        id: true,
+        score: true,
+        totalMarks: true,
+        percentage: true,
+        isAboveCutoff: true,
+        startedAt: true,
+        submittedAt: true,
+        mockExam: {
+          select: {
+            examSource: true,
+            module: { select: { moduleName: true } },
+            course: { select: { courseName: true } },
+          },
+        },
+      },
+    }),
+  ]);
 
   if (!student) return null;
 
-  const enrolledBatchIds = student.enrollments.map((e) => e.batchId);
+  const batchIds = enrollments.map((e) => e.batchId);
+  const openBatchIds = enrollments.filter((e) => e.accessStatus === "OPEN").map((e) => e.batchId);
 
-  // 2. Fetch Assignments for enrolled batches
-  const assignments = enrolledBatchIds.length > 0
-    ? await prisma.assignment.findMany({
-        where: {
-          batchId: { in: enrolledBatchIds },
-          status: "ACTIVE",
-        },
-        include: {
-          batch: {
-            select: {
-              batchId: true,
-              batchName: true,
-              course: {
-                select: {
-                  courseId: true,
-                  courseName: true,
-                },
-              },
+  const [materials, exams] = await Promise.all([
+    batchIds.length === 0
+      ? []
+      : prisma.lectureMaterial.findMany({
+          // Recordings are the lessons the portal can track, so they are what progress counts
+          where: { batchId: { in: batchIds }, materialType: "VIDEO", status: "ACTIVE", visibility: "VISIBLE" },
+          orderBy: [{ module: { moduleOrder: "asc" } }, { uploadedAt: "asc" }],
+          select: {
+            materialId: true,
+            batchId: true,
+            moduleId: true,
+            title: true,
+            durationSecs: true,
+            module: { select: { moduleName: true } },
+            materialProgress: {
+              where: { studentId },
+              select: { isCompleted: true, watchedSecs: true, updatedAt: true },
             },
           },
-          module: {
-            select: {
-              moduleId: true,
-              moduleName: true,
-            },
+        }),
+    openBatchIds.length === 0
+      ? []
+      : prisma.exam.findMany({
+          where: {
+            batchId: { in: openBatchIds },
+            status: "PUBLISHED",
+            examType: { not: "MOCK" },
+            endAt: { gte: now },
           },
-          submissions: {
-            where: { studentId },
+          orderBy: { startAt: "asc" },
+          take: 8,
+          select: {
+            examId: true,
+            title: true,
+            examType: true,
+            category: true,
+            totalMarks: true,
+            durationMins: true,
+            startAt: true,
+            endAt: true,
+            batch: { select: { batchName: true, courseId: true, course: { select: { courseName: true } } } },
+            module: { select: { moduleName: true } },
+            examAttempts: { where: { studentId }, select: { status: true } },
           },
-        },
-        orderBy: { deadlineAt: "asc" },
-      })
-    : [];
+        }),
+  ]);
 
-  // 3. Fetch Exams for enrolled batches
-  const exams = enrolledBatchIds.length > 0
-    ? await prisma.exam.findMany({
-        where: {
-          batchId: { in: enrolledBatchIds },
-          status: "PUBLISHED",
-        },
-        include: {
-          batch: {
-            select: {
-              batchId: true,
-              batchName: true,
-              course: {
-                select: {
-                  courseId: true,
-                  courseName: true,
-                },
-              },
-            },
-          },
-          module: {
-            select: {
-              moduleId: true,
-              moduleName: true,
-            },
-          },
-          examEligibilities: {
-            where: { studentId },
-          },
-          examAttempts: {
-            where: { studentId },
-          },
-        },
-        orderBy: { startAt: "asc" },
-      })
-    : [];
+  // Final exams are only open to students who earned them
+  let finalEligibleCourseIds = new Set();
+  if (exams.some((e) => e.category === "final" || e.examType === "FINAL")) {
+    const access = await prisma.finalMockAccess.findMany({
+      where: { studentId, isEligible: true },
+      select: { courseId: true },
+    });
+    finalEligibleCourseIds = new Set(access.map((a) => a.courseId));
+  }
 
-  // 4. Fetch Attendance for enrolled batches
-  const attendanceSessions = enrolledBatchIds.length > 0
-    ? await prisma.attendanceSession.findMany({
-        where: {
-          batchId: { in: enrolledBatchIds },
-        },
-        include: {
-          attendanceRecords: {
-            where: { studentId },
-          },
-        },
-        orderBy: { sessionDate: "desc" },
-      })
-    : [];
-
-  // 5. Fetch Notifications for the user
-  const notifications = await prisma.notificationRecipient.findMany({
-    where: { userId },
-    include: {
-      notification: true,
-    },
-    orderBy: {
-      notification: { createdAt: "desc" },
-    },
-    take: 10,
-  });
-
-  const unreadNotificationCount = await prisma.notificationRecipient.count({
-    where: {
-      userId,
-      isRead: false,
-    },
-  });
-
-  // 6. Fetch Exam Attempts & Assignment Submissions for Results
-  const examAttempts = await prisma.examAttempt.findMany({
-    where: {
-      studentId,
-      status: { in: ["SUBMITTED", "GRADED"] },
-    },
-    include: {
-      exam: {
-        include: {
-          batch: {
-            include: {
-              course: true,
-            },
-          },
-        },
-      },
-    },
-    orderBy: { submittedAt: "desc" },
-    take: 5,
-  });
-
-  const assignmentSubmissions = await prisma.assignmentSubmission.findMany({
-    where: {
-      studentId,
-      status: { in: ["SUBMITTED", "GRADED"] },
-    },
-    include: {
-      assignment: {
-        include: {
-          batch: {
-            include: {
-              course: true,
-            },
-          },
-        },
-      },
-    },
-    orderBy: { submittedAt: "desc" },
-    take: 5,
-  });
-
-  return {
-    student,
-    assignments,
-    exams,
-    attendanceSessions,
-    notifications,
-    unreadNotificationCount,
-    examAttempts,
-    assignmentSubmissions,
-  };
+  return { student, enrollments, materials, exams, quizAttempts, mockAttempts, finalEligibleCourseIds };
 }
 
 /**

@@ -1,4 +1,5 @@
 const prisma = require("../config/db");
+const { hasOpenCourseAccess } = require("../utils/courseAccess");
 
 const activeStatus = "ACTIVE";
 const answerTypes = new Set(["MCQ", "SBA", "EMQ", "TRUE_FALSE"]);
@@ -18,6 +19,15 @@ async function getPracticeQuestions(req, res) {
             success: false,
             data: null,
             message: "course_id and valid route identifiers are required",
+        });
+    }
+
+    // Question content is only for students who are enrolled in the course with open access
+    if (req.user?.role === "STUDENT" && !(await hasOpenCourseAccess(studentId, courseId))) {
+        return res.status(403).json({
+            success: false,
+            data: null,
+            message: "You do not have access to this course's practice questions",
         });
     }
 

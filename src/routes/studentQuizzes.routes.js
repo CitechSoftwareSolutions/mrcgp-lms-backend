@@ -1,5 +1,10 @@
 const express = require("express");
+const { requireOwnStudent } = require("../middleware/studentAccess");
+
 const router = express.Router();
+
+// A student may only use their own quizzes; the id in the URL must be theirs
+const own = requireOwnStudent({ params: "studentId" });
 const {
   listStudentQuizzes,
   startQuizAttempt,
@@ -9,11 +14,11 @@ const {
   getQuizResults,
 } = require("../controllers/studentQuizzes.controller");
 
-router.get("/:studentId/quizzes", listStudentQuizzes);
-router.post("/:studentId/quizzes/:quizId/start", startQuizAttempt);
-router.get("/:studentId/quizzes/:quizId/attempt", getQuizAttempt);
-router.post("/:studentId/quizzes/:quizId/answer", saveQuizAnswer);
-router.post("/:studentId/quizzes/:quizId/submit", submitQuiz);
-router.get("/:studentId/quizzes/:quizId/results", getQuizResults);
+router.get("/:studentId/quizzes", ...own, listStudentQuizzes);
+router.post("/:studentId/quizzes/:quizId/start", ...own, startQuizAttempt);
+router.get("/:studentId/quizzes/:quizId/attempt", ...own, getQuizAttempt);
+router.post("/:studentId/quizzes/:quizId/answer", ...own, saveQuizAnswer);
+router.post("/:studentId/quizzes/:quizId/submit", ...own, submitQuiz);
+router.get("/:studentId/quizzes/:quizId/results", ...own, getQuizResults);
 
 module.exports = router;

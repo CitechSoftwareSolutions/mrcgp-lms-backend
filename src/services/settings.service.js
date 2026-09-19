@@ -270,6 +270,28 @@ async function getSystemSettings() {
 }
 
 /**
+ * The part of the system settings every signed-in user may see: branding and
+ * how dates and money are shown. Nothing here is sensitive.
+ */
+async function getPublicSettings() {
+  const settings = await settingsRepository.getSystemSettings();
+  const general = settings.general || {};
+  const branding = settings.branding || {};
+  const payment = settings.payment || {};
+  return {
+    lmsName: general.lmsName || "",
+    organizationName: general.organizationName || "",
+    contactEmail: general.contactEmail || "",
+    contactPhone: general.contactPhone || "",
+    dateFormat: general.dateFormat || "DD/MM/YYYY",
+    timezone: general.timezone || "",
+    logoUrl: branding.logoUrl || null,
+    currencyCode: payment.currencyCode || "",
+    currencySymbol: payment.currencySymbol || "Rs.",
+  };
+}
+
+/**
  * Save system settings
  */
 async function saveSystemSettings(settingsUpdate, userId) {
@@ -326,6 +348,7 @@ module.exports = {
   getUserPreferences,
   saveUserPreferences,
   getSystemSettings,
+  getPublicSettings,
   saveSystemSettings,
   uploadLmsLogo,
 };

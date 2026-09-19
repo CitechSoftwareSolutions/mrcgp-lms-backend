@@ -1,4 +1,5 @@
 const prisma = require("../config/db");
+const { listOpenCourses } = require("../utils/courseAccess");
 
 async function listCourses(req, res) {
   try {
@@ -49,4 +50,33 @@ async function listCourseModules(req, res) {
   }
 }
 
-module.exports = { listCourses, listCourseModules };
+/**
+ * GET /api/students/:student_id/courses
+ * The courses a student is enrolled in and may study (not the whole catalogue)
+ */
+async function listStudentCourses(req, res) {
+  const studentId = Number(req.studentId || req.params.student_id);
+  if (!Number.isInteger(studentId) || studentId < 1) {
+    return res.status(422).json({ success: false, data: null, message: "A valid student is required" });
+  }
+
+  try {
+    const courses = await listOpenCourses(studentId);
+    return res.json({
+      success: true,
+      data: courses.map((c) => ({
+        course_id: c.courseId,
+        course_name: c.courseName,
+        description: c.description,
+        price: c.price,
+        duration_weeks: c.durationWeeks,
+        status: c.status,
+      })),
+    });
+  } catch (err) {
+    console.error("listStudentCourses error:", err);
+    return res.status(500).json({ success: false, data: null, message: "Failed to fetch your courses" });
+  }
+}
+
+module.exports = { listCourses, listCourseModules, listStudentCourses };
