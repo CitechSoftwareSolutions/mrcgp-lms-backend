@@ -195,7 +195,7 @@ async function getRecordingById(req, res) {
         course_name: material.module?.course ? material.module.course.courseName : "",
         batch_id: material.batchId,
         batch_name: material.batch ? material.batch.batchName : "",
-        uploaded_by_name: material.uploader ? material.uploader.fullName : "Dr. Sarah Jenkins",
+        uploaded_by_name: material.uploader ? material.uploader.fullName : "Admin",
       },
     });
   } catch (error) {
