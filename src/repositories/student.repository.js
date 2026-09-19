@@ -46,15 +46,164 @@ async function createStudentWithUser({ userData, studentData, enrollmentData, pa
       });
 
       let enrollment = null;
-      if (enrollmentData && enrollmentData.batchId) {
+      let effectiveBatchId = enrollmentData ? enrollmentData.batchId : null;
+
+      // If individual enrollment with courseId, create an individual batch for that course
+      if (!effectiveBatchId && enrollmentData && enrollmentData.courseId) {
+        const courseIdNum = Number(enrollmentData.courseId);
+        const batch = await tx.batch.create({
+          data: {
+            courseId: courseIdNum,
+            batchName: `Individual - ${student.studentCode}`,
+            startDate: enrollmentData.startDate ? new Date(enrollmentData.startDate) : new Date(),
+            endDate: enrollmentData.endDate ? new Date(enrollmentData.endDate) : null,
+            capacity: 1,
+            accessStatus: "OPEN",
+            status: "ACTIVE",
+          },
+        });
+        effectiveBatchId = batch.batchId;
+      }
+
+      if (effectiveBatchId) {
         enrollment = await tx.enrollment.create({
           data: {
             studentId: student.studentId,
-            batchId: Number(enrollmentData.batchId),
-            accessStatus: enrollmentData.accessStatus || "OPEN",
-            status: enrollmentData.status || "ACTIVE",
+            batchId: Number(effectiveBatchId),
+            accessStatus: enrollmentData?.accessStatus || "OPEN",
+            status: enrollmentData?.status || "ACTIVE",
+          },
+          include: {
+            batch: {
+              include: {
+                course: true,
+              },
+            },
           },
         });
+
+        // Save PaymentPlan and PaymentInstallments if paymentPlanData is provided
+        if (paymentPlanData && enrollment) {
+          const courseId = enrollment.batch.courseId;
+          const coursePrice = Number(enrollment.batch.course?.price || 0);
+
+          let calculatedDeadline = new Date(Date.now() + 7 * 86400000);
+          if (paymentPlanData.deadline) {
+            if (paymentPlanData.deadline === "7_DAYS") {
+              calculatedDeadline = new Date(Date.now() + 7 * 86400000);
+            } else if (paymentPlanData.deadline === "14_DAYS") {
+              calculatedDeadline = new Date(Date.now() + 14 * 86400000);
+            } else if (paymentPlanData.deadline === "30_DAYS") {
+              calculatedDeadline = new Date(Date.now() + 30 * 86400000);
+            } else {
+              const parsedDate = new Date(paymentPlanData.deadline);
+              if (!isNaN(parsedDate.getTime())) {
+                calculatedDeadline = parsedDate;
+              }
+            }
+          }
+
+          let totalAmount = coursePrice;
+          let numInstallments = 1;
+
+          if (paymentPlanData.type === "FREE") {
+            totalAmount = 0;
+            numInstallments = 1;
+          } else if (paymentPlanData.type === "CUSTOM") {
+            totalAmount = Number(paymentPlanData.customAmount || 0);
+            numInstallments = 1;
+          } else if (
+            paymentPlanData.type === "INSTALLMENTS" &&
+            Array.isArray(paymentPlanData.installments) &&
+            paymentPlanData.installments.length > 0
+          ) {
+            numInstallments = paymentPlanData.installments.length;
+            totalAmount = paymentPlanData.installments.reduce(
+              (sum, inst) => sum + (parseFloat(inst.amount) || 0),
+              0
+            );
+            if (totalAmount === 0 && coursePrice > 0) totalAmount = coursePrice;
+          }
+
+          const plan = await tx.paymentPlan.create({
+            data: {
+              courseId,
+              planName: `${user.fullName} - ${paymentPlanData.type || "Installments"} Plan`,
+              totalAmount,
+              numInstallments,
+              status: "ACTIVE",
+            },
+          });
+
+          if (paymentPlanData.type === "FREE") {
+            await tx.paymentInstallment.create({
+              data: {
+                enrollmentId: enrollment.enrollmentId,
+                planId: plan.planId,
+                installmentNo: 1,
+                dueDate: new Date(),
+                amountDue: 0,
+                status: "PAID",
+              },
+            });
+            await tx.payment.create({
+              data: {
+                enrollmentId: enrollment.enrollmentId,
+                amount: 0,
+                paymentMethod: "SCHOLARSHIP_WAIVER",
+                transactionRef: `FREE-WAIVER-${Date.now()}`,
+                status: "SUCCESS",
+                paidAt: new Date(),
+              },
+            });
+          } else if (
+            paymentPlanData.type === "INSTALLMENTS" &&
+            Array.isArray(paymentPlanData.installments) &&
+            paymentPlanData.installments.length > 0
+          ) {
+            const installmentRows = paymentPlanData.installments.map((inst, idx) => {
+              let due = inst.dueDate ? new Date(inst.dueDate) : null;
+              if (!due || isNaN(due.getTime())) {
+                due = new Date(Date.now() + (idx + 1) * 15 * 86400000);
+              }
+              return {
+                enrollmentId: enrollment.enrollmentId,
+                planId: plan.planId,
+                installmentNo: inst.installmentNo || idx + 1,
+                dueDate: due,
+                amountDue: parseFloat(inst.amount) || 0,
+                status: "UNPAID",
+              };
+            });
+            await tx.paymentInstallment.createMany({
+              data: installmentRows,
+            });
+          } else {
+            // FULL or CUSTOM single payment
+            await tx.paymentInstallment.create({
+              data: {
+                enrollmentId: enrollment.enrollmentId,
+                planId: plan.planId,
+                installmentNo: 1,
+                dueDate: calculatedDeadline,
+                amountDue: totalAmount,
+                status: "UNPAID",
+              },
+            });
+          }
+
+          // If applyScope === "COURSE" (All future individual students in this course)
+          if (paymentPlanData.applyScope === "COURSE" && totalAmount > 0) {
+            try {
+              await tx.course.update({
+                where: { courseId },
+                data: { price: totalAmount },
+              });
+            } catch (err) {
+              console.warn("[StudentRepository] Could not update course default price:", err.message);
+            }
+          }
+        }
       }
 
       // Saved with the enrollment, so a student is never left half registered
@@ -132,14 +281,51 @@ async function findStudents({ where = {}, skip = 0, take = 10, orderBy = { user:
             select: {
               batchId: true,
               batchName: true,
+              startDate: true,
+              endDate: true,
               courseId: true,
               course: {
                 select: {
                   courseId: true,
                   courseName: true,
+                  description: true,
+                  price: true,
+                  durationWeeks: true,
+                  currencyCode: true,
+                  status: true,
                 },
               },
             },
+          },
+          payments: {
+            select: {
+              paymentId: true,
+              amount: true,
+              paymentMethod: true,
+              transactionRef: true,
+              status: true,
+              paidAt: true,
+            },
+            orderBy: { paidAt: "desc" },
+          },
+          paymentInstallments: {
+            select: {
+              installmentId: true,
+              installmentNo: true,
+              dueDate: true,
+              amountDue: true,
+              status: true,
+              paymentId: true,
+              plan: {
+                select: {
+                  planId: true,
+                  planName: true,
+                  totalAmount: true,
+                  numInstallments: true,
+                },
+              },
+            },
+            orderBy: { installmentNo: "asc" },
           },
         },
       },
@@ -205,6 +391,7 @@ async function findStudentById(studentId) {
                   description: true,
                   price: true,
                   durationWeeks: true,
+                  currencyCode: true,
                   status: true,
                 },
               },
@@ -355,6 +542,79 @@ async function deleteStudentById(studentId, userId) {
       }
 
       return deletedStudent;
+    },
+    { maxWait: 10000, timeout: 20000 }
+  );
+}
+
+/**
+ * Atomically delete multiple student records and their linked user accounts
+ * @param {number[]} studentIds
+ * @returns {Promise<{count: number, deletedIds: number[]}>}
+ */
+async function bulkDeleteStudents(studentIds) {
+  return await prisma.$transaction(
+    async (tx) => {
+      const students = await tx.student.findMany({
+        where: { studentId: { in: studentIds } },
+        select: { studentId: true, userId: true },
+      });
+
+      const foundStudentIds = students.map((s) => s.studentId);
+      const userIds = students.map((s) => s.userId).filter(Boolean);
+
+      if (foundStudentIds.length === 0) {
+        return { count: 0, deletedIds: [] };
+      }
+
+      await tx.student.deleteMany({
+        where: { studentId: { in: foundStudentIds } },
+      });
+
+      if (userIds.length > 0) {
+        await tx.user.deleteMany({
+          where: { userId: { in: userIds } },
+        });
+      }
+
+      return {
+        count: foundStudentIds.length,
+        deletedIds: foundStudentIds,
+      };
+    },
+    { maxWait: 10000, timeout: 20000 }
+  );
+}
+
+/**
+ * Atomically update account status for multiple students
+ * @param {number[]} studentIds
+ * @param {string} status
+ * @returns {Promise<{count: number, updatedIds: number[], status: string}>}
+ */
+async function bulkUpdateStudentStatus(studentIds, status) {
+  return await prisma.$transaction(
+    async (tx) => {
+      const students = await tx.student.findMany({
+        where: { studentId: { in: studentIds } },
+        select: { studentId: true, userId: true },
+      });
+
+      const userIds = students.map((s) => s.userId).filter(Boolean);
+      const foundStudentIds = students.map((s) => s.studentId);
+
+      if (userIds.length > 0) {
+        await tx.user.updateMany({
+          where: { userId: { in: userIds } },
+          data: { status },
+        });
+      }
+
+      return {
+        count: foundStudentIds.length,
+        updatedIds: foundStudentIds,
+        status,
+      };
     },
     { maxWait: 10000, timeout: 20000 }
   );
@@ -1021,6 +1281,8 @@ module.exports = {
   findStudentById,
   updateStudent,
   deleteStudentById,
+  bulkDeleteStudents,
+  bulkUpdateStudentStatus,
   findBatchById,
   countBatchEnrollments,
   findEnrollment,
