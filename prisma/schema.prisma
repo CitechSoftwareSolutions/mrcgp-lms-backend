@@ -234,6 +234,7 @@ model User {
   createdAttendance      AttendanceSession[]     @relation("CreatedAttendance")
   lectureMaterials       LectureMaterial[]
   finalMockResets        FinalMockAccess[]       @relation("FinalMockResets")
+  reviewedSlips          PaymentSlip[]           @relation("SlipReviewer")
 
   @@map("users")
 }
@@ -767,8 +768,35 @@ model Payment {
   enrollment          Enrollment           @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   paymentInstallments PaymentInstallment[]
   discountOffer       DiscountOffer?       @relation(fields: [discountOfferId], references: [id], onDelete: SetNull)
+  slip                PaymentSlip?
 
   @@map("payments")
+}
+
+/// A bank-transfer slip a student uploaded as proof of payment.
+/// The payment it belongs to stays PENDING until an admin reviews it:
+/// approved -> the payment becomes SUCCESS, rejected -> FAILED (with reviewNote).
+/// The file itself lives in private storage; only fileKey is kept here.
+model PaymentSlip {
+  slipId      Int       @id @default(autoincrement()) @map("slip_id")
+  paymentId   Int       @unique @map("payment_id")
+  /// The installment this slip pays; null when it pays a course fee that has no installment plan
+  installmentId Int?    @map("installment_id")
+  fileKey     String    @map("file_key")
+  fileName    String    @map("file_name")
+  mimeType    String    @map("mime_type")
+  fileSize    Int       @map("file_size")
+  studentNote String?   @map("student_note")
+  uploadedAt  DateTime  @default(now()) @map("uploaded_at")
+  reviewedBy  Int?      @map("reviewed_by")
+  reviewedAt  DateTime? @map("reviewed_at")
+  reviewNote  String?   @map("review_note")
+
+  payment     Payment             @relation(fields: [paymentId], references: [paymentId], onDelete: Cascade)
+  installment PaymentInstallment? @relation(fields: [installmentId], references: [installmentId], onDelete: SetNull)
+  reviewer    User?               @relation("SlipReviewer", fields: [reviewedBy], references: [userId], onDelete: SetNull)
+
+  @@map("payment_slips")
 }
 
 model PaymentPlan {
@@ -798,6 +826,7 @@ model PaymentInstallment {
   enrollment Enrollment  @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   plan       PaymentPlan @relation(fields: [planId], references: [planId], onDelete: Cascade)
   payment    Payment?    @relation(fields: [paymentId], references: [paymentId], onDelete: SetNull)
+  slips      PaymentSlip[]
 
   @@map("payment_installments")
 }

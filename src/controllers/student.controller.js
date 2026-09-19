@@ -574,23 +574,107 @@ async function markAllNotificationsRead(req, res, next) {
 }
 
 /**
- * Controller to fetch next sequential student code
- * @param {import("express").Request} req
- * @param {import("express").Response} res
+ * Controller to fetch all enrolled courses for a student
  */
-async function getNextStudentCode(req, res) {
+async function getStudentEnrolledCourses(req, res, next) {
   try {
-    const code = await studentService.generateStudentCode();
-    return res.status(200).json({
+    const studentId = Number(req.params.id);
+    if (isNaN(studentId)) {
+      return res.status(400).json({ success: false, message: "Invalid student ID" });
+    }
+
+    const prisma = require("../config/db");
+    const enrollments = await prisma.enrollment.findMany({
+      where: {
+        studentId,
+        status: "ACTIVE",
+      },
+      include: {
+        batch: {
+          include: {
+            course: {
+              include: {
+                modules: {
+                  where: { status: "ACTIVE" },
+                  orderBy: { moduleOrder: "asc" },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const courseMap = new Map();
+    for (const enr of enrollments) {
+      const c = enr.batch?.course;
+      if (c && c.status === "ACTIVE" && !courseMap.has(c.courseId)) {
+        courseMap.set(c.courseId, {
+          course_id: c.courseId,
+          course_name: c.courseName,
+          courseId: c.courseId,
+          courseName: c.courseName,
+          description: c.description,
+          price: c.price,
+          duration_weeks: c.durationWeeks,
+          status: c.status,
+          batch_id: enr.batchId,
+          batch_name: enr.batch?.batchName,
+          modules:
+            c.modules?.map((m) => ({
+              module_id: m.moduleId,
+              course_id: m.courseId,
+              module_name: m.moduleName,
+              module_order: m.moduleOrder,
+              description: m.description,
+            })) || [],
+        });
+      }
+    }
+
+    if (courseMap.size > 0) {
+      return res.json({
+        success: true,
+        data: Array.from(courseMap.values()),
+      });
+    }
+
+    // Fallback if no specific enrollments exist
+    const allCourses = await prisma.course.findMany({
+      where: { status: "ACTIVE" },
+      orderBy: { courseId: "asc" },
+      include: {
+        modules: {
+          where: { status: "ACTIVE" },
+          orderBy: { moduleOrder: "asc" },
+        },
+      },
+    });
+
+    return res.json({
       success: true,
-      data: { studentCode: code },
+      data: allCourses.map((c) => ({
+        course_id: c.courseId,
+        course_name: c.courseName,
+        courseId: c.courseId,
+        courseName: c.courseName,
+        description: c.description,
+        price: c.price,
+        duration_weeks: c.durationWeeks,
+        status: c.status,
+        modules:
+          c.modules?.map((m) => ({
+            module_id: m.moduleId,
+            course_id: m.courseId,
+            module_name: m.moduleName,
+            module_order: m.moduleOrder,
+            description: m.description,
+          })) || [],
+      })),
     });
   } catch (error) {
-    console.error("Error generating next student code:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to generate next student code",
-    });
+    console.error("getStudentEnrolledCourses error:", error);
+    return res.status(500).json({ success: false, message: "Failed to fetch enrolled courses" });
   }
 }
 
@@ -613,6 +697,7 @@ module.exports = {
   getStudentDashboard,
   markNotificationRead,
   markAllNotificationsRead,
+  getStudentEnrolledCourses,
 };
 
 

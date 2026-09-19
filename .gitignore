@@ -13,6 +13,9 @@ node_modules/
 # Keep the template committed:
 !.env.example
 
+# ---- Uploaded files (bank slips saved locally when R2 is not configured) ----
+uploads/
+
 # ---- Logs ----
 logs/
 *.log

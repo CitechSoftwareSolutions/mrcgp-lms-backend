@@ -1,9 +1,13 @@
 const express = require("express");
 const studentController = require("../controllers/student.controller");
+const paymentController = require("../controllers/payment.controller");
+const slipController = require("../controllers/paymentSlip.controller");
+const { handleSlipUpload } = require("../middleware/uploadSlip");
 const {
   authenticateToken,
   requireAdmin,
   requireAdminOrInstructor,
+  requireStudent,
   requireSelfOrAdmin,
 } = require("../middleware/auth.middleware");
 const {
@@ -131,6 +135,43 @@ router.delete(
   studentController.deleteStudent
 );
 
+// POST /api/students/:id/installments/:installmentId/pay - A student pays one of their own installments
+router.post(
+  "/:id/installments/:installmentId/pay",
+  authenticateToken,
+  requireStudent,
+  requireSelfOrAdmin("id"),
+  paymentController.payInstallment
+);
+
+// POST /api/students/:id/enrollments/:enrollmentId/pay - A student pays the remaining fee of a course with no installment plan
+router.post(
+  "/:id/enrollments/:enrollmentId/pay",
+  authenticateToken,
+  requireStudent,
+  requireSelfOrAdmin("id"),
+  paymentController.payEnrollment
+);
+
+// POST /api/students/:id/payment-slips - A student uploads a bank slip for an installment or their course fee
+router.post(
+  "/:id/payment-slips",
+  authenticateToken,
+  requireStudent,
+  requireSelfOrAdmin("id"),
+  handleSlipUpload,
+  slipController.submit
+);
+
+// GET /api/students/:id/payment-slips - A student's own uploaded slips and their review status
+router.get(
+  "/:id/payment-slips",
+  authenticateToken,
+  requireStudent,
+  requireSelfOrAdmin("id"),
+  slipController.listMine
+);
+
 // POST /api/students/:id/batches/transfer - Transfer student to a different batch (ADMIN only)
 router.post(
   "/:id/batches/transfer",
@@ -154,6 +195,12 @@ router.get(
   "/:id/batches",
   authenticateToken,
   studentController.getStudentBatches
+);
+
+// GET /api/students/:id/courses - Get enrolled courses for a student
+router.get(
+  "/:id/courses",
+  studentController.getStudentEnrolledCourses
 );
 
 // PATCH /api/students/:id/batches/:batchId - Give/block LMS access or update status (ADMIN only)
