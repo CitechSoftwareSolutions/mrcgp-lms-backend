@@ -43,6 +43,92 @@ class PaymentController {
     }
   }
 
+  async getPaymentMethods(req, res, next) {
+    try {
+      const methods = await paymentService.getPaymentMethods();
+
+      return res.status(200).json({
+        status: "success",
+        data: methods,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getPaymentSummary(req, res, next) {
+    try {
+      const summary = await paymentService.getPaymentSummary(req.query);
+
+      return res.status(200).json({
+        status: "success",
+        data: summary,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getBatchSummary(req, res, next) {
+    try {
+      const { batches, meta } = await paymentService.getBatchSummary(req.query);
+
+      return res.status(200).json({
+        status: "success",
+        data: batches,
+        meta,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/students/:id/installments/:installmentId/pay
+   * A signed-in student starts paying one of their own installments.
+   */
+  async payInstallment(req, res, next) {
+    try {
+      const result = await paymentService.initiateInstallmentPayment({
+        studentId: req.params.id,
+        installmentId: req.params.installmentId,
+        requestingUser: req.user,
+      });
+
+      return res.status(201).json({
+        success: true,
+        status: "success",
+        message: result.message,
+        data: result.data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/students/:id/enrollments/:enrollmentId/pay
+   * A signed-in student pays the remaining fee of a course that has no installment plan.
+   */
+  async payEnrollment(req, res, next) {
+    try {
+      const result = await paymentService.initiateEnrollmentPayment({
+        studentId: req.params.id,
+        enrollmentId: req.params.enrollmentId,
+        requestingUser: req.user,
+      });
+
+      return res.status(201).json({
+        success: true,
+        status: "success",
+        message: result.message,
+        data: result.data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async setupInstallmentPlan(req, res, next) {
     try {
       const { enrollmentId } = req.params;

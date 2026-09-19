@@ -3,6 +3,7 @@ const prisma = require("../config/db");
 const studentRepository = require("../repositories/student.repository");
 const emailService = require("./email.service");
 const { createToken } = require("../middleware/auth.middleware");
+const { buildRegistrationPlan } = require("../utils/registrationPaymentPlan");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BCRYPT_SALT_ROUNDS = 10;
@@ -146,19 +147,52 @@ async function registerStudent(inputData) {
   };
 
   let enrollmentData = null;
+  let enrolledBatch = null;
   if (batchId && Number(batchId) > 0) {
     const existingBatch = await studentRepository.findBatchById(Number(batchId));
     if (existingBatch) {
       enrollmentData = { batchId: Number(batchId) };
+      enrolledBatch = existingBatch;
     }
   }
 
-  // 11. Create User and Student records atomically
-  const { user, student, enrollment } = await studentRepository.createStudentWithUser({
+  // 10b. The payment plan chosen on the form. It is checked here, before anything is
+  // written, and saved together with the enrollment below.
+  let paymentData = null;
+  let paymentPlanOutcome = null;
+  if (inputData.paymentPlan !== undefined && inputData.paymentPlan !== null) {
+    if (!enrolledBatch) {
+      paymentPlanOutcome = {
+        saved: false,
+        reason: "The student was not enrolled in a batch, and a payment plan belongs to an enrollment",
+      };
+    } else {
+      const plan = buildRegistrationPlan(inputData.paymentPlan, enrolledBatch.course.price);
+      if (plan) {
+        paymentData = { ...plan, courseId: enrolledBatch.courseId };
+      } else {
+        paymentPlanOutcome = { saved: false, reason: "This course has no fee, so there is nothing to bill" };
+      }
+    }
+  }
+
+  // 11. Create User, Student, enrollment and payment schedule atomically
+  const { user, student, enrollment, installmentCount } = await studentRepository.createStudentWithUser({
     userData,
     studentData,
     enrollmentData,
+    paymentData,
   });
+
+  if (paymentData) {
+    paymentPlanOutcome = {
+      saved: true,
+      planName: paymentData.planName,
+      installments: installmentCount,
+      totalAmount: paymentData.totalAmount,
+      firstDueDate: paymentData.installments[0].dueDate,
+    };
+  }
 
   // 12. Generate access token
   const tokenPayload = {
@@ -201,6 +235,7 @@ async function registerStudent(inputData) {
     },
     accessToken,
     emailDelivery,
+    ...(paymentPlanOutcome ? { paymentPlan: paymentPlanOutcome } : {}),
   };
 }
 
