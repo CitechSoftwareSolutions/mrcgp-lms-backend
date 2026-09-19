@@ -1,5 +1,85 @@
+const crypto = require("crypto");
 const paymentRepository = require("../repositories/payment.repository");
-const { BadRequestError, NotFoundError, ConflictError } = require("../utils/errors");
+const { getGateway } = require("./paymentGateway.service");
+const { ONLINE_PAYMENT_METHOD, PENDING_PAYMENT_TTL_MS } = require("../config/paymentConstants");
+const {
+  AppError,
+  BadRequestError,
+  NotFoundError,
+  ConflictError,
+  NotImplementedError,
+  BadGatewayError,
+} = require("../utils/errors");
+
+/** Methods offered in filters and forms even before anyone has used them */
+const STANDARD_PAYMENT_METHODS = ["Bank Transfer", "Card", "Cash", "Cheque", "Online"];
+
+const round2 = (n) => Math.round(n * 100) / 100;
+const toNumber = (v) => (v === null || v === undefined ? 0 : Number(v));
+
+/**
+ * A query-string value that must be a single string or number (not repeated)
+ */
+function ensureSingleString(val, paramName) {
+  if (val === undefined || val === null) return undefined;
+  if (Array.isArray(val)) {
+    throw new BadRequestError(`Query parameter '${paramName}' must be a single value, not an array`);
+  }
+  if (typeof val !== "string" && typeof val !== "number") {
+    throw new BadRequestError(`Query parameter '${paramName}' must be a string or a number`);
+  }
+  return String(val).trim();
+}
+
+/**
+ * A query-string value that must be a positive integer; undefined when absent or blank
+ */
+function ensureInteger(val, paramName) {
+  const strVal = ensureSingleString(val, paramName);
+  if (strVal === undefined || strVal === "") return undefined;
+  if (!/^\d+$/.test(strVal)) {
+    throw new BadRequestError(`Query parameter '${paramName}' must be a valid positive integer`);
+  }
+  const parsed = parseInt(strVal, 10);
+  if (parsed <= 0) {
+    throw new BadRequestError(`Query parameter '${paramName}' must be a positive integer greater than zero`);
+  }
+  return parsed;
+}
+
+/**
+ * An optional ISO date query value → Date (undefined when absent)
+ */
+function ensureDate(val, paramName) {
+  const strVal = ensureSingleString(val, paramName);
+  if (strVal === undefined || strVal === "") return undefined;
+  const date = new Date(strVal);
+  if (Number.isNaN(date.getTime())) {
+    throw new BadRequestError(`Invalid ${paramName} format. Use an ISO 8601 format (e.g. YYYY-MM-DD)`);
+  }
+  return date;
+}
+
+/** Overdue = flagged OVERDUE, or still UNPAID after its due date */
+function isOverdueInstallment(installment, now) {
+  return (
+    installment.status === "OVERDUE" ||
+    (installment.status === "UNPAID" && new Date(installment.dueDate) < now)
+  );
+}
+
+/** A route-parameter id that must be a positive integer */
+function parseId(val, label) {
+  const str = String(val ?? "").trim();
+  if (!/^\d+$/.test(str) || parseInt(str, 10) <= 0) {
+    throw new BadRequestError(`Invalid ${label}. ID must be a positive integer`);
+  }
+  return parseInt(str, 10);
+}
+
+function generateOnlineTransactionRef() {
+  return `ONL-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+}
 
 class PaymentService {
   async createPayment(paymentData) {
@@ -207,31 +287,6 @@ class PaymentService {
   }
 
   async getPayments(filters) {
-    // Helpers for parameter validation and extraction
-    const ensureSingleString = (val, paramName) => {
-      if (val === undefined || val === null) return undefined;
-      if (Array.isArray(val)) {
-        throw new BadRequestError(`Query parameter '${paramName}' must be a single value, not an array`);
-      }
-      if (typeof val !== 'string' && typeof val !== 'number') {
-        throw new BadRequestError(`Query parameter '${paramName}' must be a string or a number`);
-      }
-      return String(val).trim();
-    };
-
-    const ensureInteger = (val, paramName) => {
-      const strVal = ensureSingleString(val, paramName);
-      if (strVal === undefined) return undefined;
-      if (!/^\d+$/.test(strVal)) {
-        throw new BadRequestError(`Query parameter '${paramName}' must be a valid positive integer`);
-      }
-      const parsed = parseInt(strVal, 10);
-      if (parsed <= 0) {
-        throw new BadRequestError(`Query parameter '${paramName}' must be a positive integer greater than zero`);
-      }
-      return parsed;
-    };
-
     // Extract and validate pagination
     const pageVal = ensureInteger(filters.page, "page") ?? 1;
     const limitVal = ensureInteger(filters.limit, "limit") ?? 10;
@@ -361,7 +416,9 @@ class PaymentService {
         studentName: payment.enrollment.student?.user?.fullName || null,
         studentEmail: payment.enrollment.student?.user?.email || null,
         studentCode: payment.enrollment.student?.studentCode || null,
+        batchId: payment.enrollment.batchId ?? null,
         batchName: payment.enrollment.batch?.batchName || null,
+        courseId: payment.enrollment.batch?.courseId ?? null,
         courseName: payment.enrollment.batch?.course?.courseName || null,
       },
     }));
@@ -496,6 +553,385 @@ class PaymentService {
       amountDue: parseFloat(inst.amountDue),
       status: inst.status,
     }));
+  }
+
+  /**
+   * Payment methods for filters and forms: the standard list plus anything
+   * already recorded on a payment (merged case-insensitively).
+   * @returns {Promise<Array<{ value: string, label: string, count: number, isStandard: boolean }>>}
+   */
+  async getPaymentMethods() {
+    const groups = await paymentRepository.findPaymentMethodGroups();
+    const merged = new Map();
+
+    for (const label of STANDARD_PAYMENT_METHODS) {
+      merged.set(label.toLowerCase(), { value: label, label, count: 0, isStandard: true });
+    }
+
+    for (const group of groups) {
+      const raw = (group.paymentMethod || "").trim();
+      if (!raw) continue;
+      const count = group._count?._all ?? 0;
+      const existing = merged.get(raw.toLowerCase());
+      if (existing) {
+        existing.count += count;
+      } else {
+        merged.set(raw.toLowerCase(), { value: raw, label: raw, count, isStandard: false });
+      }
+    }
+
+    return Array.from(merged.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  /**
+   * Collected money plus upcoming and overdue installment totals as of now,
+   * optionally limited to one course and/or batch.
+   */
+  async getPaymentSummary(filters = {}) {
+    const courseId = ensureInteger(filters.courseId, "courseId");
+    const batchId = ensureInteger(filters.batchId, "batchId");
+    const now = new Date();
+
+    const { overdue, upcoming, collected } = await paymentRepository.getFinancialSnapshot({
+      courseId,
+      batchId,
+      now,
+    });
+
+    return {
+      scope: { courseId: courseId ?? null, batchId: batchId ?? null },
+      asOf: now.toISOString(),
+      collected: { amount: round2(toNumber(collected._sum.amount)), count: collected._count._all },
+      upcoming: { amount: round2(toNumber(upcoming._sum.amountDue)), count: upcoming._count._all },
+      overdue: { amount: round2(toNumber(overdue._sum.amountDue)), count: overdue._count._all },
+    };
+  }
+
+  /**
+   * One financial row per batch: enrolled students, money collected (optionally
+   * within a paid-at window) and the upcoming / overdue installments as of now.
+   */
+  async getBatchSummary(filters = {}) {
+    const courseId = ensureInteger(filters.courseId, "courseId");
+    const startDate = ensureDate(filters.startDate, "startDate");
+    const endDate = ensureDate(filters.endDate, "endDate");
+    const now = new Date();
+
+    const batches = await paymentRepository.findBatchFinancialRows({ courseId, startDate, endDate });
+
+    const rows = batches.map((batch) => {
+      const row = {
+        batchId: batch.batchId,
+        batchName: batch.batchName,
+        batchType: batch.batchType,
+        batchStatus: batch.status,
+        courseId: batch.courseId,
+        courseName: batch.course?.courseName || null,
+        enrolledStudents: batch.enrollments.length,
+        collectedAmount: 0,
+        successfulPayments: 0,
+        pendingPayments: 0,
+        failedPayments: 0,
+        discountAmount: 0,
+        upcomingAmount: 0,
+        upcomingCount: 0,
+        overdueAmount: 0,
+        overdueCount: 0,
+        studentsOverdue: 0,
+      };
+
+      for (const enrollment of batch.enrollments) {
+        for (const payment of enrollment.payments) {
+          if (payment.status === "SUCCESS") {
+            row.collectedAmount += toNumber(payment.amount);
+            row.discountAmount += toNumber(payment.discountAmount);
+            row.successfulPayments += 1;
+          } else if (payment.status === "PENDING") {
+            row.pendingPayments += 1;
+          } else if (payment.status === "FAILED") {
+            row.failedPayments += 1;
+          }
+        }
+
+        let hasOverdue = false;
+        for (const installment of enrollment.paymentInstallments) {
+          if (installment.status === "PAID") continue;
+          if (isOverdueInstallment(installment, now)) {
+            row.overdueAmount += toNumber(installment.amountDue);
+            row.overdueCount += 1;
+            hasOverdue = true;
+          } else {
+            row.upcomingAmount += toNumber(installment.amountDue);
+            row.upcomingCount += 1;
+          }
+        }
+        if (hasOverdue) row.studentsOverdue += 1;
+      }
+
+      row.collectedAmount = round2(row.collectedAmount);
+      row.discountAmount = round2(row.discountAmount);
+      row.upcomingAmount = round2(row.upcomingAmount);
+      row.overdueAmount = round2(row.overdueAmount);
+      return row;
+    });
+
+    return {
+      batches: rows,
+      meta: {
+        asOf: now.toISOString(),
+        courseId: courseId ?? null,
+        startDate: startDate ? startDate.toISOString() : null,
+        endDate: endDate ? endDate.toISOString() : null,
+      },
+    };
+  }
+
+  /**
+   * Begin paying one installment on behalf of a student.
+   *
+   * The amount always comes from the installment, never from the request. A
+   * PENDING payment is attached to the installment first; the installment only
+   * becomes PAID when the gateway reports success (settlePayment). With no
+   * gateway configured nothing is written and a 501 is returned.
+   *
+   * @param {{ studentId: string|number, installmentId: string|number, requestingUser: object }} input
+   * @returns {Promise<{ message: string, data: object }>}
+   */
+  async initiateInstallmentPayment({ studentId, installmentId, requestingUser }) {
+    const targetStudentId = parseId(studentId, "student ID");
+    const targetInstallmentId = parseId(installmentId, "installment ID");
+
+    // Route middleware already enforces this; kept here so the service is safe on its own
+    if (
+      !requestingUser ||
+      requestingUser.role !== "STUDENT" ||
+      requestingUser.studentId !== targetStudentId
+    ) {
+      throw new AppError("Access denied: you can only pay your own installments", 403);
+    }
+
+    const installment = await paymentRepository.findInstallmentForPayment(targetInstallmentId);
+    // A missing installment and someone else's installment look identical on purpose
+    if (!installment || installment.enrollment.studentId !== targetStudentId) {
+      throw new NotFoundError("Installment not found");
+    }
+    if (installment.status === "PAID") {
+      throw new ConflictError("This installment has already been paid");
+    }
+
+    const gateway = getGateway();
+    if (!gateway) {
+      throw new NotImplementedError(
+        "Online payment is not enabled yet. Please contact the administration to settle this installment."
+      );
+    }
+
+    // Deal with a payment that is already attached to this installment
+    const attached = installment.payment;
+    if (attached) {
+      if (attached.status === "SUCCESS") {
+        throw new ConflictError("This installment has already been paid");
+      }
+      if (attached.status === "PENDING") {
+        // A pending bank slip waits for an admin, however long that takes
+        if (attached.paymentMethod !== ONLINE_PAYMENT_METHOD) {
+          throw new ConflictError("A bank slip for this installment is already awaiting approval.");
+        }
+        const ageMs = Date.now() - new Date(attached.paidAt).getTime();
+        if (ageMs < PENDING_PAYMENT_TTL_MS) {
+          throw new ConflictError(
+            "A payment for this installment is already in progress. Please wait a few minutes and try again."
+          );
+        }
+        // Abandoned checkout: close it so the installment can be paid again
+        await paymentRepository.settlePendingPayment(attached.paymentId, "FAILED");
+      }
+      await paymentRepository.releaseInstallment(targetInstallmentId);
+    }
+
+    const amount = round2(toNumber(installment.amountDue));
+    if (!(amount > 0)) {
+      throw new BadRequestError("This installment has no amount to pay");
+    }
+
+    const payment = await paymentRepository.createPendingInstallmentPayment({
+      enrollmentId: installment.enrollmentId,
+      installmentId: targetInstallmentId,
+      amount,
+      paymentMethod: ONLINE_PAYMENT_METHOD,
+      transactionRef: generateOnlineTransactionRef(),
+    });
+
+    const courseName = installment.enrollment.batch?.course?.courseName || "Course";
+    return this.runCheckout({
+      gateway,
+      payment,
+      studentId: targetStudentId,
+      description: `${courseName} - installment ${installment.installmentNo}`,
+      context: { installment: { installmentId: targetInstallmentId, installmentNo: installment.installmentNo } },
+      extraData: { installmentId: targetInstallmentId },
+    });
+  }
+
+  /**
+   * Begin paying the remaining course fee for an enrollment that has NO
+   * installment plan. (With a plan, students pay installment by installment.)
+   *
+   * The balance is worked out here: course fee minus successful payments.
+   * Nothing is written when no gateway is configured.
+   *
+   * @param {{ studentId: string|number, enrollmentId: string|number, requestingUser: object }} input
+   * @returns {Promise<{ message: string, data: object }>}
+   */
+  async initiateEnrollmentPayment({ studentId, enrollmentId, requestingUser }) {
+    const targetStudentId = parseId(studentId, "student ID");
+    const targetEnrollmentId = parseId(enrollmentId, "enrollment ID");
+
+    if (
+      !requestingUser ||
+      requestingUser.role !== "STUDENT" ||
+      requestingUser.studentId !== targetStudentId
+    ) {
+      throw new AppError("Access denied: you can only pay for your own courses", 403);
+    }
+
+    const enrollment = await paymentRepository.findEnrollmentForPayment(targetEnrollmentId);
+    // A missing enrollment and someone else's enrollment look identical on purpose
+    if (!enrollment || enrollment.studentId !== targetStudentId) {
+      throw new NotFoundError("Enrollment not found");
+    }
+    if (enrollment.paymentInstallments.length > 0) {
+      throw new ConflictError("This course has an installment plan. Please pay it one installment at a time.");
+    }
+
+    const price = round2(toNumber(enrollment.batch?.course?.price));
+    if (!(price > 0)) {
+      throw new BadRequestError("This course has no fee to pay");
+    }
+    const paid = round2(
+      enrollment.payments.filter((p) => p.status === "SUCCESS").reduce((sum, p) => sum + toNumber(p.amount), 0)
+    );
+    const balance = round2(price - paid);
+    if (!(balance > 0)) {
+      throw new ConflictError("This course has already been paid in full");
+    }
+
+    const gateway = getGateway();
+    if (!gateway) {
+      throw new NotImplementedError(
+        "Online payment is not enabled yet. Please contact the administration to settle your course fee."
+      );
+    }
+
+    // Close abandoned attempts; a recent one blocks a second attempt
+    const pendingSince = new Date(Date.now() - PENDING_PAYMENT_TTL_MS);
+    for (const attempt of enrollment.payments) {
+      if (attempt.status !== "PENDING") continue;
+      // A pending bank slip waits for an admin, however long that takes
+      if (attempt.paymentMethod !== ONLINE_PAYMENT_METHOD) {
+        throw new ConflictError("A bank slip for this course is already awaiting approval.");
+      }
+      if (new Date(attempt.paidAt) >= pendingSince) {
+        throw new ConflictError(
+          "A payment for this course is already in progress. Please wait a few minutes and try again."
+        );
+      }
+      await paymentRepository.settlePendingPayment(attempt.paymentId, "FAILED");
+    }
+
+    const payment = await paymentRepository.createPendingEnrollmentPayment({
+      enrollmentId: targetEnrollmentId,
+      amount: balance,
+      paymentMethod: ONLINE_PAYMENT_METHOD,
+      transactionRef: generateOnlineTransactionRef(),
+      pendingSince,
+    });
+
+    const courseName = enrollment.batch?.course?.courseName || "Course";
+    return this.runCheckout({
+      gateway,
+      payment,
+      studentId: targetStudentId,
+      description: `${courseName} - course fee balance`,
+      context: { enrollment: { enrollmentId: targetEnrollmentId } },
+      extraData: { enrollmentId: targetEnrollmentId },
+    });
+  }
+
+  /**
+   * Shared tail of every online payment: ask the gateway, then either hand
+   * back its hosted checkout page (payment stays PENDING) or settle at once.
+   * A gateway failure or an unusable answer closes the payment as FAILED so the
+   * student can try again.
+   * @private
+   */
+  async runCheckout({ gateway, payment, studentId, description, context, extraData }) {
+    let checkout;
+    try {
+      checkout = await gateway.createCheckout({
+        payment: {
+          paymentId: payment.paymentId,
+          transactionRef: payment.transactionRef,
+          amount: Number(payment.amount),
+        },
+        student: { studentId },
+        description,
+        ...context,
+      });
+    } catch (error) {
+      console.error(`[PaymentGateway:${gateway.name}] createCheckout failed:`, error.message);
+      await paymentRepository.settlePendingPayment(payment.paymentId, "FAILED");
+      throw new BadGatewayError("The payment provider could not be reached. Please try again shortly.");
+    }
+
+    const base = {
+      paymentId: payment.paymentId,
+      transactionRef: payment.transactionRef,
+      amount: Number(payment.amount),
+      ...extraData,
+    };
+
+    if (checkout && checkout.checkoutUrl) {
+      return {
+        message: "Continue to the payment page to complete your payment.",
+        data: { ...base, status: "PENDING", completed: false, checkoutUrl: checkout.checkoutUrl },
+      };
+    }
+
+    if (checkout && (checkout.settled === "SUCCESS" || checkout.settled === "FAILED")) {
+      const settled = await this.settlePayment(payment.paymentId, checkout.settled);
+      if (settled.status === "SUCCESS") {
+        return {
+          message:
+            gateway.name === "sandbox"
+              ? "Payment received (sandbox test mode)."
+              : "Payment received. Thank you!",
+          data: { ...base, status: "SUCCESS", completed: true },
+        };
+      }
+      throw new BadRequestError("The payment was declined. Please try again.");
+    }
+
+    await paymentRepository.settlePendingPayment(payment.paymentId, "FAILED");
+    throw new BadGatewayError("The payment provider returned an unexpected response.");
+  }
+
+  /**
+   * Record the final outcome of a PENDING online payment. Safe to call twice.
+   * This is the entry point a gateway webhook should use after verifying the
+   * provider's signature.
+   * @param {number} paymentId
+   * @param {"SUCCESS"|"FAILED"} outcome
+   */
+  async settlePayment(paymentId, outcome) {
+    if (outcome !== "SUCCESS" && outcome !== "FAILED") {
+      throw new BadRequestError("Outcome must be SUCCESS or FAILED");
+    }
+    const payment = await paymentRepository.settlePendingPayment(paymentId, outcome);
+    if (!payment) {
+      throw new NotFoundError(`Payment with ID ${paymentId} not found`);
+    }
+    return payment;
   }
 }
 

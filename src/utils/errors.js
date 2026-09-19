@@ -27,9 +27,44 @@ class ConflictError extends AppError {
   }
 }
 
+class ForbiddenError extends AppError {
+  constructor(message = "Forbidden") {
+    super(message, 403);
+  }
+}
+
+class UnsupportedMediaTypeError extends AppError {
+  constructor(message = "Unsupported Media Type") {
+    super(message, 415);
+  }
+}
+
+class ServiceUnavailableError extends AppError {
+  constructor(message = "Service Unavailable") {
+    super(message, 503);
+  }
+}
+
+class NotImplementedError extends AppError {
+  constructor(message = "Not Implemented") {
+    super(message, 501);
+  }
+}
+
+class BadGatewayError extends AppError {
+  constructor(message = "Bad Gateway") {
+    super(message, 502);
+  }
+}
+
 module.exports = {
   AppError,
   BadRequestError,
   NotFoundError,
   ConflictError,
+  ForbiddenError,
+  UnsupportedMediaTypeError,
+  ServiceUnavailableError,
+  NotImplementedError,
+  BadGatewayError,
 };

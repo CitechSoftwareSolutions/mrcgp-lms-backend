@@ -27,9 +27,11 @@ async function findStudentByCode(studentCode) {
  * @param {object} params
  * @param {object} params.userData
  * @param {object} params.studentData
- * @returns {Promise<{user: object, student: object}>}
+ * @param {object} [params.enrollmentData]
+ * @param {object} [params.paymentData] plan and installments to bill for the enrollment (needs enrollmentData)
+ * @returns {Promise<{user: object, student: object, enrollment: object|null, installmentCount: number}>}
  */
-async function createStudentWithUser({ userData, studentData, enrollmentData }) {
+async function createStudentWithUser({ userData, studentData, enrollmentData, paymentData }) {
   return await prisma.$transaction(
     async (tx) => {
       const user = await tx.user.create({
@@ -55,7 +57,36 @@ async function createStudentWithUser({ userData, studentData, enrollmentData }) 
         });
       }
 
-      return { user, student, enrollment };
+      // Saved with the enrollment, so a student is never left half registered
+      let installmentCount = 0;
+      if (enrollment && paymentData) {
+        const planFields = {
+          courseId: paymentData.courseId,
+          planName: paymentData.planName,
+          totalAmount: paymentData.totalAmount,
+          numInstallments: paymentData.installments.length,
+          status: "ACTIVE",
+        };
+        // The plan is only a label for a course fee split into N parts (each student's own
+        // amounts and dates live on the installments), so identical plans are shared
+        const plan =
+          (await tx.paymentPlan.findFirst({ where: planFields, orderBy: { planId: "asc" } })) ||
+          (await tx.paymentPlan.create({ data: planFields }));
+
+        const created = await tx.paymentInstallment.createMany({
+          data: paymentData.installments.map((installment) => ({
+            enrollmentId: enrollment.enrollmentId,
+            planId: plan.planId,
+            installmentNo: installment.installmentNo,
+            dueDate: installment.dueDate,
+            amountDue: installment.amountDue,
+            status: "UNPAID",
+          })),
+        });
+        installmentCount = created.count;
+      }
+
+      return { user, student, enrollment, installmentCount };
     },
     { maxWait: 10000, timeout: 20000 }
   );
@@ -342,6 +373,7 @@ async function findBatchById(batchId) {
         select: {
           courseId: true,
           courseName: true,
+          price: true,
           status: true,
         },
       },
