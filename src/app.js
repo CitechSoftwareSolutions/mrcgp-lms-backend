@@ -70,7 +70,7 @@ app.use((err, req, res, next) => {
 
   const statusCode = err.statusCode || err.status || 500;
   const status = err.status && typeof err.status === "string" ? err.status : (statusCode >= 500 ? "error" : "fail");
-  
+
   const response = {
     success: false,
     status,
@@ -91,4 +91,3 @@ app.use((err, req, res, next) => {
 });
 
 module.exports = app;
-
