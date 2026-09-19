@@ -59,12 +59,13 @@ async function createMaterial(req, res, next) {
  */
 async function getMaterials(req, res, next) {
   try {
-    const materials = await materialService.getMaterials(req.query);
+    const { materials, pagination } = await materialService.getMaterials(req.query);
 
     return res.status(200).json({
       success: true,
       message: "Materials retrieved successfully",
       data: materials,
+      pagination,
     });
   } catch (error) {
     if (error.statusCode) {

@@ -78,36 +78,45 @@ async function createMaterial(materialData) {
  * @param {object} options
  * @param {object} [options.where]
  * @param {object} [options.orderBy]
- * @returns {Promise<Array<object>>}
+ * @param {number} [options.skip]
+ * @param {number} [options.take]
+ * @returns {Promise<{ total: number, materials: Array<object> }>}
  */
-async function getMaterials({ where = {}, orderBy = { uploadedAt: "desc" } } = {}) {
-  return await prisma.lectureMaterial.findMany({
-    where,
-    orderBy,
-    include: {
-      module: {
-        select: {
-          moduleId: true,
-          moduleName: true,
-          courseId: true,
+async function getMaterials({ where = {}, orderBy = { uploadedAt: "desc" }, skip, take } = {}) {
+  const [total, materials] = await Promise.all([
+    prisma.lectureMaterial.count({ where }),
+    prisma.lectureMaterial.findMany({
+      where,
+      orderBy,
+      ...(skip !== undefined && { skip }),
+      ...(take !== undefined && { take }),
+      include: {
+        module: {
+          select: {
+            moduleId: true,
+            moduleName: true,
+            courseId: true,
+          },
+        },
+        batch: {
+          select: {
+            batchId: true,
+            batchName: true,
+            courseId: true,
+          },
+        },
+        uploader: {
+          select: {
+            userId: true,
+            fullName: true,
+            email: true,
+          },
         },
       },
-      batch: {
-        select: {
-          batchId: true,
-          batchName: true,
-          courseId: true,
-        },
-      },
-      uploader: {
-        select: {
-          userId: true,
-          fullName: true,
-          email: true,
-        },
-      },
-    },
-  });
+    }),
+  ]);
+
+  return { total, materials };
 }
 
 /**
