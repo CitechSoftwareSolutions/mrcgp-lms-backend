@@ -319,6 +319,8 @@ const ALLOWED_SORT_ORDERS = ["asc", "desc"];
  */
 async function getMaterials(queryParams = {}) {
   const {
+    page,
+    limit,
     search,
     moduleId,
     batchId,
@@ -333,6 +335,54 @@ async function getMaterials(queryParams = {}) {
     sortBy,
     sortOrder,
   } = queryParams;
+
+  // Validate pagination parameters
+  let normalizedPage = 1;
+  if (page !== undefined && page !== null) {
+    if (typeof page !== "number" && typeof page !== "string") {
+      const error = new Error("Invalid page parameter. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (typeof page === "string" && page.trim() === "") {
+      const error = new Error("Invalid page parameter. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    const num = Number(page);
+    if (!Number.isInteger(num) || num <= 0) {
+      const error = new Error("Invalid page parameter. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedPage = num;
+  }
+
+  let normalizedLimit = 20;
+  if (limit !== undefined && limit !== null) {
+    if (typeof limit !== "number" && typeof limit !== "string") {
+      const error = new Error("Invalid limit parameter. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (typeof limit === "string" && limit.trim() === "") {
+      const error = new Error("Invalid limit parameter. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    const num = Number(limit);
+    if (!Number.isInteger(num) || num <= 0) {
+      const error = new Error("Invalid limit parameter. Must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (num > 100) {
+      const error = new Error("Invalid limit parameter. Maximum allowed limit is 100");
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedLimit = num;
+  }
 
   const where = {};
 
@@ -533,7 +583,27 @@ async function getMaterials(queryParams = {}) {
     [normalizedSortBy]: normalizedSortOrder,
   };
 
-  return await materialRepository.getMaterials({ where, orderBy });
+  const skip = (normalizedPage - 1) * normalizedLimit;
+  const take = normalizedLimit;
+
+  const { total, materials } = await materialRepository.getMaterials({
+    where,
+    orderBy,
+    skip,
+    take,
+  });
+
+  const totalPages = Math.ceil(total / normalizedLimit) || 0;
+
+  return {
+    materials,
+    pagination: {
+      page: normalizedPage,
+      limit: normalizedLimit,
+      total,
+      totalPages,
+    },
+  };
 }
 
 /**

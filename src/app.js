@@ -19,6 +19,8 @@ const analyticsRoutes = require("./routes/analytics.routes");
 const adminRoutes = require("./routes/admin.route");
 const sessionRoutes = require("./routes/session.route");
 const examRoutes = require("./routes/exam.route");
+const coursesRoutes = require("./routes/courses.routes");
+const batchesRoutes = require("./routes/batches.routes");
 
 const app = express();
 
@@ -51,6 +53,8 @@ app.use("/api", studentMockExamsRoutes);
 app.use("/api", analyticsRoutes);
 app.use("/api", coursesRoutes);
 app.use("/api/batches-list", batchesRoutes);
+app.use("/api/sessions", sessionRoutes);
+app.use("/api/exams", examRoutes);
 
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {
@@ -83,8 +87,6 @@ app.use((err, req, res, next) => {
 
   res.status(statusCode).json(response);
 });
-app.use("/api/sessions", sessionRoutes);
-app.use("/api/exams", examRoutes);
 
 module.exports = app;
 
