@@ -1,9 +1,13 @@
 const prisma = require("../config/db");
 const { verifyToken } = require("../middleware/auth.middleware");
 
-function resolveStudentIdFromReq(req) {
+async function resolveStudentFromReq(req) {
   if (req.query?.student_id && !isNaN(Number(req.query.student_id))) {
-    return Number(req.query.student_id);
+    const student = await prisma.student.findUnique({
+      where: { studentId: Number(req.query.student_id) },
+      include: { user: true },
+    });
+    if (student) return student;
   }
   const authHeader = req.headers?.authorization || req.headers?.Authorization;
   if (authHeader && typeof authHeader === "string") {
@@ -11,15 +15,33 @@ function resolveStudentIdFromReq(req) {
     if (parts.length === 2 && parts[0].toLowerCase() === "bearer") {
       const decoded = verifyToken(parts[1]);
       if (decoded?.studentId) {
-        return Number(decoded.studentId);
+        const student = await prisma.student.findUnique({
+          where: { studentId: Number(decoded.studentId) },
+          include: { user: true },
+        });
+        if (student) return student;
+      }
+      if (decoded?.userId) {
+        const student = await prisma.student.findUnique({
+          where: { userId: Number(decoded.userId) },
+          include: { user: true },
+        });
+        if (student) return student;
       }
     }
   }
-  return null;
+  return await prisma.student.findFirst({ include: { user: true } });
+}
+
+function formatDuration(seconds) {
+  if (!seconds || seconds <= 0) return "0:00";
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
 }
 
 /**
- * GET /api/students/recordings
+ * GET /api/students/recordings or /api/student-portal/recordings
  * Fetch lecture recordings for student dashboard ("Learn")
  */
 async function getStudentRecordings(req, res) {
@@ -27,17 +49,8 @@ async function getStudentRecordings(req, res) {
     const moduleIdInput = req.query.module_id;
     const search = req.query.search;
 
-    // Resolve valid studentId
-    let studentId = resolveStudentIdFromReq(req) || 1;
-    let student = await prisma.student.findUnique({
-      where: { studentId },
-      include: { user: true },
-    });
-
-    if (!student) {
-      student = await prisma.student.findFirst({ include: { user: true } });
-      if (student) studentId = student.studentId;
-    }
+    const student = await resolveStudentFromReq(req);
+    const studentId = student?.studentId || null;
 
     // Build filter
     const where = {
@@ -72,9 +85,9 @@ async function getStudentRecordings(req, res) {
       },
     });
 
-    const formattedRecordings = materials.map((m, index) => {
+    const formattedRecordings = materials.map((m) => {
       const prog = m.materialProgress && m.materialProgress.length > 0 ? m.materialProgress[0] : null;
-      const durationSecs = m.durationSecs || 2700;
+      const durationSecs = m.durationSecs || 0;
       const watchedSecs = prog ? prog.watchedSecs || 0 : 0;
       const isCompleted = prog ? prog.isCompleted : false;
 
@@ -85,11 +98,7 @@ async function getStudentRecordings(req, res) {
         watchedPct = Math.min(99, Math.round((watchedSecs / durationSecs) * 100));
       }
 
-      const durationMins = Math.round(durationSecs / 60);
-      const durationLabel = `${durationMins}:00`;
-
-      // Mock lock status for 3rd card demonstration if requested or uncompleted prerequisite
-      const isLocked = index > 4;
+      const durationLabel = formatDuration(durationSecs);
 
       return {
         material_id: m.materialId,
@@ -100,23 +109,27 @@ async function getStudentRecordings(req, res) {
         duration_secs: durationSecs,
         duration_label: durationLabel,
         module_id: m.moduleId,
-        module_name: m.module ? m.module.moduleName : "Module 04",
-        course_name: m.module?.course ? m.module.course.courseName : "Cardiovascular Medicine",
-        category: m.module ? m.module.moduleName.split(":")[1]?.trim() || "Cardiovascular" : "Cardiovascular",
+        module_name: m.module?.moduleName || "",
+        course_name: m.module?.course?.courseName || "",
+        category: m.module?.moduleName
+          ? m.module.moduleName.includes(":")
+            ? m.module.moduleName.split(":")[1].trim()
+            : m.module.moduleName
+          : "General",
         watched_pct: watchedPct,
         watched_secs: watchedSecs,
         is_completed: isCompleted,
-        is_locked: isLocked,
+        is_locked: false,
       };
     });
 
     return res.json({
       success: true,
       data: {
-        student_name: student?.user?.fullName || "Nethmi Perera",
-        student_code: student?.studentCode || "2026-MED-042",
-        student_id: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : "2026-MED-042"),
-        phone_number: student?.user?.phone || student?.guardianPhone || "+44 7700 900077",
+        student_name: student?.user?.fullName || "",
+        student_code: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : ""),
+        student_id: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : ""),
+        phone_number: student?.user?.phone || student?.guardianPhone || "",
         recordings: formattedRecordings,
       },
     });
@@ -127,7 +140,7 @@ async function getStudentRecordings(req, res) {
 }
 
 /**
- * GET /api/students/recordings/:id
+ * GET /api/students/recordings/:id or /api/student-portal/recordings/:id
  * Get single recording details for high restricted secure player
  */
 async function getStudentRecordingById(req, res) {
@@ -138,16 +151,8 @@ async function getStudentRecordingById(req, res) {
       return res.status(400).json({ success: false, message: "Invalid recording ID" });
     }
 
-    let studentId = resolveStudentIdFromReq(req) || 1;
-    let student = await prisma.student.findUnique({
-      where: { studentId },
-      include: { user: true },
-    });
-
-    if (!student) {
-      student = await prisma.student.findFirst({ include: { user: true } });
-      if (student) studentId = student.studentId;
-    }
+    const student = await resolveStudentFromReq(req);
+    const studentId = student?.studentId || null;
 
     const material = await prisma.lectureMaterial.findUnique({
       where: { materialId },
@@ -187,12 +192,12 @@ async function getStudentRecordingById(req, res) {
 
     const formattedModuleRecordings = moduleRecordings.map((m) => {
       const mProg = m.materialProgress && m.materialProgress.length > 0 ? m.materialProgress[0] : null;
-      const durationMins = m.durationSecs ? Math.round(m.durationSecs / 60) : 35;
+      const durationLabel = formatDuration(m.durationSecs || 0);
       return {
         material_id: m.materialId,
         title: m.title,
         thumbnail_url: m.thumbnailUrl,
-        duration_label: `${durationMins}:00`,
+        duration_label: durationLabel,
         is_completed: mProg ? mProg.isCompleted : false,
         is_active: m.materialId === materialId,
       };
@@ -207,26 +212,29 @@ async function getStudentRecordingById(req, res) {
           material_id: material.materialId,
           title: material.title,
           description: material.description,
-          file_url: material.fileUrl || "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+          file_url: material.fileUrl || "",
           thumbnail_url: material.thumbnailUrl,
-          duration_secs: material.durationSecs || 2700,
+          duration_secs: material.durationSecs || 0,
           module_id: material.moduleId,
-          module_name: material.module ? material.module.moduleName : "Module 04: Cardiovascular Medicine",
-          course_name: material.module?.course ? material.module.course.courseName : "Cardiovascular Medicine",
+          module_name: material.module?.moduleName || "",
+          course_name: material.module?.course?.courseName || "",
           watched_secs: prog ? prog.watchedSecs || 0 : 0,
           is_completed: prog ? prog.isCompleted : false,
         },
         watermark: {
-          student_name: student?.user?.fullName || "Nethmi Perera",
-          student_code: student?.studentCode || "2026-MED-042",
-          student_id: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : "2026-MED-042"),
-          phone_number: student?.user?.phone || student?.guardianPhone || "+44 7700 900077",
+          student_name: student?.user?.fullName || "",
+          student_code: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : ""),
+          student_id: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : ""),
+          phone_number: student?.user?.phone || student?.guardianPhone || "",
         },
         module_sidebar: {
           recordings: formattedModuleRecordings,
           total_count: formattedModuleRecordings.length,
           completed_count: completedCount,
-          progress_pct: formattedModuleRecordings.length > 0 ? Math.round((completedCount / formattedModuleRecordings.length) * 100) : 0,
+          progress_pct:
+            formattedModuleRecordings.length > 0
+              ? Math.round((completedCount / formattedModuleRecordings.length) * 100)
+              : 0,
         },
       },
     });
@@ -237,33 +245,32 @@ async function getStudentRecordingById(req, res) {
 }
 
 /**
- * POST /api/students/recordings/:id/progress
+ * POST /api/students/recordings/:id/progress or /api/student-portal/recordings/:id/progress
  * Update student watch progress
  */
 async function saveStudentRecordingProgress(req, res) {
   try {
     const materialId = Number(req.params.id);
-    const { student_id = 1, watched_secs = 0, is_completed = false } = req.body;
+    const { student_id, watched_secs = 0, is_completed = false } = req.body;
 
     if (isNaN(materialId)) {
       return res.status(400).json({ success: false, message: "Invalid recording ID" });
     }
 
-    let studentId = Number(student_id) || 1;
-    let student = await prisma.student.findUnique({ where: { studentId } });
-    if (!student) {
-      student = await prisma.student.findFirst();
-      if (student) studentId = student.studentId;
+    let targetStudentId = Number(student_id);
+    if (!targetStudentId) {
+      const student = await resolveStudentFromReq(req);
+      targetStudentId = student?.studentId;
     }
 
-    if (!studentId) {
+    if (!targetStudentId) {
       return res.status(400).json({ success: false, message: "No valid student found" });
     }
 
     const progressRecord = await prisma.materialProgress.upsert({
       where: {
         studentId_materialId: {
-          studentId: studentId,
+          studentId: targetStudentId,
           materialId: materialId,
         },
       },
@@ -272,7 +279,7 @@ async function saveStudentRecordingProgress(req, res) {
         isCompleted: Boolean(is_completed),
       },
       create: {
-        studentId: studentId,
+        studentId: targetStudentId,
         materialId: materialId,
         watchedSecs: Math.round(Number(watched_secs)),
         isCompleted: Boolean(is_completed),

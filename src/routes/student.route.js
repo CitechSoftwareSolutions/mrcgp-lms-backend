@@ -116,6 +116,12 @@ router.get(
   studentController.getStudentBatches
 );
 
+// GET /api/students/:id/courses - Get enrolled courses for a student
+router.get(
+  "/:id/courses",
+  studentController.getStudentEnrolledCourses
+);
+
 // PATCH /api/students/:id/batches/:batchId - Give/block LMS access or update status (ADMIN only)
 router.patch(
   "/:id/batches/:batchId",

@@ -1,9 +1,11 @@
 const express = require("express");
 const cors = require("cors");
 const courseRoutes = require("./routes/course.route");
+const coursesRoutes = require("./routes/courses.routes");
 const paymentRoute = require("./routes/payment.route");
 const discountRoute = require("./routes/discount.route");
 const batchRoutes = require("./routes/batch.route");
+const batchesRoutes = require("./routes/batches.routes");
 const materialRoutes = require("./routes/material.route");
 const studentRoutes = require("./routes/student.route");
 const authRoutes = require("./routes/auth.route");
@@ -51,6 +53,8 @@ app.use("/api", studentMockExamsRoutes);
 app.use("/api", analyticsRoutes);
 app.use("/api", coursesRoutes);
 app.use("/api/batches-list", batchesRoutes);
+app.use("/api/sessions", sessionRoutes);
+app.use("/api/exams", examRoutes);
 
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {
@@ -64,7 +68,7 @@ app.use((err, req, res, next) => {
 
   const statusCode = err.statusCode || err.status || 500;
   const status = err.status && typeof err.status === "string" ? err.status : (statusCode >= 500 ? "error" : "fail");
-  
+
   const response = {
     success: false,
     status,
@@ -83,8 +87,5 @@ app.use((err, req, res, next) => {
 
   res.status(statusCode).json(response);
 });
-app.use("/api/sessions", sessionRoutes);
-app.use("/api/exams", examRoutes);
 
 module.exports = app;
-
