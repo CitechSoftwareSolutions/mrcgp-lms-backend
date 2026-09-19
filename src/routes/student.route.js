@@ -31,6 +31,14 @@ router.post(
   studentController.bulkAssignStudentsToBatch
 );
 
+// GET /api/students/next-code - Get next sequential student registration ID (ADMIN only)
+router.get(
+  "/next-code",
+  authenticateToken,
+  requireAdmin,
+  studentController.getNextStudentCode
+);
+
 // GET /api/students - List, search, and filter students (ADMIN and INSTRUCTOR)
 router.get(
   "/",
@@ -58,6 +66,38 @@ router.post(
   "/notifications/mark-all-read",
   authenticateToken,
   studentController.markAllNotificationsRead
+);
+
+// POST /api/students/bulk-delete - Bulk delete students (ADMIN only)
+router.post(
+  "/bulk-delete",
+  authenticateToken,
+  requireAdmin,
+  studentController.bulkDeleteStudents
+);
+
+// DELETE /api/students/bulk - Bulk delete students (ADMIN only)
+router.delete(
+  "/bulk",
+  authenticateToken,
+  requireAdmin,
+  studentController.bulkDeleteStudents
+);
+
+// PATCH /api/students/bulk-status - Bulk update student status (ADMIN only)
+router.patch(
+  "/bulk-status",
+  authenticateToken,
+  requireAdmin,
+  studentController.bulkUpdateStudentStatus
+);
+
+// POST /api/students/bulk-status - Bulk update student status (ADMIN only)
+router.post(
+  "/bulk-status",
+  authenticateToken,
+  requireAdmin,
+  studentController.bulkUpdateStudentStatus
 );
 
 // GET /api/students/:id - Get student details by ID (ADMIN, INSTRUCTOR, or Self)
