@@ -10,7 +10,7 @@ const prisma = require("../config/db");
  * @param {Array<object>} [initialExams]
  * @returns {Promise<object>}
  */
-async function createCourseWithRelations(courseData, deliveryOptions = [], paymentOptions = [], initialBatchData = null, initialSessions = [], initialExams = []) {
+async function createCourseWithRelations(courseData, deliveryOptions = [], paymentOptions = [], initialBatchData = null, initialSessions = [], initialExams = [], initialModules = []) {
   return await prisma.$transaction(async (tx) => {
     // 1. Create course
     const course = await tx.course.create({
@@ -87,12 +87,31 @@ async function createCourseWithRelations(courseData, deliveryOptions = [], payme
       }
     }
 
+    // 6. Optionally create initial modules
+    if (initialModules && initialModules.length > 0) {
+      await tx.module.createMany({
+        data: initialModules.map((m, idx) => ({
+          courseId: course.courseId,
+          moduleName: m.moduleName,
+          moduleOrder: m.moduleOrder || idx + 1,
+          description: m.description || null,
+          status: m.status || "ACTIVE",
+          bannerImageUrl: m.bannerImageUrl || null,
+          curriculumText: m.curriculumText || null,
+          curriculumPdfUrl: m.curriculumPdfUrl || null,
+        })),
+      });
+    }
+
     // Retrieve the complete course with relations
     return await tx.course.findUnique({
       where: { courseId: course.courseId },
       include: {
         deliveryOptions: true,
         paymentOptions: true,
+        modules: {
+          orderBy: { moduleOrder: "asc" },
+        },
         batches: {
           include: {
             courseSessions: {
@@ -140,6 +159,9 @@ async function getCourses({ where = {}, orderBy = { createdAt: "desc" } } = {}) 
     include: {
       deliveryOptions: true,
       paymentOptions: true,
+      modules: {
+        orderBy: { moduleOrder: "asc" },
+      },
       batches: {
         select: {
           batchId: true,
@@ -151,11 +173,8 @@ async function getCourses({ where = {}, orderBy = { createdAt: "desc" } } = {}) 
           capacity: true,
         },
       },
-    },
-    include: {
-      batches: true,
       _count: {
-        select: { batches: true },
+        select: { batches: true, modules: true },
       },
     },
   });
@@ -186,14 +205,11 @@ async function getCourseById(courseId) {
       courseId: Number(courseId),
     },
     include: {
-      batches: true,
-      _count: {
-        select: { batches: true },
-      },
-    },
-    include: {
       deliveryOptions: true,
       paymentOptions: true,
+      modules: {
+        orderBy: { moduleOrder: "asc" },
+      },
       batches: {
         include: {
           courseSessions: {
@@ -205,7 +221,9 @@ async function getCourseById(courseId) {
         },
       },
       discountOffers: true,
-      modules: true,
+      _count: {
+        select: { batches: true, modules: true },
+      },
     },
   });
 }
@@ -320,6 +338,98 @@ async function getCourseWithDependencyCounts(courseId) {
   });
 }
 
+/**
+ * Get all modules for a course, ordered by moduleOrder
+ * @param {number} courseId
+ * @returns {Promise<Array>}
+ */
+async function getModulesByCourseId(courseId) {
+  return await prisma.module.findMany({
+    where: { courseId: Number(courseId) },
+    orderBy: { moduleOrder: "asc" },
+  });
+}
+
+/**
+ * Create a new module for a course
+ * @param {number} courseId
+ * @param {object} data
+ * @returns {Promise<object>}
+ */
+async function createModule(courseId, data) {
+  return await prisma.module.create({
+    data: {
+      courseId: Number(courseId),
+      moduleName: data.moduleName,
+      moduleOrder: data.moduleOrder,
+      description: data.description ?? null,
+      status: data.status || "ACTIVE",
+      bannerImageUrl: data.bannerImageUrl ?? null,
+      curriculumText: data.curriculumText ?? null,
+      curriculumPdfUrl: data.curriculumPdfUrl ?? null,
+    },
+  });
+}
+
+/**
+ * Update a module — verifies course ownership before updating
+ * @param {number} moduleId
+ * @param {number} courseId
+ * @param {object} data
+ * @returns {Promise<object>}
+ */
+async function updateModule(moduleId, courseId, data) {
+  // Verify the module belongs to this course
+  const existing = await prisma.module.findFirst({
+    where: { moduleId: Number(moduleId), courseId: Number(courseId) },
+  });
+  if (!existing) return null;
+
+  return await prisma.module.update({
+    where: { moduleId: Number(moduleId) },
+    data: {
+      ...(data.moduleName !== undefined && { moduleName: data.moduleName }),
+      ...(data.moduleOrder !== undefined && { moduleOrder: data.moduleOrder }),
+      ...(data.description !== undefined && { description: data.description }),
+      ...(data.status !== undefined && { status: data.status }),
+      ...(data.bannerImageUrl !== undefined && { bannerImageUrl: data.bannerImageUrl }),
+      ...(data.curriculumText !== undefined && { curriculumText: data.curriculumText }),
+      ...(data.curriculumPdfUrl !== undefined && { curriculumPdfUrl: data.curriculumPdfUrl }),
+    },
+  });
+}
+
+/**
+ * Delete a module — verifies course ownership
+ * @param {number} moduleId
+ * @param {number} courseId
+ * @returns {Promise<object|null>}
+ */
+async function deleteModule(moduleId, courseId) {
+  const existing = await prisma.module.findFirst({
+    where: { moduleId: Number(moduleId), courseId: Number(courseId) },
+  });
+  if (!existing) return null;
+
+  return await prisma.module.delete({
+    where: { moduleId: Number(moduleId) },
+  });
+}
+
+/**
+ * Get the next module order number for a course
+ * @param {number} courseId
+ * @returns {Promise<number>}
+ */
+async function getNextModuleOrder(courseId) {
+  const last = await prisma.module.findFirst({
+    where: { courseId: Number(courseId) },
+    orderBy: { moduleOrder: "desc" },
+    select: { moduleOrder: true },
+  });
+  return last ? last.moduleOrder + 1 : 1;
+}
+
 module.exports = {
   createCourse,
   createCourseWithRelations,
@@ -329,4 +439,9 @@ module.exports = {
   updateCourse,
   deleteCourse,
   getCourseWithDependencyCounts,
+  getModulesByCourseId,
+  createModule,
+  updateModule,
+  deleteModule,
+  getNextModuleOrder,
 };
