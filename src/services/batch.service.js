@@ -454,21 +454,33 @@ async function assignStudentToBatch(batchIdParam, inputData) {
     throw error;
   }
 
-  const { studentId, accessStatus, status } = inputData;
+  const { studentId, studentCode, accessStatus, status } = inputData;
 
-  // 3. Validate studentId
-  if (
+  // 3. Validate the student reference. Admins know students by their student code (e.g. STU-2026-0001),
+  // so that is what the assign form sends; the internal numeric studentId is still accepted.
+  const hasStudentCode = studentCode !== undefined && studentCode !== null && studentCode !== "";
+  let numericStudentId = null;
+  let normalizedStudentCode = null;
+  if (hasStudentCode) {
+    if (typeof studentCode !== "string" || studentCode.trim() === "") {
+      const error = new Error("Student ID must be text such as STU-2026-0001");
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedStudentCode = studentCode.trim();
+  } else if (
     studentId === undefined ||
     studentId === null ||
     studentId === "" ||
     !Number.isInteger(Number(studentId)) ||
     Number(studentId) <= 0
   ) {
-    const error = new Error("Student ID is required and must be a positive integer");
+    const error = new Error("Student ID is required");
     error.statusCode = 400;
     throw error;
+  } else {
+    numericStudentId = Number(studentId);
   }
-  const numericStudentId = Number(studentId);
 
   // 4. Validate accessStatus
   let normalizedAccessStatus = "OPEN";
@@ -513,12 +525,15 @@ async function assignStudentToBatch(batchIdParam, inputData) {
   }
 
   // 7. Verify Student exists and associated user has STUDENT role
-  const student = await batchRepository.getStudentById(numericStudentId);
+  const student = normalizedStudentCode
+    ? await batchRepository.getStudentByCode(normalizedStudentCode)
+    : await batchRepository.getStudentById(numericStudentId);
   if (!student) {
     const error = new Error("Student not found");
     error.statusCode = 404;
     throw error;
   }
+  numericStudentId = student.studentId;
 
   if (!student.user || student.user.role !== "STUDENT") {
     const error = new Error("Selected user is not a student");

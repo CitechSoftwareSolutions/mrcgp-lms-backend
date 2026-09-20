@@ -319,6 +319,7 @@ async function getStudents(queryParams = {}) {
     search,
     status,
     batchId,
+    excludeBatchId,
     courseId,
     page = 1,
     limit = 10,
@@ -373,6 +374,18 @@ async function getStudents(queryParams = {}) {
         batchId: parsedBatchId,
       },
     };
+  }
+
+  // Students NOT yet in this batch (the "assign student to batch" picker). A student can be enrolled in a
+  // batch only once, whatever the status of that enrollment, so any enrollment row for the batch rules them out.
+  if (excludeBatchId !== undefined && excludeBatchId !== null && excludeBatchId !== "") {
+    const parsedExcludeBatchId = parseInt(excludeBatchId, 10);
+    if (isNaN(parsedExcludeBatchId) || parsedExcludeBatchId <= 0) {
+      const error = new Error("excludeBatchId must be a valid positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.AND = [...(where.AND || []), { enrollments: { none: { batchId: parsedExcludeBatchId } } }];
   }
 
   // Course ID filter
