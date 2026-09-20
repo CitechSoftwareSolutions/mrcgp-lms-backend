@@ -1,13 +1,14 @@
 const express = require("express");
 const router = express.Router();
+const { authenticateToken } = require("../middleware/auth.middleware");
 const {
   getStudentRecordings,
   getStudentRecordingById,
   saveStudentRecordingProgress,
 } = require("../controllers/studentRecordings.controller");
 
-router.get("/recordings", getStudentRecordings);
-router.get("/recordings/:id", getStudentRecordingById);
-router.post("/recordings/:id/progress", saveStudentRecordingProgress);
+router.get("/recordings", authenticateToken, getStudentRecordings);
+router.get("/recordings/:id", authenticateToken, getStudentRecordingById);
+router.post("/recordings/:id/progress", authenticateToken, saveStudentRecordingProgress);
 
 module.exports = router;

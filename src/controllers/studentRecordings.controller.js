@@ -1,37 +1,45 @@
 const prisma = require("../config/db");
-const { verifyToken } = require("../middleware/auth.middleware");
 const paymentAccessService = require("../services/paymentAccess.service");
 
+/**
+ * The student a request is for: always the signed-in student. An administrator may look through one
+ * particular student's eyes with ?student_id=. A request is never defaulted to some other student.
+ */
 async function resolveStudentFromReq(req) {
-  if (req.query?.student_id && !isNaN(Number(req.query.student_id))) {
-    const student = await prisma.student.findUnique({
-      where: { studentId: Number(req.query.student_id) },
-      include: { user: true },
-    });
-    if (student) return student;
+  const user = req.user;
+  if (!user) return null;
+
+  let where = null;
+  if (user.role === "STUDENT") {
+    where = user.studentId ? { studentId: Number(user.studentId) } : { userId: Number(user.userId) };
+  } else if (user.role === "ADMIN" && Number.isInteger(Number(req.query?.student_id)) && Number(req.query.student_id) > 0) {
+    where = { studentId: Number(req.query.student_id) };
   }
-  const authHeader = req.headers?.authorization || req.headers?.Authorization;
-  if (authHeader && typeof authHeader === "string") {
-    const parts = authHeader.split(" ");
-    if (parts.length === 2 && parts[0].toLowerCase() === "bearer") {
-      const decoded = verifyToken(parts[1]);
-      if (decoded?.studentId) {
-        const student = await prisma.student.findUnique({
-          where: { studentId: Number(decoded.studentId) },
-          include: { user: true },
-        });
-        if (student) return student;
-      }
-      if (decoded?.userId) {
-        const student = await prisma.student.findUnique({
-          where: { userId: Number(decoded.userId) },
-          include: { user: true },
-        });
-        if (student) return student;
-      }
-    }
-  }
-  return await prisma.student.findFirst({ include: { user: true } });
+  if (!where) return null;
+
+  return await prisma.student.findUnique({ where, include: { user: true } });
+}
+
+const NOT_A_STUDENT_MESSAGE = "A student account is required to view recordings";
+
+/** The batches this student can currently open: enrolled, not suspended, and with access switched on */
+async function accessibleBatchIds(studentId) {
+  const enrollments = await prisma.enrollment.findMany({
+    where: { studentId, accessStatus: "OPEN", status: { in: ["ACTIVE", "COMPLETED"] } },
+    select: { batchId: true },
+  });
+  return enrollments.map((e) => e.batchId);
+}
+
+/** A recording is for students only while it is active, visible, in one of their batches and before its access deadline */
+function studentVisibleWhere(batchIds, now) {
+  return {
+    materialType: "VIDEO",
+    status: "ACTIVE",
+    visibility: "VISIBLE",
+    batchId: { in: batchIds },
+    OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
+  };
 }
 
 function formatDuration(seconds) {
@@ -51,14 +59,13 @@ async function getStudentRecordings(req, res) {
     const search = req.query.search;
 
     const student = await resolveStudentFromReq(req);
-    const studentId = student?.studentId || null;
+    if (!student) {
+      return res.status(403).json({ success: false, message: NOT_A_STUDENT_MESSAGE });
+    }
+    const studentId = student.studentId;
 
-    // Build filter
-    const where = {
-      materialType: "VIDEO",
-      status: "ACTIVE",
-      visibility: "VISIBLE",
-    };
+    // Only the recordings of the student's own batches
+    const where = studentVisibleWhere(await accessibleBatchIds(studentId), new Date());
 
     if (moduleIdInput && !isNaN(Number(moduleIdInput))) {
       where.moduleId = Number(moduleIdInput);
@@ -160,10 +167,14 @@ async function getStudentRecordingById(req, res) {
     }
 
     const student = await resolveStudentFromReq(req);
-    const studentId = student?.studentId || null;
+    if (!student) {
+      return res.status(403).json({ success: false, message: NOT_A_STUDENT_MESSAGE });
+    }
+    const studentId = student.studentId;
+    const visibleToStudent = studentVisibleWhere(await accessibleBatchIds(studentId), new Date());
 
-    const material = await prisma.lectureMaterial.findUnique({
-      where: { materialId },
+    const material = await prisma.lectureMaterial.findFirst({
+      where: { materialId, ...visibleToStudent },
       include: {
         module: {
           include: {
@@ -195,12 +206,7 @@ async function getStudentRecordingById(req, res) {
 
     // Fetch sibling module recordings for right sidebar list
     const moduleRecordings = await prisma.lectureMaterial.findMany({
-      where: {
-        moduleId: material.moduleId,
-        materialType: "VIDEO",
-        status: "ACTIVE",
-        visibility: "VISIBLE",
-      },
+      where: { moduleId: material.moduleId, ...visibleToStudent },
       orderBy: { uploadedAt: "asc" },
       include: {
         materialProgress: {
@@ -238,6 +244,7 @@ async function getStudentRecordingById(req, res) {
           title: material.title,
           description: material.description,
           file_url: material.fileUrl || "",
+          vimeo_video_id: material.vimeoVideoId || null,
           thumbnail_url: material.thumbnailUrl,
           duration_secs: material.durationSecs || 0,
           module_id: material.moduleId,
@@ -276,20 +283,25 @@ async function getStudentRecordingById(req, res) {
 async function saveStudentRecordingProgress(req, res) {
   try {
     const materialId = Number(req.params.id);
-    const { student_id, watched_secs = 0, is_completed = false } = req.body;
+    const { watched_secs = 0, is_completed = false } = req.body;
 
     if (isNaN(materialId)) {
       return res.status(400).json({ success: false, message: "Invalid recording ID" });
     }
 
-    let targetStudentId = Number(student_id);
-    if (!targetStudentId) {
-      const student = await resolveStudentFromReq(req);
-      targetStudentId = student?.studentId;
+    const student = await resolveStudentFromReq(req);
+    if (!student) {
+      return res.status(403).json({ success: false, message: NOT_A_STUDENT_MESSAGE });
     }
+    const targetStudentId = student.studentId;
 
-    if (!targetStudentId) {
-      return res.status(400).json({ success: false, message: "No valid student found" });
+    // Progress can only be saved for a recording the student can actually open
+    const recording = await prisma.lectureMaterial.findFirst({
+      where: { materialId, ...studentVisibleWhere(await accessibleBatchIds(targetStudentId), new Date()) },
+      select: { materialId: true },
+    });
+    if (!recording) {
+      return res.status(404).json({ success: false, message: "Recording not found" });
     }
 
     const progressRecord = await prisma.materialProgress.upsert({

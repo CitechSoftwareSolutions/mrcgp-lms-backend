@@ -389,6 +389,7 @@ model LectureMaterial {
   title        String             @map("title")
   description  String?            @map("description")
   fileUrl      String?            @map("file_url")
+  vimeoVideoId String?            @map("vimeo_video_id")
   thumbnailUrl String?            @map("thumbnail_url")
   durationSecs Int?               @map("duration_secs")
   pageCount    Int?               @map("page_count")
