@@ -20,6 +20,9 @@ const analyticsRoutes = require("./routes/analytics.routes");
 const adminRoutes = require("./routes/admin.route");
 const sessionRoutes = require("./routes/session.route");
 const examRoutes = require("./routes/exam.route");
+const coursesRoutes = require("./routes/courses.routes");
+const batchesRoutes = require("./routes/batches.routes");
+
 
 const app = express();
 

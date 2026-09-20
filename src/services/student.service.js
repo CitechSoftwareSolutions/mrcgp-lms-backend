@@ -67,7 +67,7 @@ async function generateStudentCode() {
  * @param {object} inputData
  * @returns {Promise<object>}
  */
-async function registerStudent(inputData) {
+async function registerStudent(inputData, options = {}) {
   if (!inputData || typeof inputData !== "object") {
     const error = new Error("Request body is required");
     error.statusCode = 400;
@@ -213,15 +213,31 @@ async function registerStudent(inputData) {
   let paymentData = null;
   let paymentPlanOutcome = null;
   if (inputData.paymentPlan !== undefined && inputData.paymentPlan !== null) {
-    if (!enrolledBatch) {
+    // The course being billed: the batch's course, or (individual access, no batch yet) the course chosen
+    let billedCourse = enrolledBatch ? { courseId: enrolledBatch.courseId, price: enrolledBatch.course.price } : null;
+    if (!billedCourse && enrollmentData && enrollmentData.courseId) {
+      billedCourse = await prisma.course.findUnique({
+        where: { courseId: enrollmentData.courseId },
+        select: { courseId: true, price: true },
+      });
+    }
+
+    if (!billedCourse) {
       paymentPlanOutcome = {
         saved: false,
-        reason: "The student was not enrolled in a batch, and a payment plan belongs to an enrollment",
+        reason: "The student was not enrolled in a course, and a payment plan belongs to an enrollment",
       };
     } else {
-      const plan = buildRegistrationPlan(inputData.paymentPlan, enrolledBatch.course.price);
+      const plan = buildRegistrationPlan(inputData.paymentPlan, billedCourse.price, new Date(), {
+        allowSpecialTerms: Boolean(options.isAdmin),
+      });
       if (plan) {
-        paymentData = { ...plan, courseId: enrolledBatch.courseId };
+        paymentData = {
+          ...plan,
+          courseId: billedCourse.courseId,
+          updateCoursePrice:
+            Boolean(options.isAdmin) && inputData.paymentPlan.type === "CUSTOM" && inputData.paymentPlan.applyScope === "COURSE",
+        };
       } else {
         paymentPlanOutcome = { saved: false, reason: "This course has no fee, so there is nothing to bill" };
       }

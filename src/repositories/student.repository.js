@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const prisma = require("../config/db");
 
 /**
@@ -28,7 +29,8 @@ async function findStudentByCode(studentCode) {
  * @param {object} params.userData
  * @param {object} params.studentData
  * @param {object} [params.enrollmentData]
- * @param {object} [params.paymentData] plan and installments to bill for the enrollment (needs enrollmentData)
+ * @param {object} [params.paymentData] plan and installments to bill for the enrollment (needs enrollmentData);
+ *   `waiver` settles it with a zero-value scholarship payment, `updateCoursePrice` makes its total the course's fee
  * @returns {Promise<{user: object, student: object, enrollment: object|null, installmentCount: number}>}
  */
 async function createStudentWithUser({ userData, studentData, enrollmentData, paymentData }) {
@@ -81,129 +83,6 @@ async function createStudentWithUser({ userData, studentData, enrollmentData, pa
             },
           },
         });
-
-        // Save PaymentPlan and PaymentInstallments if paymentPlanData is provided
-        if (paymentPlanData && enrollment) {
-          const courseId = enrollment.batch.courseId;
-          const coursePrice = Number(enrollment.batch.course?.price || 0);
-
-          let calculatedDeadline = new Date(Date.now() + 7 * 86400000);
-          if (paymentPlanData.deadline) {
-            if (paymentPlanData.deadline === "7_DAYS") {
-              calculatedDeadline = new Date(Date.now() + 7 * 86400000);
-            } else if (paymentPlanData.deadline === "14_DAYS") {
-              calculatedDeadline = new Date(Date.now() + 14 * 86400000);
-            } else if (paymentPlanData.deadline === "30_DAYS") {
-              calculatedDeadline = new Date(Date.now() + 30 * 86400000);
-            } else {
-              const parsedDate = new Date(paymentPlanData.deadline);
-              if (!isNaN(parsedDate.getTime())) {
-                calculatedDeadline = parsedDate;
-              }
-            }
-          }
-
-          let totalAmount = coursePrice;
-          let numInstallments = 1;
-
-          if (paymentPlanData.type === "FREE") {
-            totalAmount = 0;
-            numInstallments = 1;
-          } else if (paymentPlanData.type === "CUSTOM") {
-            totalAmount = Number(paymentPlanData.customAmount || 0);
-            numInstallments = 1;
-          } else if (
-            paymentPlanData.type === "INSTALLMENTS" &&
-            Array.isArray(paymentPlanData.installments) &&
-            paymentPlanData.installments.length > 0
-          ) {
-            numInstallments = paymentPlanData.installments.length;
-            totalAmount = paymentPlanData.installments.reduce(
-              (sum, inst) => sum + (parseFloat(inst.amount) || 0),
-              0
-            );
-            if (totalAmount === 0 && coursePrice > 0) totalAmount = coursePrice;
-          }
-
-          const plan = await tx.paymentPlan.create({
-            data: {
-              courseId,
-              planName: `${user.fullName} - ${paymentPlanData.type || "Installments"} Plan`,
-              totalAmount,
-              numInstallments,
-              status: "ACTIVE",
-            },
-          });
-
-          if (paymentPlanData.type === "FREE") {
-            await tx.paymentInstallment.create({
-              data: {
-                enrollmentId: enrollment.enrollmentId,
-                planId: plan.planId,
-                installmentNo: 1,
-                dueDate: new Date(),
-                amountDue: 0,
-                status: "PAID",
-              },
-            });
-            await tx.payment.create({
-              data: {
-                enrollmentId: enrollment.enrollmentId,
-                amount: 0,
-                paymentMethod: "SCHOLARSHIP_WAIVER",
-                transactionRef: `FREE-WAIVER-${Date.now()}`,
-                status: "SUCCESS",
-                paidAt: new Date(),
-              },
-            });
-          } else if (
-            paymentPlanData.type === "INSTALLMENTS" &&
-            Array.isArray(paymentPlanData.installments) &&
-            paymentPlanData.installments.length > 0
-          ) {
-            const installmentRows = paymentPlanData.installments.map((inst, idx) => {
-              let due = inst.dueDate ? new Date(inst.dueDate) : null;
-              if (!due || isNaN(due.getTime())) {
-                due = new Date(Date.now() + (idx + 1) * 15 * 86400000);
-              }
-              return {
-                enrollmentId: enrollment.enrollmentId,
-                planId: plan.planId,
-                installmentNo: inst.installmentNo || idx + 1,
-                dueDate: due,
-                amountDue: parseFloat(inst.amount) || 0,
-                status: "UNPAID",
-              };
-            });
-            await tx.paymentInstallment.createMany({
-              data: installmentRows,
-            });
-          } else {
-            // FULL or CUSTOM single payment
-            await tx.paymentInstallment.create({
-              data: {
-                enrollmentId: enrollment.enrollmentId,
-                planId: plan.planId,
-                installmentNo: 1,
-                dueDate: calculatedDeadline,
-                amountDue: totalAmount,
-                status: "UNPAID",
-              },
-            });
-          }
-
-          // If applyScope === "COURSE" (All future individual students in this course)
-          if (paymentPlanData.applyScope === "COURSE" && totalAmount > 0) {
-            try {
-              await tx.course.update({
-                where: { courseId },
-                data: { price: totalAmount },
-              });
-            } catch (err) {
-              console.warn("[StudentRepository] Could not update course default price:", err.message);
-            }
-          }
-        }
       }
 
       // Saved with the enrollment, so a student is never left half registered
@@ -222,6 +101,20 @@ async function createStudentWithUser({ userData, studentData, enrollmentData, pa
           (await tx.paymentPlan.findFirst({ where: planFields, orderBy: { planId: "asc" } })) ||
           (await tx.paymentPlan.create({ data: planFields }));
 
+        // A scholarship owes nothing: the installment is settled by a zero-value waiver payment
+        const waiver = paymentData.waiver
+          ? await tx.payment.create({
+              data: {
+                enrollmentId: enrollment.enrollmentId,
+                amount: 0,
+                paymentMethod: "SCHOLARSHIP_WAIVER",
+                transactionRef: `FREE-WAIVER-${crypto.randomBytes(6).toString("hex").toUpperCase()}`,
+                status: "SUCCESS",
+                paidAt: new Date(),
+              },
+            })
+          : null;
+
         const created = await tx.paymentInstallment.createMany({
           data: paymentData.installments.map((installment) => ({
             enrollmentId: enrollment.enrollmentId,
@@ -229,10 +122,19 @@ async function createStudentWithUser({ userData, studentData, enrollmentData, pa
             installmentNo: installment.installmentNo,
             dueDate: installment.dueDate,
             amountDue: installment.amountDue,
-            status: "UNPAID",
+            status: waiver ? "PAID" : "UNPAID",
+            paymentId: waiver ? waiver.paymentId : null,
           })),
         });
         installmentCount = created.count;
+
+        // "Apply to all future individual students": the entered amount becomes the course's fee
+        if (paymentData.updateCoursePrice && paymentData.totalAmount > 0) {
+          await tx.course.update({
+            where: { courseId: paymentData.courseId },
+            data: { price: paymentData.totalAmount },
+          });
+        }
       }
 
       return { user, student, enrollment, installmentCount };

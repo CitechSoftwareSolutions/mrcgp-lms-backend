@@ -1,4 +1,4 @@
-const { BadRequestError } = require("./errors");
+const { BadRequestError, ForbiddenError } = require("./errors");
 
 /**
  * Turns the "Payment Plan & Structure" section of the Add Student form into the
@@ -16,6 +16,8 @@ const DATE_TIME = /^\d{4}-\d{2}-\d{2}T/;
 const MONEY = /^\d+(\.\d{1,2})?$/;
 
 const FULL_PAYMENT_PLAN_NAME = "Full Payment";
+const CUSTOM_PLAN_NAME = "Custom Payment";
+const FREE_PLAN_NAME = "Free (Scholarship)";
 
 const toCents = (value) => Math.round(Number(value) * 100);
 
@@ -83,6 +85,23 @@ function planForFullPayment(paymentPlan, priceCents, now) {
   };
 }
 
+/** A negotiated fee: one payment of the amount the administrator entered, due on the chosen deadline */
+function planForCustomAmount(paymentPlan, now) {
+  const customCents = parseAmountCents(paymentPlan.customAmount, "The custom amount");
+  return { ...planForFullPayment(paymentPlan, customCents, now), planName: CUSTOM_PLAN_NAME };
+}
+
+/** A scholarship: nothing to pay. Stored as one installment that is already settled by a zero-value waiver. */
+function planForWaiver(now) {
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  return {
+    planName: FREE_PLAN_NAME,
+    totalAmount: 0,
+    waiver: true,
+    installments: [{ installmentNo: 1, dueDate: today, amountDue: 0 }],
+  };
+}
+
 function planForInstallments(paymentPlan, priceCents, now) {
   const rows = paymentPlan.installments;
   if (!Array.isArray(rows) || rows.length === 0) throw new BadRequestError("Add at least one installment");
@@ -124,14 +143,21 @@ function planForInstallments(paymentPlan, priceCents, now) {
  * @param {object|null|undefined} paymentPlan the form's payment plan section
  * @param {number|string|{toString(): string}} coursePrice the course fee from the database
  * @param {Date} [now]
+ * @param {{ allowSpecialTerms?: boolean }} [options] custom amounts and free places change what a student
+ *   owes, so they are only accepted when an administrator is registering the student
  * @returns {{ planName: string, totalAmount: number, installments: Array<{ installmentNo: number, dueDate: Date, amountDue: number }> } | null}
  *   null when nothing needs billing (no plan given, or a free course)
  * @throws {BadRequestError} when the plan cannot be trusted or does not match the fee
  */
-function buildRegistrationPlan(paymentPlan, coursePrice, now = new Date()) {
+function buildRegistrationPlan(paymentPlan, coursePrice, now = new Date(), options = {}) {
   if (paymentPlan === undefined || paymentPlan === null) return null;
   if (typeof paymentPlan !== "object" || Array.isArray(paymentPlan)) {
     throw new BadRequestError("paymentPlan must be an object");
+  }
+
+  const special = paymentPlan.type === "CUSTOM" || paymentPlan.type === "FREE";
+  if (special && !options.allowSpecialTerms) {
+    throw new ForbiddenError("Only an administrator can set a custom fee or a free place");
   }
 
   const priceCents = toCents(coursePrice);
@@ -139,7 +165,9 @@ function buildRegistrationPlan(paymentPlan, coursePrice, now = new Date()) {
 
   if (paymentPlan.type === "FULL") return planForFullPayment(paymentPlan, priceCents, now);
   if (paymentPlan.type === "INSTALLMENTS") return planForInstallments(paymentPlan, priceCents, now);
-  throw new BadRequestError('paymentPlan.type must be "FULL" or "INSTALLMENTS"');
+  if (paymentPlan.type === "CUSTOM") return planForCustomAmount(paymentPlan, now);
+  if (paymentPlan.type === "FREE") return planForWaiver(now);
+  throw new BadRequestError('paymentPlan.type must be "FULL", "INSTALLMENTS", "CUSTOM" or "FREE"');
 }
 
-module.exports = { buildRegistrationPlan, MAX_INSTALLMENTS, FULL_PAYMENT_PLAN_NAME };
+module.exports = { buildRegistrationPlan, MAX_INSTALLMENTS, FULL_PAYMENT_PLAN_NAME, CUSTOM_PLAN_NAME, FREE_PLAN_NAME };

@@ -1,4 +1,17 @@
 const studentService = require("../services/student.service");
+const { verifyToken } = require("../middleware/auth.middleware");
+
+/**
+ * The registration route is open to everyone, so whether an administrator is behind a request
+ * is read from the bearer token if one is sent (a bad or missing token simply means "not an admin").
+ */
+function isAdminRequest(req) {
+  if (req.user) return req.user.role === "ADMIN";
+  const header = req.headers.authorization || "";
+  const [scheme, token] = header.split(" ");
+  if (!token || String(scheme).toLowerCase() !== "bearer") return false;
+  return verifyToken(token)?.role === "ADMIN";
+}
 
 /**
  * Controller to handle student registration
@@ -8,7 +21,7 @@ const studentService = require("../services/student.service");
  */
 async function registerStudent(req, res, next) {
   try {
-    const data = await studentService.registerStudent(req.body);
+    const data = await studentService.registerStudent(req.body, { isAdmin: isAdminRequest(req) });
 
     return res.status(201).json({
       success: true,

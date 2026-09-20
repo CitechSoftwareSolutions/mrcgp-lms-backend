@@ -730,8 +730,9 @@ async function main() {
     console.log("\n=== Registration saves the payment plan ===");
 
     const regEmail = (tag) => `reg-${tag}-${RUN}@reg.test`;
-    const register = (tag, extra = {}) =>
+    const register = (tag, extra = {}, token) =>
       rawRequest("POST", "/api/students/register", {
+        token,
         body: {
           fullName: `Reg ${tag}`,
           email: regEmail(tag),
@@ -879,16 +880,84 @@ async function main() {
       assert.strictEqual((await installmentsOf("noplan")).length, 0);
     });
 
-    await test("no batch (individual access): registers, and says the plan could not be saved", async () => {
+    await test("individual access (no batch): the plan is saved against the enrollment made for them", async () => {
       const res = await register("indiv", {
         batchId: undefined,
         enrollmentType: "INDIVIDUAL",
         paymentPlan: { type: "FULL", deadline: "7_DAYS" },
       });
       expectStatus(res, 201);
-      assert.strictEqual(res.json.data.paymentPlan.saved, false);
-      assert.match(res.json.data.paymentPlan.reason, /batch/i);
+      assert.strictEqual(res.json.data.paymentPlan.saved, true);
+      const rows = await installmentsOf("indiv");
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(Number(rows[0].amountDue), 25000);
       assert.strictEqual(await userExists("indiv"), true);
+    });
+
+    await test("registering with a plan never throws a ReferenceError again (the merged-in old block is gone)", async () => {
+      const source = fs.readFileSync(path.join(__dirname, "../src/repositories/student.repository.js"), "utf8");
+      assert.ok(!/paymentPlanData/.test(source), "no leftover reference to an undefined variable");
+    });
+
+    console.log("\n=== Registration: custom fee and free place (administrators only) ===");
+
+    await test("a custom fee or a free place is refused unless an administrator is registering (the route is public)", async () => {
+      for (const [tag, paymentPlan] of Object.entries({
+        anoncustom: { type: "CUSTOM", customAmount: 100, deadline: "7_DAYS" },
+        anonfree: { type: "FREE" },
+      })) {
+        expectStatus(await register(tag, { paymentPlan }), 403, tag);
+        assert.strictEqual(await userExists(tag), false, `${tag} must not register anyone`);
+      }
+      // a student's own token is not enough either
+      expectStatus(await register("stucustom", { paymentPlan: { type: "CUSTOM", customAmount: 100, deadline: "7_DAYS" } }, a), 403, "student token");
+      assert.strictEqual(await userExists("stucustom"), false);
+    });
+
+    await test("an administrator can register with a custom fee: one payment of that amount on the chosen deadline", async () => {
+      const res = await register("admincustom", { paymentPlan: { type: "CUSTOM", customAmount: 18000, deadline: "14_DAYS", applyScope: "INDIVIDUAL" } }, admin);
+      expectStatus(res, 201);
+      assert.strictEqual(res.json.data.paymentPlan.saved, true);
+      assert.strictEqual(res.json.data.paymentPlan.totalAmount, 18000);
+      const rows = await installmentsOf("admincustom");
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(Number(rows[0].amountDue), 18000);
+      assert.strictEqual(rows[0].status, "UNPAID");
+      assert.strictEqual(rows[0].plan.planName, "Custom Payment");
+      assert.strictEqual(Number((await prisma.course.findUnique({ where: { courseId: seed.c1.courseId } })).price), 25000, "course fee untouched");
+    });
+
+    await test("a custom fee must be a real positive amount", async () => {
+      for (const [tag, customAmount] of Object.entries({ zero: 0, negative: -5, text: "lots", fraction: 10.005, missing: undefined })) {
+        expectStatus(await register(`cust${tag}`, { paymentPlan: { type: "CUSTOM", customAmount, deadline: "7_DAYS" } }, admin), 400, tag);
+        assert.strictEqual(await userExists(`cust${tag}`), false);
+      }
+      expectStatus(await register("custnodeadline", { paymentPlan: { type: "CUSTOM", customAmount: 100 } }, admin), 400, "no deadline");
+    });
+
+    await test("a free place is settled straight away by a zero-value scholarship payment", async () => {
+      const res = await register("adminfree", { paymentPlan: { type: "FREE" } }, admin);
+      expectStatus(res, 201);
+      const rows = await installmentsOf("adminfree");
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(Number(rows[0].amountDue), 0);
+      assert.strictEqual(rows[0].status, "PAID");
+      const payment = await prisma.payment.findUnique({ where: { paymentId: rows[0].paymentId } });
+      assert.strictEqual(payment.status, "SUCCESS");
+      assert.strictEqual(payment.paymentMethod, "SCHOLARSHIP_WAIVER");
+      assert.strictEqual(Number(payment.amount), 0);
+      assert.strictEqual(rows[0].plan.planName, "Free (Scholarship)");
+    });
+
+    await test("'apply to all future individual students' makes the custom amount the course fee (administrators only)", async () => {
+      const course = await prisma.course.create({ data: { courseName: `Scope ${RUN}`, price: "9000.00", durationWeeks: 1, status: "ACTIVE" } });
+      const before = await register("scopeanon", { courseId: course.courseId, batchId: undefined, enrollmentType: "INDIVIDUAL", paymentPlan: { type: "FULL", deadline: "7_DAYS", applyScope: "COURSE" } });
+      expectStatus(before, 201);
+      assert.strictEqual(Number((await prisma.course.findUnique({ where: { courseId: course.courseId } })).price), 9000, "a full-price plan never changes the fee");
+
+      const res = await register("scopeadmin", { courseId: course.courseId, batchId: undefined, enrollmentType: "INDIVIDUAL", paymentPlan: { type: "CUSTOM", customAmount: 6500, deadline: "7_DAYS", applyScope: "COURSE" } }, admin);
+      expectStatus(res, 201);
+      assert.strictEqual(Number((await prisma.course.findUnique({ where: { courseId: course.courseId } })).price), 6500);
     });
 
     await test("a free course has nothing to bill", async () => {
