@@ -1,4 +1,111 @@
 const prisma = require("../config/db");
+const { parseVimeoVideoId } = require("../utils/vimeo");
+const { BadRequestError, NotFoundError } = require("../utils/errors");
+
+const INVALID_VIMEO_MESSAGE =
+  "That is not a valid Vimeo link. Paste the video's link from Vimeo, e.g. https://vimeo.com/123456789";
+
+const RECORDING_INCLUDE = {
+  module: { include: { course: true } },
+  batch: true,
+  uploader: { select: { userId: true, fullName: true } },
+};
+
+function positiveInt(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function isBlank(value) {
+  return value === undefined || value === null || String(value).trim() === "";
+}
+
+/** "1h 15m" / "45m" / null when the length is not known (it is never guessed) */
+function durationLabel(seconds) {
+  if (!seconds || seconds <= 0) return null;
+  const totalMins = Math.max(1, Math.round(seconds / 60));
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours === 0) return `${mins}m`;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+function formatRecording(m) {
+  return {
+    material_id: m.materialId,
+    title: m.title,
+    description: m.description,
+    file_url: m.fileUrl,
+    vimeo_video_id: m.vimeoVideoId,
+    thumbnail_url: m.thumbnailUrl,
+    duration_secs: m.durationSecs,
+    duration_label: durationLabel(m.durationSecs),
+    version: m.version || 1,
+    visibility: m.visibility,
+    deadline_at: m.deadlineAt,
+    status: m.status,
+    uploaded_at: m.uploadedAt,
+    module_id: m.moduleId,
+    module_name: m.module.moduleName,
+    course_id: m.module.courseId,
+    course_name: m.module.course.courseName,
+    batch_id: m.batchId,
+    batch_name: m.batch.batchName,
+    uploaded_by_name: m.uploader.fullName,
+  };
+}
+
+function handleError(res, error, logLabel, fallbackMessage) {
+  if (error.statusCode) {
+    return res.status(error.statusCode).json({ success: false, message: error.message });
+  }
+  console.error(`${logLabel} error:`, error);
+  return res.status(500).json({ success: false, message: fallbackMessage });
+}
+
+/** A date-only deadline ("2026-10-01") lasts through the end of that day */
+function parseDeadline(value) {
+  if (value === null || value === "") return null;
+  const text = String(value).trim();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(text) ? new Date(`${text}T23:59:59.999Z`) : new Date(text);
+  if (Number.isNaN(date.getTime())) throw new BadRequestError("Access deadline is not a valid date");
+  return date;
+}
+
+function parseVisibility(value) {
+  const upper = String(value).trim().toUpperCase();
+  if (upper !== "VISIBLE" && upper !== "HIDDEN") throw new BadRequestError("Visibility must be VISIBLE or HIDDEN");
+  return upper;
+}
+
+function parseDuration(value) {
+  if (value === null || value === "") return null;
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) throw new BadRequestError("Duration must be a positive number of seconds");
+  return Math.round(seconds);
+}
+
+function parseThumbnail(value) {
+  if (value === null) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  if (!/^https?:\/\/\S+$/i.test(text)) throw new BadRequestError("Thumbnail must be a web address starting with http:// or https://");
+  return text;
+}
+
+/** The batch and module must exist, and the module must belong to the batch's course */
+async function resolveBatchAndModule(batchId, moduleId) {
+  const [batch, moduleRow] = await Promise.all([
+    prisma.batch.findUnique({ where: { batchId } }),
+    prisma.module.findUnique({ where: { moduleId } }),
+  ]);
+  if (!batch) throw new NotFoundError("Batch not found");
+  if (!moduleRow) throw new NotFoundError("Module not found");
+  if (moduleRow.courseId !== batch.courseId) {
+    throw new BadRequestError("The selected module does not belong to the selected batch's course");
+  }
+  return { batch, module: moduleRow };
+}
 
 /**
  * GET /api/recordings
@@ -6,41 +113,23 @@ const prisma = require("../config/db");
  */
 async function listRecordings(req, res) {
   try {
-    const {
-      search,
-      course_id,
-      batch_id,
-      status,
-      page = 1,
-      limit = 10,
-    } = req.query;
+    const { search, course_id, batch_id, status, page = 1, limit = 10 } = req.query;
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 10);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
     const skip = (pageNum - 1) * limitNum;
 
-    // Build filter clause
-    const where = {
-      materialType: "VIDEO",
-    };
+    const where = { materialType: "VIDEO" };
 
     if (search && search.trim() !== "") {
-      where.title = {
-        contains: search.trim(),
-        mode: "insensitive",
-      };
+      where.title = { contains: search.trim(), mode: "insensitive" };
     }
-
-    if (batch_id && !isNaN(Number(batch_id))) {
-      where.batchId = Number(batch_id);
+    if (positiveInt(batch_id)) {
+      where.batchId = positiveInt(batch_id);
     }
-
-    if (course_id && !isNaN(Number(course_id))) {
-      where.module = {
-        courseId: Number(course_id),
-      };
+    if (positiveInt(course_id)) {
+      where.module = { courseId: positiveInt(course_id) };
     }
-
     if (status && status.trim() !== "") {
       const upperStatus = status.toUpperCase();
       if (upperStatus === "ACTIVE") {
@@ -54,82 +143,38 @@ async function listRecordings(req, res) {
       }
     }
 
-    const [totalCount, materials] = await Promise.all([
+    const all = { materialType: "VIDEO" };
+    const [totalCount, materials, total, active, visible, hidden] = await Promise.all([
       prisma.lectureMaterial.count({ where }),
       prisma.lectureMaterial.findMany({
         where,
         skip,
         take: limitNum,
         orderBy: { uploadedAt: "desc" },
-        include: {
-          module: {
-            include: {
-              course: true,
-            },
-          },
-          batch: true,
-          uploader: {
-            select: {
-              userId: true,
-              fullName: true,
-              email: true,
-            },
-          },
-        },
+        include: RECORDING_INCLUDE,
       }),
+      prisma.lectureMaterial.count({ where: all }),
+      prisma.lectureMaterial.count({ where: { ...all, status: "ACTIVE" } }),
+      prisma.lectureMaterial.count({ where: { ...all, visibility: "VISIBLE" } }),
+      prisma.lectureMaterial.count({ where: { ...all, visibility: "HIDDEN" } }),
     ]);
-
-    const formattedRecordings = materials.map((m) => {
-      const durationMins = m.durationSecs ? Math.round(m.durationSecs / 60) : 45;
-      const durationHours = Math.floor(durationMins / 60);
-      const remMins = durationMins % 60;
-      let durationLabel = `${durationMins}m`;
-      if (durationHours > 0) {
-        durationLabel = remMins > 0 ? `${durationHours}h ${remMins}m` : `${durationHours}h`;
-      }
-
-      return {
-        material_id: m.materialId,
-        title: m.title,
-        description: m.description,
-        file_url: m.fileUrl,
-        thumbnail_url: m.thumbnailUrl,
-        duration_secs: m.durationSecs,
-        duration_label: durationLabel,
-        version: m.version || 1,
-        visibility: m.visibility,
-        deadline_at: m.deadlineAt,
-        status: m.status,
-        uploaded_at: m.uploadedAt,
-        module_id: m.moduleId,
-        module_name: m.module ? m.module.moduleName : "General Module",
-        course_id: m.module?.course ? m.module.course.courseId : null,
-        course_name: m.module?.course ? m.module.course.courseName : "General Course",
-        batch_id: m.batchId,
-        batch_name: m.batch ? m.batch.batchName : "General Batch",
-        uploaded_by_name: m.uploader ? m.uploader.fullName : "Admin",
-      };
-    });
 
     return res.json({
       success: true,
       data: {
-        recordings: formattedRecordings,
+        recordings: materials.map(formatRecording),
         pagination: {
           total: totalCount,
           page: pageNum,
           limit: limitNum,
           total_pages: Math.ceil(totalCount / limitNum) || 1,
         },
+        // Counts across every recording (not just the filtered page), for the page header
+        summary: { total, active, visible, hidden },
       },
     });
   } catch (error) {
-    console.error("listRecordings error:", error);
-    return res.status(500).json({
-      success: false,
-      data: null,
-      message: "Failed to fetch recordings",
-    });
+    return handleError(res, error, "listRecordings", "Failed to fetch recordings");
   }
 }
 
@@ -139,206 +184,92 @@ async function listRecordings(req, res) {
  */
 async function getRecordingById(req, res) {
   try {
-    const materialId = Number(req.params.id);
-    if (isNaN(materialId)) {
+    const materialId = positiveInt(req.params.id);
+    if (!materialId) {
       return res.status(400).json({ success: false, message: "Invalid recording ID" });
     }
 
-    const material = await prisma.lectureMaterial.findUnique({
-      where: { materialId },
-      include: {
-        module: {
-          include: {
-            course: true,
-          },
-        },
-        batch: true,
-        uploader: {
-          select: {
-            userId: true,
-            fullName: true,
-          },
-        },
-      },
+    const material = await prisma.lectureMaterial.findFirst({
+      where: { materialId, materialType: "VIDEO" },
+      include: RECORDING_INCLUDE,
     });
-
     if (!material) {
       return res.status(404).json({ success: false, message: "Recording not found" });
     }
 
-    const durationMins = material.durationSecs ? Math.round(material.durationSecs / 60) : 45;
-    const durationHours = Math.floor(durationMins / 60);
-    const remMins = durationMins % 60;
-    let durationLabel = `${durationMins}m`;
-    if (durationHours > 0) {
-      durationLabel = remMins > 0 ? `${durationHours}h ${remMins}m` : `${durationHours}h`;
-    }
-
-    return res.json({
-      success: true,
-      data: {
-        material_id: material.materialId,
-        title: material.title,
-        description: material.description,
-        file_url: material.fileUrl,
-        thumbnail_url: material.thumbnailUrl,
-        duration_secs: material.durationSecs,
-        duration_label: durationLabel,
-        version: material.version || 1,
-        visibility: material.visibility,
-        deadline_at: material.deadlineAt,
-        status: material.status,
-        uploaded_at: material.uploadedAt,
-        module_id: material.moduleId,
-        module_name: material.module ? material.module.moduleName : "",
-        course_id: material.module?.course ? material.module.course.courseId : null,
-        course_name: material.module?.course ? material.module.course.courseName : "",
-        batch_id: material.batchId,
-        batch_name: material.batch ? material.batch.batchName : "",
-        uploaded_by_name: material.uploader ? material.uploader.fullName : "Admin",
-      },
-    });
+    return res.json({ success: true, data: formatRecording(material) });
   } catch (error) {
-    console.error("getRecordingById error:", error);
-    return res.status(500).json({ success: false, message: "Failed to fetch recording" });
+    return handleError(res, error, "getRecordingById", "Failed to fetch recording");
   }
 }
 
 /**
  * POST /api/recordings
- * Create/Upload a new recording
+ * Create a recording. The video is a Vimeo link (only its ID is kept); the uploader is the signed-in admin.
  */
 async function createRecording(req, res) {
   try {
     const {
       title,
-      course_id,
       batch_id,
       module_id,
       description,
-      file_url,
+      vimeo_video_id,
       thumbnail_url,
       duration_secs,
-      visibility = "VISIBLE",
+      visibility,
       deadline_at,
-      uploaded_by = 1,
     } = req.body;
 
-    if (!title || !title.trim()) {
-      return res.status(400).json({ success: false, message: "Title is required" });
-    }
+    if (isBlank(title)) throw new BadRequestError("Title is required");
 
-    // 1. Validate Batch ID
-    let validBatchId = Number(batch_id);
-    if (isNaN(validBatchId) || validBatchId <= 0) validBatchId = 1;
+    if (isBlank(vimeo_video_id)) throw new BadRequestError("A Vimeo link is required for the recording");
+    const vimeoVideoId = parseVimeoVideoId(vimeo_video_id);
+    if (!vimeoVideoId) throw new BadRequestError(INVALID_VIMEO_MESSAGE);
 
-    let batchCheck = await prisma.batch.findUnique({ where: { batchId: validBatchId } });
-    if (!batchCheck) {
-      const firstBatch = await prisma.batch.findFirst();
-      if (firstBatch) {
-        validBatchId = firstBatch.batchId;
-      } else {
-        let courseObj = await prisma.course.findFirst();
-        if (!courseObj) {
-          courseObj = await prisma.course.create({
-            data: {
-              courseName: 'MRCGP AKT & SCA Complete Exam Prep',
-              description: 'Prep course',
-              price: 499.99,
-              durationWeeks: 12,
-              status: 'ACTIVE',
-            },
-          });
-        }
-        batchCheck = await prisma.batch.create({
-          data: {
-            courseId: courseObj.courseId,
-            batchName: 'Batch A - Fall 2023',
-            capacity: 50,
-            accessStatus: 'OPEN',
-            status: 'ACTIVE',
-          },
-        });
-        validBatchId = batchCheck.batchId;
-      }
-    }
+    const batchId = positiveInt(batch_id);
+    const moduleId = positiveInt(module_id);
+    if (!batchId) throw new BadRequestError("Batch is required");
+    if (!moduleId) throw new BadRequestError("Module is required");
+    await resolveBatchAndModule(batchId, moduleId);
 
-    // 2. Validate Module ID
-    let validModuleId = Number(module_id);
-    if (isNaN(validModuleId) || validModuleId <= 0) validModuleId = 101;
-
-    let moduleCheck = await prisma.module.findUnique({ where: { moduleId: validModuleId } });
-    if (!moduleCheck) {
-      const firstModule = await prisma.module.findFirst();
-      if (firstModule) {
-        validModuleId = firstModule.moduleId;
-      } else {
-        const targetCourseId = batchCheck ? batchCheck.courseId : (course_id ? Number(course_id) : 1);
-        moduleCheck = await prisma.module.create({
-          data: {
-            courseId: targetCourseId,
-            moduleName: 'General Clinical Medicine',
-            moduleOrder: 1,
-            status: 'ACTIVE',
-          },
-        });
-        validModuleId = moduleCheck.moduleId;
-      }
-    }
-
-    // 3. Validate User ID
-    let validUserId = Number(uploaded_by) || 1;
-    const userCheck = await prisma.user.findUnique({ where: { userId: validUserId } });
-    if (!userCheck) {
-      const firstUser = await prisma.user.findFirst();
-      if (firstUser) validUserId = firstUser.userId;
-    }
-
-    const newMaterial = await prisma.lectureMaterial.create({
+    const created = await prisma.lectureMaterial.create({
       data: {
-        title: title.trim(),
-        description: description ? description.trim() : null,
-        batchId: validBatchId,
-        moduleId: validModuleId,
+        title: String(title).trim(),
+        description: isBlank(description) ? null : String(description).trim(),
+        batchId,
+        moduleId,
         materialType: "VIDEO",
-        fileUrl: file_url || "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-        thumbnailUrl: thumbnail_url || "https://lh3.googleusercontent.com/aida-public/AB6AXuAlOTtkEYjKnPgUbjAxi2n8pYhEq4a9TJTVc4dVhjZMmsw6HZcS-wY8c2gSAthjPPFW9MEs2EcOj_3-ZjfUiYXWKMrtSTcsypNDJ87pp-u2BZNYSjPJ74fCcTFJjeKws4ua7n2HA8nTp-gVCXBXML6w2OrkwNzT4yIDsxE3MPWFPeXZ7UKbLLFghpwR_aZn9X-GVD40uFMRYzsZosvEtuS2aO6mHqIESdv5uAWyxsPNRbw7Op7U_ghI",
-        durationSecs: duration_secs ? Number(duration_secs) : 2700,
+        vimeoVideoId,
+        thumbnailUrl: isBlank(thumbnail_url) ? null : parseThumbnail(thumbnail_url),
+        durationSecs: isBlank(duration_secs) ? null : parseDuration(duration_secs),
         version: 1,
-        visibility: visibility === "HIDDEN" ? "HIDDEN" : "VISIBLE",
-        deadlineAt: deadline_at ? new Date(deadline_at) : null,
-        uploadedBy: validUserId,
+        visibility: isBlank(visibility) ? "VISIBLE" : parseVisibility(visibility),
+        deadlineAt: isBlank(deadline_at) ? null : parseDeadline(deadline_at),
+        uploadedBy: req.user.userId,
         status: "ACTIVE",
       },
-      include: {
-        module: { include: { course: true } },
-        batch: true,
-      },
+      include: RECORDING_INCLUDE,
     });
 
     return res.status(201).json({
       success: true,
-      message: "Recording uploaded successfully",
-      data: {
-        material_id: newMaterial.materialId,
-        title: newMaterial.title,
-        status: newMaterial.status,
-      },
+      message: "Recording added successfully",
+      data: formatRecording(created),
     });
   } catch (error) {
-    console.error("createRecording error:", error);
-    return res.status(500).json({ success: false, message: error.message || "Failed to upload recording" });
+    return handleError(res, error, "createRecording", "Failed to add recording");
   }
 }
 
 /**
  * PUT /api/recordings/:id
- * Update an existing recording
+ * Update an existing recording (only the fields that are sent change)
  */
 async function updateRecording(req, res) {
   try {
-    const materialId = Number(req.params.id);
-    if (isNaN(materialId)) {
+    const materialId = positiveInt(req.params.id);
+    if (!materialId) {
       return res.status(400).json({ success: false, message: "Invalid recording ID" });
     }
 
@@ -347,7 +278,7 @@ async function updateRecording(req, res) {
       batch_id,
       module_id,
       description,
-      file_url,
+      vimeo_video_id,
       thumbnail_url,
       duration_secs,
       visibility,
@@ -356,41 +287,64 @@ async function updateRecording(req, res) {
       version,
     } = req.body;
 
-    const existing = await prisma.lectureMaterial.findUnique({ where: { materialId } });
+    const existing = await prisma.lectureMaterial.findFirst({ where: { materialId, materialType: "VIDEO" } });
     if (!existing) {
       return res.status(404).json({ success: false, message: "Recording not found" });
     }
 
-    const updateData = {};
-    if (title !== undefined) updateData.title = title.trim();
-    if (description !== undefined) updateData.description = description ? description.trim() : null;
-    if (batch_id !== undefined && !isNaN(Number(batch_id))) updateData.batchId = Number(batch_id);
-    if (module_id !== undefined && !isNaN(Number(module_id))) updateData.moduleId = Number(module_id);
-    if (file_url !== undefined) updateData.fileUrl = file_url;
-    if (thumbnail_url !== undefined) updateData.thumbnailUrl = thumbnail_url;
-    if (duration_secs !== undefined) updateData.durationSecs = Number(duration_secs);
-    if (visibility !== undefined) updateData.visibility = visibility === "HIDDEN" ? "HIDDEN" : "VISIBLE";
-    if (deadline_at !== undefined) updateData.deadlineAt = deadline_at ? new Date(deadline_at) : null;
-    if (status !== undefined) updateData.status = status === "INACTIVE" || status === "ARCHIVED" ? "INACTIVE" : "ACTIVE";
-    if (version !== undefined) updateData.version = Number(version);
+    const data = {};
+    if (title !== undefined) {
+      if (isBlank(title)) throw new BadRequestError("Title cannot be empty");
+      data.title = String(title).trim();
+    }
+    if (description !== undefined) data.description = isBlank(description) ? null : String(description).trim();
+
+    if (batch_id !== undefined || module_id !== undefined) {
+      const batchId = batch_id !== undefined ? positiveInt(batch_id) : existing.batchId;
+      const moduleId = module_id !== undefined ? positiveInt(module_id) : existing.moduleId;
+      if (!batchId) throw new BadRequestError("Batch is invalid");
+      if (!moduleId) throw new BadRequestError("Module is invalid");
+      await resolveBatchAndModule(batchId, moduleId);
+      data.batchId = batchId;
+      data.moduleId = moduleId;
+    }
+
+    if (vimeo_video_id !== undefined) {
+      const vimeoVideoId = parseVimeoVideoId(vimeo_video_id);
+      if (!vimeoVideoId) {
+        throw new BadRequestError(isBlank(vimeo_video_id) ? "A Vimeo link is required for the recording" : INVALID_VIMEO_MESSAGE);
+      }
+      data.vimeoVideoId = vimeoVideoId;
+      data.fileUrl = null; // the Vimeo video replaces any file an older version of this page uploaded
+    }
+    if (thumbnail_url !== undefined) data.thumbnailUrl = parseThumbnail(thumbnail_url === "" ? null : thumbnail_url);
+    if (duration_secs !== undefined) data.durationSecs = parseDuration(duration_secs);
+    if (visibility !== undefined) data.visibility = parseVisibility(visibility);
+    if (deadline_at !== undefined) data.deadlineAt = parseDeadline(deadline_at);
+    if (status !== undefined) {
+      const upper = String(status).trim().toUpperCase();
+      if (!["ACTIVE", "INACTIVE", "ARCHIVED"].includes(upper)) throw new BadRequestError("Status must be ACTIVE or INACTIVE");
+      data.status = upper === "ACTIVE" ? "ACTIVE" : "INACTIVE";
+    }
+    if (version !== undefined) {
+      const versionNumber = positiveInt(version);
+      if (!versionNumber) throw new BadRequestError("Version must be a positive whole number");
+      data.version = versionNumber;
+    }
 
     const updated = await prisma.lectureMaterial.update({
       where: { materialId },
-      data: updateData,
+      data,
+      include: RECORDING_INCLUDE,
     });
 
     return res.json({
       success: true,
       message: "Recording updated successfully",
-      data: {
-        material_id: updated.materialId,
-        title: updated.title,
-        status: updated.status,
-      },
+      data: formatRecording(updated),
     });
   } catch (error) {
-    console.error("updateRecording error:", error);
-    return res.status(500).json({ success: false, message: "Failed to update recording" });
+    return handleError(res, error, "updateRecording", "Failed to update recording");
   }
 }
 
@@ -400,12 +354,12 @@ async function updateRecording(req, res) {
  */
 async function deleteRecording(req, res) {
   try {
-    const materialId = Number(req.params.id);
-    if (isNaN(materialId)) {
+    const materialId = positiveInt(req.params.id);
+    if (!materialId) {
       return res.status(400).json({ success: false, message: "Invalid recording ID" });
     }
 
-    const existing = await prisma.lectureMaterial.findUnique({ where: { materialId } });
+    const existing = await prisma.lectureMaterial.findFirst({ where: { materialId, materialType: "VIDEO" } });
     if (!existing) {
       return res.status(404).json({ success: false, message: "Recording not found" });
     }
@@ -417,8 +371,7 @@ async function deleteRecording(req, res) {
       message: "Recording deleted successfully",
     });
   } catch (error) {
-    console.error("deleteRecording error:", error);
-    return res.status(500).json({ success: false, message: "Failed to delete recording" });
+    return handleError(res, error, "deleteRecording", "Failed to delete recording");
   }
 }
 

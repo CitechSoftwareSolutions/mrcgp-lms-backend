@@ -1,5 +1,6 @@
 const express = require("express");
 const router = express.Router();
+const { authenticateToken, requireAdmin } = require("../middleware/auth.middleware");
 const {
   listRecordings,
   getRecordingById,
@@ -8,10 +9,11 @@ const {
   deleteRecording,
 } = require("../controllers/recordings.controller");
 
-router.get("/", listRecordings);
-router.get("/:id", getRecordingById);
-router.post("/", createRecording);
-router.put("/:id", updateRecording);
-router.delete("/:id", deleteRecording);
+// Recording management is for administrators only
+router.get("/", authenticateToken, requireAdmin, listRecordings);
+router.get("/:id", authenticateToken, requireAdmin, getRecordingById);
+router.post("/", authenticateToken, requireAdmin, createRecording);
+router.put("/:id", authenticateToken, requireAdmin, updateRecording);
+router.delete("/:id", authenticateToken, requireAdmin, deleteRecording);
 
 module.exports = router;
