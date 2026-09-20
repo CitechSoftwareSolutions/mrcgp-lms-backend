@@ -40,6 +40,35 @@ async function registerStudent(req, res, next) {
 }
 
 /**
+ * Controller to fetch next sequential student registration code
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getNextStudentCode(req, res, next) {
+  try {
+    const studentCode = await studentService.generateStudentCode();
+    return res.status(200).json({
+      success: true,
+      data: { studentCode },
+      studentCode,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+    console.error("Error generating next student code:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while generating student code",
+    });
+  }
+}
+
+/**
  * Controller to handle student listing, searching, and filtering
  * @param {import("express").Request} req
  * @param {import("express").Response} res
@@ -167,6 +196,70 @@ async function deleteStudent(req, res, next) {
     return res.status(500).json({
       success: false,
       message: "Internal server error while deleting student",
+    });
+  }
+}
+
+/**
+ * Controller to handle bulk deleting students
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function bulkDeleteStudents(req, res, next) {
+  try {
+    const { studentIds } = req.body;
+    const result = await studentService.bulkDeleteStudents(studentIds, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: `Successfully deleted ${result.count} student(s)`,
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error bulk deleting students:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while bulk deleting students",
+    });
+  }
+}
+
+/**
+ * Controller to handle bulk updating student status
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function bulkUpdateStudentStatus(req, res, next) {
+  try {
+    const { studentIds, status } = req.body;
+    const result = await studentService.bulkUpdateStudentStatus(studentIds, status, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: `Successfully updated status to ${status} for ${result.count} student(s)`,
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error bulk updating student status:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while bulk updating student status",
     });
   }
 }
@@ -616,10 +709,13 @@ async function getStudentEnrolledCourses(req, res, next) {
 
 module.exports = {
   registerStudent,
+  getNextStudentCode,
   getStudents,
   getStudentById,
   updateStudent,
   deleteStudent,
+  bulkDeleteStudents,
+  bulkUpdateStudentStatus,
   assignStudentToBatch,
   bulkAssignStudentsToBatch,
   getStudentBatches,

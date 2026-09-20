@@ -12,21 +12,50 @@ const ALLOWED_SORT_FIELDS = ["createdAt", "fullName", "email", "studentCode"];
 const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
 /**
- * Generate a unique student code in the format STU-YYYY-XXXXX
+ * Generate a sequential student registration code (e.g. STU-2026-0001, STU-2026-0002, etc.)
+ * in order of student additions.
  * @returns {Promise<string>}
  */
 async function generateStudentCode() {
   const currentYear = new Date().getFullYear();
+  const students = await prisma.student.findMany({
+    select: { studentCode: true },
+  });
+
+  let maxSeq = 0;
+  const yearPrefix = `STU-${currentYear}-`;
+  for (const s of students) {
+    if (s.studentCode) {
+      if (s.studentCode.startsWith(yearPrefix)) {
+        const numPart = s.studentCode.slice(yearPrefix.length);
+        const parsed = parseInt(numPart, 10);
+        // Ignore legacy 5-digit random numbers (>= 10000) so sequential 1, 2, 3 starts cleanly
+        if (!isNaN(parsed) && parsed < 10000 && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      } else if (/^STU-\d+$/i.test(s.studentCode)) {
+        const numPart = s.studentCode.replace(/^STU-/i, "");
+        const parsed = parseInt(numPart, 10);
+        if (!isNaN(parsed) && parsed < 10000 && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      }
+    }
+  }
+
+  let nextSeq = maxSeq > 0 ? maxSeq + 1 : Math.max(1, students.length + 1);
   let unique = false;
   let candidateCode = "";
 
   while (!unique) {
-    const randomDigits = Math.floor(10000 + Math.random() * 90000);
-    candidateCode = `STU-${currentYear}-${randomDigits}`;
+    const padded = String(nextSeq).padStart(4, "0");
+    candidateCode = `STU-${currentYear}-${padded}`;
 
     const existing = await studentRepository.findStudentByCode(candidateCode);
     if (!existing) {
       unique = true;
+    } else {
+      nextSeq++;
     }
   }
 
@@ -45,7 +74,23 @@ async function registerStudent(inputData) {
     throw error;
   }
 
-  const { fullName, email, password, phone, dob, address, country, studentCode: customCode, batchId } = inputData;
+  const {
+    fullName,
+    email,
+    password,
+    phone,
+    dob,
+    address,
+    country,
+    studentCode: customCode,
+    courseId,
+    batchId,
+    enrollmentType,
+    startDate,
+    endDate,
+    paymentPlan,
+  } = inputData;
+
 
   // 1. Validate fullName
   if (!fullName || typeof fullName !== "string" || fullName.trim().length < 2) {
@@ -154,6 +199,13 @@ async function registerStudent(inputData) {
       enrollmentData = { batchId: Number(batchId) };
       enrolledBatch = existingBatch;
     }
+  } else if (courseId && Number(courseId) > 0) {
+    enrollmentData = {
+      courseId: Number(courseId),
+      startDate: startDate || null,
+      endDate: endDate || null,
+      enrollmentType: enrollmentType || "INDIVIDUAL",
+    };
   }
 
   // 10b. The payment plan chosen on the form. It is checked here, before anything is
@@ -211,6 +263,8 @@ async function registerStudent(inputData) {
       fullName: user.fullName,
       studentCode: student.studentCode,
       initialPassword: password,
+      courseName: enrollment?.batch?.course?.courseName || undefined,
+      batchName: enrollment?.batch?.batchName || undefined,
     });
   } catch (emailErr) {
     console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
@@ -461,6 +515,10 @@ async function updateStudent(idParam, inputData, requestingUser) {
   }
 
   // 2. Email update
+  const previousEmail = existingStudent.user?.email;
+  let isEmailChanged = false;
+  let updatedNewEmail = null;
+
   if (email !== undefined) {
     if (typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
       const error = new Error("A valid email address is required");
@@ -468,7 +526,7 @@ async function updateStudent(idParam, inputData, requestingUser) {
       throw error;
     }
     const normalizedEmail = email.trim().toLowerCase();
-    if (normalizedEmail !== existingStudent.user.email) {
+    if (normalizedEmail !== previousEmail?.toLowerCase()) {
       const duplicateUser = await studentRepository.findUserByEmail(normalizedEmail);
       if (duplicateUser && duplicateUser.userId !== existingStudent.userId) {
         const error = new Error("An account with this email address already exists");
@@ -476,6 +534,8 @@ async function updateStudent(idParam, inputData, requestingUser) {
         throw error;
       }
       userData.email = normalizedEmail;
+      isEmailChanged = true;
+      updatedNewEmail = normalizedEmail;
     }
   }
 
@@ -535,12 +595,37 @@ async function updateStudent(idParam, inputData, requestingUser) {
     studentData.address = typeof address === "string" && address.trim().length > 0 ? address.trim() : null;
   }
 
-  return await studentRepository.updateStudent({
+  const updatedStudent = await studentRepository.updateStudent({
     studentId,
     userId: existingStudent.userId,
     userData,
     studentData,
   });
+
+  // If email was changed, dispatch dual notifications (to old email for security, to new email for login credentials confirmation)
+  if (isEmailChanged && previousEmail && updatedNewEmail) {
+    const studentFullName = userData.fullName || existingStudent.user?.fullName || "Candidate";
+    const studentCode = existingStudent.studentCode || `STU-${studentId}`;
+
+    Promise.all([
+      emailService.sendStudentEmailChangedNotificationToOldEmail({
+        oldEmail: previousEmail,
+        newEmail: updatedNewEmail,
+        fullName: studentFullName,
+        studentCode,
+      }),
+      emailService.sendStudentEmailChangedNotificationToNewEmail({
+        newEmail: updatedNewEmail,
+        oldEmail: previousEmail,
+        fullName: studentFullName,
+        studentCode,
+      }),
+    ]).catch((err) => {
+      console.error(`[StudentService] ⚠️ Error sending email change notifications:`, err.message);
+    });
+  }
+
+  return updatedStudent;
 }
 
 /**
@@ -571,6 +656,78 @@ async function deleteStudent(idParam) {
     fullName: existingStudent.user?.fullName,
     email: existingStudent.user?.email,
   };
+}
+
+/**
+ * Bulk delete multiple students
+ * @param {number[]} studentIds
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function bulkDeleteStudents(studentIds, requestingUser) {
+  if (requestingUser.role !== "ADMIN") {
+    const error = new Error("Access denied: Only administrators can delete students");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  if (!Array.isArray(studentIds) || studentIds.length === 0) {
+    const error = new Error("studentIds must be a non-empty array of IDs");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const sanitizedIds = studentIds
+    .map((id) => parseInt(id, 10))
+    .filter((id) => !isNaN(id) && id > 0);
+
+  if (sanitizedIds.length === 0) {
+    const error = new Error("No valid student IDs provided");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return await studentRepository.bulkDeleteStudents(sanitizedIds);
+}
+
+/**
+ * Bulk update account status for multiple students
+ * @param {number[]} studentIds
+ * @param {string} status
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function bulkUpdateStudentStatus(studentIds, status, requestingUser) {
+  if (requestingUser.role !== "ADMIN") {
+    const error = new Error("Access denied: Only administrators can update student status");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  if (!Array.isArray(studentIds) || studentIds.length === 0) {
+    const error = new Error("studentIds must be a non-empty array of IDs");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const upperStatus = typeof status === "string" ? status.trim().toUpperCase() : "";
+  if (!ALLOWED_USER_STATUSES.includes(upperStatus)) {
+    const error = new Error(`Invalid status. Allowed values: ${ALLOWED_USER_STATUSES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const sanitizedIds = studentIds
+    .map((id) => parseInt(id, 10))
+    .filter((id) => !isNaN(id) && id > 0);
+
+  if (sanitizedIds.length === 0) {
+    const error = new Error("No valid student IDs provided");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return await studentRepository.bulkUpdateStudentStatus(sanitizedIds, upperStatus);
 }
 
 /**
@@ -1562,6 +1719,8 @@ module.exports = {
   getStudentById,
   updateStudent,
   deleteStudent,
+  bulkDeleteStudents,
+  bulkUpdateStudentStatus,
   assignStudentToBatch,
   bulkAssignStudentsToBatch,
   getStudentBatches,

@@ -358,12 +358,15 @@ model Enrollment {
 }
 
 model Module {
-  moduleId    Int          @id @default(autoincrement()) @map("module_id")
-  courseId    Int          @map("course_id")
-  moduleName  String       @map("module_name")
-  moduleOrder Int          @map("module_order")
-  description String?      @map("description")
-  status      ModuleStatus @map("status")
+  moduleId         Int          @id @default(autoincrement()) @map("module_id")
+  courseId         Int          @map("course_id")
+  moduleName       String       @map("module_name")
+  moduleOrder      Int          @map("module_order")
+  description      String?      @map("description")
+  status           ModuleStatus @map("status")
+  bannerImageUrl   String?      @map("banner_image_url")
+  curriculumText   String?      @map("curriculum_text")
+  curriculumPdfUrl String?      @map("curriculum_pdf_url")
 
   course             Course              @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
   lectureMaterials   LectureMaterial[]
