@@ -1,0 +1,2 @@
+-- This migration was created as a placeholder and contains no schema changes.
+-- The intended changes were incorporated into subsequent migrations.

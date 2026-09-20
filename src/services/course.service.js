@@ -1,3 +1,4 @@
+
 const courseRepository = require("../repositories/course.repository");
 
 const ALLOWED_COURSE_STATUSES = ["ACTIVE", "INACTIVE", "DRAFT"];
@@ -55,24 +56,23 @@ async function createCourse(inputData, userId = null) {
   }
   const normalizedDurationWeeks = Number(durationWeeks);
 
-  // 3. Validate & Normalize currencyCode (Required for new courses, must be in supported allow-list)
-  if (
-    currencyCode === undefined ||
-    currencyCode === null ||
-    currencyCode === "" ||
-    typeof currencyCode !== "string"
-  ) {
-    const error = new Error(`Currency code is required. Supported currencies: ${SUPPORTED_CURRENCIES.join(", ")}`);
-    error.statusCode = 400;
-    throw error;
-  }
-  const normalizedCurrencyCode = currencyCode.trim().toUpperCase();
-  if (!SUPPORTED_CURRENCIES.includes(normalizedCurrencyCode)) {
-    const error = new Error(
-      `Unsupported currency code "${currencyCode}". Supported currencies: ${SUPPORTED_CURRENCIES.join(", ")}`
-    );
-    error.statusCode = 400;
-    throw error;
+  // 3. Validate & Normalize currencyCode (Defaults to GBP if not provided)
+  let normalizedCurrencyCode = "GBP";
+  if (currencyCode !== undefined && currencyCode !== null && currencyCode !== "") {
+    if (typeof currencyCode !== "string") {
+      const error = new Error(`Currency code must be a string. Supported currencies: ${SUPPORTED_CURRENCIES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const code = currencyCode.trim().toUpperCase();
+    if (!SUPPORTED_CURRENCIES.includes(code)) {
+      const error = new Error(
+        `Unsupported currency code "${currencyCode}". Supported currencies: ${SUPPORTED_CURRENCIES.join(", ")}`
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedCurrencyCode = code;
   }
 
   // 4. Validate & Normalize deliveryOptions
@@ -335,7 +335,23 @@ async function createCourse(inputData, userId = null) {
     }
   }
 
-  // 10. Build sanitized payload for repository
+  // 10. Sanitize initial modules if provided
+  let sanitizedModules = [];
+  if (Array.isArray(inputData.modules) && inputData.modules.length > 0) {
+    sanitizedModules = inputData.modules
+      .filter((m) => m && typeof m.moduleName === "string" && m.moduleName.trim().length > 0)
+      .map((m, idx) => ({
+        moduleName: m.moduleName.trim(),
+        moduleOrder: typeof m.moduleOrder === "number" && m.moduleOrder > 0 ? m.moduleOrder : idx + 1,
+        description: m.description ? String(m.description).trim() : null,
+        status: m.status && ALLOWED_MODULE_STATUSES.includes(m.status.toUpperCase()) ? m.status.toUpperCase() : "ACTIVE",
+        bannerImageUrl: m.bannerImageUrl ? String(m.bannerImageUrl).trim() : null,
+        curriculumText: m.curriculumText ? String(m.curriculumText).trim() : null,
+        curriculumPdfUrl: m.curriculumPdfUrl ? String(m.curriculumPdfUrl).trim() : null,
+      }));
+  }
+
+  // 11. Build sanitized payload for repository
   const coursePayload = {
     courseName: normalizedCourseName,
     description: normalizedDescription,
@@ -348,7 +364,8 @@ async function createCourse(inputData, userId = null) {
   if (
     sanitizedDeliveryOptions.length > 0 ||
     sanitizedPaymentOptions.length > 0 ||
-    sanitizedBatchData !== null
+    sanitizedBatchData !== null ||
+    sanitizedModules.length > 0
   ) {
     return await courseRepository.createCourseWithRelations(
       coursePayload,
@@ -356,7 +373,8 @@ async function createCourse(inputData, userId = null) {
       sanitizedPaymentOptions,
       sanitizedBatchData,
       sanitizedSessions,
-      sanitizedExams
+      sanitizedExams,
+      sanitizedModules
     );
   }
 
@@ -834,4 +852,279 @@ module.exports = {
   ALLOWED_COURSE_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
+  listModules,
+  createModule,
+  updateModule,
+  deleteModule,
 };
+
+// ==========================================
+// MODULE SERVICE FUNCTIONS
+// ==========================================
+
+const storageService = require("./storage.service");
+
+const ALLOWED_MODULE_STATUSES = ["ACTIVE", "INACTIVE"];
+const ALLOWED_BANNER_MIMES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+const ALLOWED_CURRICULUM_MIMES = ["application/pdf"];
+
+/**
+ * List all modules for a course
+ * @param {number|string} courseId
+ * @returns {Promise<Array>}
+ */
+async function listModules(courseId) {
+  if (!courseId || !Number.isInteger(Number(courseId)) || Number(courseId) <= 0) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const course = await courseRepository.getCourseById(Number(courseId));
+  if (!course) {
+    const error = new Error("Course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  return await courseRepository.getModulesByCourseId(Number(courseId));
+}
+
+/**
+ * Create a new module for a course
+ * Handles optional R2 banner image upload and curriculum PDF upload
+ * @param {number|string} courseId
+ * @param {object} inputData
+ * @param {Express.Multer.File|null} bannerFile
+ * @param {Express.Multer.File|null} curriculumFile
+ * @returns {Promise<object>}
+ */
+async function createModule(courseId, inputData, bannerFile = null, curriculumFile = null) {
+  const numericCourseId = Number(courseId);
+
+  // Validate courseId
+  if (!courseId || !Number.isInteger(numericCourseId) || numericCourseId <= 0) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate course exists
+  const course = await courseRepository.getCourseById(numericCourseId);
+  if (!course) {
+    const error = new Error("Course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const { moduleName, description, status, curriculumText } = inputData;
+
+  // Validate moduleName
+  if (!moduleName || typeof moduleName !== "string" || moduleName.trim().length === 0) {
+    const error = new Error("Module name is required and cannot be empty");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate status if provided
+  if (status !== undefined && !ALLOWED_MODULE_STATUSES.includes(status.toUpperCase())) {
+    const error = new Error(`Invalid status. Allowed values: ${ALLOWED_MODULE_STATUSES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate banner image file if provided
+  if (bannerFile) {
+    if (!ALLOWED_BANNER_MIMES.includes(bannerFile.mimetype)) {
+      const error = new Error("Banner image must be a JPEG, PNG, WebP, or GIF");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // Validate curriculum PDF if provided
+  if (curriculumFile) {
+    if (!ALLOWED_CURRICULUM_MIMES.includes(curriculumFile.mimetype)) {
+      const error = new Error("Curriculum file must be a PDF");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // Auto-assign order
+  const moduleOrder = await courseRepository.getNextModuleOrder(numericCourseId);
+
+  // Upload banner image to R2 if provided
+  let bannerImageUrl = null;
+  if (bannerFile) {
+    const uploadResult = await storageService.uploadFile({
+      buffer: bannerFile.buffer,
+      originalname: bannerFile.originalname,
+      mimetype: bannerFile.mimetype,
+      folder: "module-banners",
+    });
+    bannerImageUrl = uploadResult.fileUrl;
+  }
+
+  // Upload curriculum PDF to R2 if provided
+  let curriculumPdfUrl = null;
+  if (curriculumFile) {
+    try {
+      const uploadResult = await storageService.uploadFile({
+        buffer: curriculumFile.buffer,
+        originalname: curriculumFile.originalname,
+        mimetype: curriculumFile.mimetype,
+        folder: "module-curricula",
+      });
+      curriculumPdfUrl = uploadResult.fileUrl;
+    } catch (err) {
+      // Clean up banner if curriculum upload fails
+      if (bannerImageUrl) {
+        const bannerKey = storageService.extractKeyFromUrl(bannerImageUrl);
+        await storageService.deleteFile(bannerKey);
+      }
+      throw err;
+    }
+  }
+
+  return await courseRepository.createModule(numericCourseId, {
+    moduleName: moduleName.trim(),
+    moduleOrder,
+    description: description ? description.trim() : null,
+    status: status ? status.toUpperCase() : "ACTIVE",
+    bannerImageUrl,
+    curriculumText: curriculumText ? curriculumText.trim() : null,
+    curriculumPdfUrl,
+  });
+}
+
+/**
+ * Update a module's details
+ * @param {number|string} courseId
+ * @param {number|string} moduleId
+ * @param {object} inputData
+ * @param {Express.Multer.File|null} bannerFile
+ * @param {Express.Multer.File|null} curriculumFile
+ * @returns {Promise<object>}
+ */
+async function updateModule(courseId, moduleId, inputData, bannerFile = null, curriculumFile = null) {
+  const numericCourseId = Number(courseId);
+  const numericModuleId = Number(moduleId);
+
+  if (!numericCourseId || !Number.isInteger(numericCourseId) || numericCourseId <= 0) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!numericModuleId || !Number.isInteger(numericModuleId) || numericModuleId <= 0) {
+    const error = new Error("Module ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate status if provided
+  const { moduleName, description, status, curriculumText } = inputData;
+  if (status !== undefined && !ALLOWED_MODULE_STATUSES.includes(status.toUpperCase())) {
+    const error = new Error(`Invalid status. Allowed values: ${ALLOWED_MODULE_STATUSES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate banner file
+  if (bannerFile && !ALLOWED_BANNER_MIMES.includes(bannerFile.mimetype)) {
+    const error = new Error("Banner image must be a JPEG, PNG, WebP, or GIF");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate curriculum PDF
+  if (curriculumFile && !ALLOWED_CURRICULUM_MIMES.includes(curriculumFile.mimetype)) {
+    const error = new Error("Curriculum file must be a PDF");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Upload new banner to R2 if provided
+  let bannerImageUrl;
+  if (bannerFile) {
+    const uploadResult = await storageService.uploadFile({
+      buffer: bannerFile.buffer,
+      originalname: bannerFile.originalname,
+      mimetype: bannerFile.mimetype,
+      folder: "module-banners",
+    });
+    bannerImageUrl = uploadResult.fileUrl;
+  }
+
+  // Upload new curriculum PDF to R2 if provided
+  let curriculumPdfUrl;
+  if (curriculumFile) {
+    const uploadResult = await storageService.uploadFile({
+      buffer: curriculumFile.buffer,
+      originalname: curriculumFile.originalname,
+      mimetype: curriculumFile.mimetype,
+      folder: "module-curricula",
+    });
+    curriculumPdfUrl = uploadResult.fileUrl;
+  }
+
+  const updateData = {
+    ...(moduleName !== undefined && { moduleName: moduleName.trim() }),
+    ...(description !== undefined && { description: description ? description.trim() : null }),
+    ...(status !== undefined && { status: status.toUpperCase() }),
+    ...(curriculumText !== undefined && { curriculumText: curriculumText ? curriculumText.trim() : null }),
+    ...(bannerImageUrl !== undefined && { bannerImageUrl }),
+    ...(curriculumPdfUrl !== undefined && { curriculumPdfUrl }),
+  };
+
+  const updated = await courseRepository.updateModule(numericModuleId, numericCourseId, updateData);
+  if (!updated) {
+    const error = new Error("Module not found or does not belong to this course");
+    error.statusCode = 404;
+    throw error;
+  }
+  return updated;
+}
+
+/**
+ * Delete a module and clean up its R2 assets
+ * @param {number|string} courseId
+ * @param {number|string} moduleId
+ * @returns {Promise<object>}
+ */
+async function deleteModule(courseId, moduleId) {
+  const numericCourseId = Number(courseId);
+  const numericModuleId = Number(moduleId);
+
+  if (!numericCourseId || !Number.isInteger(numericCourseId) || numericCourseId <= 0) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!numericModuleId || !Number.isInteger(numericModuleId) || numericModuleId <= 0) {
+    const error = new Error("Module ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const deleted = await courseRepository.deleteModule(numericModuleId, numericCourseId);
+  if (!deleted) {
+    const error = new Error("Module not found or does not belong to this course");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // Clean up R2 assets asynchronously (don't block the response)
+  if (deleted.bannerImageUrl) {
+    const key = storageService.extractKeyFromUrl(deleted.bannerImageUrl);
+    storageService.deleteFile(key).catch((err) =>
+      console.error(`Failed to delete module banner [moduleId=${numericModuleId}]:`, err.message)
+    );
+  }
+  if (deleted.curriculumPdfUrl) {
+    const key = storageService.extractKeyFromUrl(deleted.curriculumPdfUrl);
+    storageService.deleteFile(key).catch((err) =>
+      console.error(`Failed to delete module curriculum PDF [moduleId=${numericModuleId}]:`, err.message)
+    );
+  }
+
+  return deleted;
+}
