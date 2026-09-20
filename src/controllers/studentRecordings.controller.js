@@ -1,5 +1,6 @@
 const prisma = require("../config/db");
 const { verifyToken } = require("../middleware/auth.middleware");
+const paymentAccessService = require("../services/paymentAccess.service");
 
 async function resolveStudentFromReq(req) {
   if (req.query?.student_id && !isNaN(Number(req.query.student_id))) {
@@ -85,6 +86,8 @@ async function getStudentRecordings(req, res) {
       },
     });
 
+    const accessEval = studentId ? await paymentAccessService.evaluateStudentAccess(studentId) : null;
+
     const formattedRecordings = materials.map((m) => {
       const prog = m.materialProgress && m.materialProgress.length > 0 ? m.materialProgress[0] : null;
       const durationSecs = m.durationSecs || 0;
@@ -99,12 +102,14 @@ async function getStudentRecordings(req, res) {
       }
 
       const durationLabel = formatDuration(durationSecs);
+      const access = paymentAccessService.checkMaterialAccess(m, accessEval);
+      const isLocked = !access.isAccessible;
 
       return {
         material_id: m.materialId,
         title: m.title,
         description: m.description,
-        file_url: m.fileUrl,
+        file_url: isLocked ? "" : m.fileUrl,
         thumbnail_url: m.thumbnailUrl,
         duration_secs: durationSecs,
         duration_label: durationLabel,
@@ -119,7 +124,8 @@ async function getStudentRecordings(req, res) {
         watched_pct: watchedPct,
         watched_secs: watchedSecs,
         is_completed: isCompleted,
-        is_locked: false,
+        is_locked: isLocked,
+        lock_reason: access.lockReason || null,
       };
     });
 
@@ -130,6 +136,8 @@ async function getStudentRecordings(req, res) {
         student_code: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : ""),
         student_id: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : ""),
         phone_number: student?.user?.phone || student?.guardianPhone || "",
+        has_overdue_payment: accessEval?.hasOverduePayment || false,
+        overdue_installments: accessEval?.overdueInstallments || [],
         recordings: formattedRecordings,
       },
     });
@@ -172,6 +180,19 @@ async function getStudentRecordingById(req, res) {
       return res.status(404).json({ success: false, message: "Recording not found" });
     }
 
+    const accessEval = studentId ? await paymentAccessService.evaluateStudentAccess(studentId) : null;
+    const access = paymentAccessService.checkMaterialAccess(material, accessEval);
+
+    if (!access.isAccessible) {
+      return res.status(403).json({
+        success: false,
+        message: "This lecture recording is locked because an installment payment is pending. Please settle your installment to unlock.",
+        is_payment_locked: true,
+        lock_reason: "PAYMENT_OVERDUE",
+        overdue_installments: accessEval?.overdueInstallments || [],
+      });
+    }
+
     // Fetch sibling module recordings for right sidebar list
     const moduleRecordings = await prisma.lectureMaterial.findMany({
       where: {
@@ -193,6 +214,9 @@ async function getStudentRecordingById(req, res) {
     const formattedModuleRecordings = moduleRecordings.map((m) => {
       const mProg = m.materialProgress && m.materialProgress.length > 0 ? m.materialProgress[0] : null;
       const durationLabel = formatDuration(m.durationSecs || 0);
+      const mAccess = paymentAccessService.checkMaterialAccess(m, accessEval);
+      const isLocked = !mAccess.isAccessible;
+
       return {
         material_id: m.materialId,
         title: m.title,
@@ -200,6 +224,7 @@ async function getStudentRecordingById(req, res) {
         duration_label: durationLabel,
         is_completed: mProg ? mProg.isCompleted : false,
         is_active: m.materialId === materialId,
+        is_locked: isLocked,
       };
     });
 

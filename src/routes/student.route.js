@@ -58,6 +58,13 @@ router.get(
   studentController.getStudentDashboard
 );
 
+// GET /api/students/payment-access-status - Check student payment compliance & overdue status
+router.get(
+  "/payment-access-status",
+  authenticateToken,
+  studentController.getPaymentAccessStatus
+);
+
 // PATCH /api/students/notifications/:id/read - Mark single notification as read
 router.patch(
   "/notifications/:id/read",
