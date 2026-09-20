@@ -40,6 +40,35 @@ async function registerStudent(req, res, next) {
 }
 
 /**
+ * Controller to fetch next sequential student registration code
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getNextStudentCode(req, res, next) {
+  try {
+    const studentCode = await studentService.generateStudentCode();
+    return res.status(200).json({
+      success: true,
+      data: { studentCode },
+      studentCode,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+    console.error("Error generating next student code:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while generating student code",
+    });
+  }
+}
+
+/**
  * Controller to handle student listing, searching, and filtering
  * @param {import("express").Request} req
  * @param {import("express").Response} res
