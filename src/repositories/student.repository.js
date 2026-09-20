@@ -468,6 +468,18 @@ async function updateStudent({ studentId, userId, userData, studentData }) {
           where: { userId },
           data: userData,
         });
+
+        if (userData.status === "INACTIVE") {
+          await tx.enrollment.updateMany({
+            where: { studentId },
+            data: { accessStatus: "CLOSED", status: "SUSPENDED" },
+          });
+        } else if (userData.status === "ACTIVE") {
+          await tx.enrollment.updateMany({
+            where: { studentId },
+            data: { accessStatus: "OPEN", status: "ACTIVE" },
+          });
+        }
       }
 
       if (studentData && Object.keys(studentData).length > 0) {

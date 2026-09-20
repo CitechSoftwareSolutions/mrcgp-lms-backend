@@ -707,6 +707,54 @@ async function getStudentEnrolledCourses(req, res, next) {
   }
 }
 
+/**
+ * Controller to fetch student payment access compliance & overdue status
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ */
+async function getPaymentAccessStatus(req, res) {
+  try {
+    const paymentAccessService = require("../services/paymentAccess.service");
+    let studentId = req.user?.studentId;
+
+    if (!studentId && req.user?.userId) {
+      const student = await prisma.student.findUnique({
+        where: { userId: req.user.userId },
+        select: { studentId: true },
+      });
+      studentId = student?.studentId;
+    }
+
+    if (!studentId && req.query.student_id) {
+      studentId = Number(req.query.student_id);
+    }
+
+    if (!studentId) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          hasOverduePayment: false,
+          isFullyLocked: false,
+          overdueInstallments: [],
+        },
+      });
+    }
+
+    const accessData = await paymentAccessService.evaluateStudentAccess(studentId);
+
+    return res.status(200).json({
+      success: true,
+      data: accessData,
+    });
+  } catch (error) {
+    console.error("getPaymentAccessStatus error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to evaluate payment access status",
+    });
+  }
+}
+
 module.exports = {
   registerStudent,
   getNextStudentCode,
@@ -727,6 +775,7 @@ module.exports = {
   markNotificationRead,
   markAllNotificationsRead,
   getStudentEnrolledCourses,
+  getPaymentAccessStatus,
 };
 
 

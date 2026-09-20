@@ -53,7 +53,7 @@ async function login(inputData) {
 
   // 5. Check account status
   if (user.status === "INACTIVE") {
-    const error = new Error("Your account is currently inactive. Please contact administration.");
+    const error = new Error("Your access to the LMS portal has been suspended by an administrator. Please contact support.");
     error.statusCode = 403;
     throw error;
   }
@@ -113,7 +113,7 @@ async function refreshToken(inputData) {
   }
 
   if (user.status === "INACTIVE") {
-    const error = new Error("Your account is currently inactive. Please contact administration.");
+    const error = new Error("Your access to the LMS portal has been suspended by an administrator. Please contact support.");
     error.statusCode = 403;
     throw error;
   }
@@ -220,6 +220,12 @@ async function firstTimePasswordReset(inputData) {
   if (!isMatch) {
     const error = new Error("Invalid current password");
     error.statusCode = 401;
+    throw error;
+  }
+
+  if (user.status === "INACTIVE") {
+    const error = new Error("Your access to the LMS portal has been suspended by an administrator. Please contact support.");
+    error.statusCode = 403;
     throw error;
   }
 
