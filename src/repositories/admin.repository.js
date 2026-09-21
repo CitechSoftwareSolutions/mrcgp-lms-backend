@@ -2,25 +2,29 @@ const prisma = require("../config/db");
 
 class AdminRepository {
   /**
-   * Get KPI and platform-wide summary counts
+   * Get KPI and platform-wide summary counts, with period-specific breakdown
    */
-  async getSummaryMetrics() {
+  async getSummaryMetrics(startDate, endDate) {
     const now = new Date();
+    const periodFilter = startDate && endDate ? { gte: startDate, lte: endDate } : null;
 
     const [
       totalStudents,
       activeStudents,
+      periodStudents,
       totalCourses,
       activeCourses,
       totalBatches,
       activeBatches,
       totalEnrollments,
       activeEnrollments,
+      periodEnrollments,
       materialsCount,
       examsCount,
       assignmentsCount,
       pendingGradingCount,
       successfulPayments,
+      periodPayments,
       allInstallments
     ] = await Promise.all([
       prisma.student.count(),
@@ -29,12 +33,26 @@ class AdminRepository {
           user: { status: "ACTIVE" }
         }
       }),
+      periodFilter
+        ? prisma.student.count({
+            where: {
+              user: { createdAt: periodFilter }
+            }
+          })
+        : prisma.student.count(),
       prisma.course.count(),
       prisma.course.count({ where: { status: "ACTIVE" } }),
       prisma.batch.count(),
       prisma.batch.count({ where: { status: "ACTIVE" } }),
       prisma.enrollment.count(),
       prisma.enrollment.count({ where: { status: "ACTIVE" } }),
+      periodFilter
+        ? prisma.enrollment.count({
+            where: {
+              enrolledAt: periodFilter
+            }
+          })
+        : prisma.enrollment.count(),
       prisma.lectureMaterial.count({ where: { status: "ACTIVE" } }),
       prisma.exam.count({ where: { status: { in: ["PUBLISHED", "COMPLETED"] } } }),
       prisma.assignment.count({ where: { status: "ACTIVE" } }),
@@ -43,6 +61,15 @@ class AdminRepository {
         where: { status: "SUCCESS" },
         select: { amount: true }
       }),
+      periodFilter
+        ? prisma.payment.findMany({
+            where: {
+              status: "SUCCESS",
+              paidAt: periodFilter
+            },
+            select: { amount: true }
+          })
+        : null,
       prisma.paymentInstallment.findMany({
         select: {
           amountDue: true,
@@ -57,6 +84,13 @@ class AdminRepository {
       (sum, p) => sum + parseFloat(p.amount || 0),
       0
     );
+
+    // Calculate period revenue
+    const periodRevenue = periodPayments
+      ? periodPayments.reduce((sum, p) => sum + parseFloat(p.amount || 0), 0)
+      : totalRevenue;
+
+    const periodPaymentsCount = periodPayments ? periodPayments.length : successfulPayments.length;
 
     // Calculate pending & overdue installments
     let pendingPayments = 0;
@@ -86,13 +120,17 @@ class AdminRepository {
     return {
       totalStudents,
       activeStudents,
+      periodStudents,
       totalCourses,
       activeCourses,
       totalBatches,
       activeBatches,
       totalEnrollments,
       activeEnrollments,
+      periodEnrollments,
       totalRevenue,
+      periodRevenue,
+      periodPaymentsCount,
       pendingPayments,
       overduePayments,
       overdueInstallmentsCount,

@@ -1,9 +1,13 @@
 const express = require("express");
 const authController = require("../controllers/auth.controller");
+const settingsController = require("../controllers/settings.controller");
 const { authenticateToken } = require("../middleware/auth.middleware");
 const { validateLogin, validateRefreshToken } = require("../validators/auth.validator");
 
 const router = express.Router();
+
+// GET /api/auth/branding - Public / Student LMS branding details (Logo, Title, Tagline)
+router.get("/branding", settingsController.getPublicBranding);
 
 // POST /api/auth/login - Public user authentication with field validation
 router.post("/login", validateLogin, authController.login);
