@@ -28,32 +28,38 @@ function getRelativeTime(date) {
 function getDateRange(timeRange = "month") {
   const now = new Date();
   const startDate = new Date();
+  const endDate = new Date(now);
 
   switch (timeRange) {
     case "today":
       startDate.setHours(0, 0, 0, 0);
+      endDate.setHours(23, 59, 59, 999);
       break;
     case "week":
       startDate.setDate(now.getDate() - 6);
       startDate.setHours(0, 0, 0, 0);
+      endDate.setHours(23, 59, 59, 999);
       break;
     case "6months":
-      startDate.setMonth(now.getMonth() - 5);
-      startDate.setDate(1);
+      startDate.setMonth(now.getMonth() - 5, 1);
       startDate.setHours(0, 0, 0, 0);
+      endDate.setHours(23, 59, 59, 999);
       break;
     case "year":
       startDate.setMonth(0, 1);
       startDate.setHours(0, 0, 0, 0);
+      endDate.setMonth(11, 31);
+      endDate.setHours(23, 59, 59, 999);
       break;
     case "month":
     default:
       startDate.setDate(now.getDate() - 29);
       startDate.setHours(0, 0, 0, 0);
+      endDate.setHours(23, 59, 59, 999);
       break;
   }
 
-  return { startDate, endDate: now };
+  return { startDate, endDate };
 }
 
 class AdminService {
@@ -78,16 +84,16 @@ class AdminService {
       attentionRequired,
       studentTrendRaw
     ] = await Promise.all([
-      adminRepository.getSummaryMetrics(),
+      adminRepository.getSummaryMetrics(startDate, endDate),
       adminRepository.getRevenueData(startDate, endDate),
       adminRepository.getAllInstallments(),
       adminRepository.getRevenueByCourse(),
-      adminRepository.getRecentPayments(8),
-      adminRepository.getPaymentAlerts(10),
-      adminRepository.getTrendingCourses(6),
+      adminRepository.getRecentPayments(20),
+      adminRepository.getPaymentAlerts(15),
+      adminRepository.getTrendingCourses(10),
       adminRepository.getBatchOverview(),
-      adminRepository.getUpcomingEvents(8),
-      adminRepository.getRecentSystemActivities(15),
+      adminRepository.getUpcomingEvents(15),
+      adminRepository.getRecentSystemActivities(25),
       adminRepository.getAttentionRequired(),
       adminRepository.getStudentEnrollmentTrend()
     ]);
@@ -250,28 +256,27 @@ class AdminService {
    * Helper to build a continuous time-series array for revenue charts
    */
   buildRevenueTimeSeries(payments, timeRange, startDate, endDate) {
-    const series = [];
     const dateMap = new Map();
 
     if (timeRange === "today") {
-      // 24-hour breakdown
+      // 8 time-buckets across 24h: 00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00
       for (let h = 0; h < 24; h += 3) {
-        const label = `${h}:00`;
+        const label = `${String(h).padStart(2, "0")}:00`;
         dateMap.set(label, { label, revenue: 0, count: 0 });
       }
 
       for (const p of payments) {
         const h = new Date(p.paidAt).getHours();
         const bucket = Math.floor(h / 3) * 3;
-        const label = `${bucket}:00`;
+        const label = `${String(bucket).padStart(2, "0")}:00`;
         if (dateMap.has(label)) {
           const item = dateMap.get(label);
           item.revenue += parseFloat(p.amount || 0);
           item.count += 1;
         }
       }
-    } else if (timeRange === "week" || timeRange === "month") {
-      // Daily breakdown
+    } else if (timeRange === "week") {
+      // 7 days breakdown: e.g. "Sep 15", "Sep 16"
       const cur = new Date(startDate);
       while (cur <= endDate) {
         const label = cur.toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -287,17 +292,50 @@ class AdminService {
           item.count += 1;
         }
       }
-    } else {
-      // 6months / year: Monthly breakdown
+    } else if (timeRange === "month") {
+      // 30 days daily breakdown
       const cur = new Date(startDate);
       while (cur <= endDate) {
-        const label = cur.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
+        const label = cur.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+        dateMap.set(label, { label, revenue: 0, count: 0, isoDate: cur.toISOString() });
+        cur.setDate(cur.getDate() + 1);
+      }
+
+      for (const p of payments) {
+        const label = new Date(p.paidAt).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+        if (dateMap.has(label)) {
+          const item = dateMap.get(label);
+          item.revenue += parseFloat(p.amount || 0);
+          item.count += 1;
+        }
+      }
+    } else if (timeRange === "6months") {
+      // 6 calendar months
+      for (let i = 0; i < 6; i++) {
+        const d = new Date(startDate.getFullYear(), startDate.getMonth() + i, 1);
+        const label = d.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
         dateMap.set(label, { label, revenue: 0, count: 0 });
-        cur.setMonth(cur.getMonth() + 1);
       }
 
       for (const p of payments) {
         const label = new Date(p.paidAt).toLocaleDateString("en-US", { month: "short", year: "2-digit" });
+        if (dateMap.has(label)) {
+          const item = dateMap.get(label);
+          item.revenue += parseFloat(p.amount || 0);
+          item.count += 1;
+        }
+      }
+    } else {
+      // Year: 12 months (Jan - Dec) of current year
+      const year = startDate.getFullYear();
+      for (let m = 0; m < 12; m++) {
+        const d = new Date(year, m, 1);
+        const label = d.toLocaleDateString("en-US", { month: "short" });
+        dateMap.set(label, { label, revenue: 0, count: 0 });
+      }
+
+      for (const p of payments) {
+        const label = new Date(p.paidAt).toLocaleDateString("en-US", { month: "short" });
         if (dateMap.has(label)) {
           const item = dateMap.get(label);
           item.revenue += parseFloat(p.amount || 0);
