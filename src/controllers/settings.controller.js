@@ -191,6 +191,29 @@ class SettingsController {
       next(err);
     }
   }
+
+  /**
+   * GET /api/auth/branding
+   * Public & student branding details (logo, title, tagline)
+   */
+  async getPublicBranding(req, res, next) {
+    try {
+      const settings = await settingsService.getSystemSettings();
+      return res.status(200).json({
+        success: true,
+        message: "Branding retrieved successfully",
+        data: {
+          logoUrl: settings.branding?.logoUrl || null,
+          portalTitle: settings.branding?.portalTitle || "MRCGP Fast Track LMS",
+          loginTagline: settings.branding?.loginTagline || "Family Medicine Forum",
+          lmsName: settings.general?.lmsName || "Family Medicine Forum LMS",
+          primaryAccent: settings.branding?.primaryAccent || "emerald",
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
 }
 
 module.exports = new SettingsController();
