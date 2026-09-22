@@ -1,3 +1,11 @@
+
+const dns = require("dns");
+try {
+  dns.setDefaultResultOrder("ipv4first");
+} catch (_) {
+  // Ignore in environments where not supported
+}
+
 const app = require("./app");
 const { PORT } = require("./config/env");
 

@@ -56,11 +56,25 @@ enum ModuleStatus {
   INACTIVE
 }
 
+// How a material is delivered. VIDEO is owned by the Recordings module
+// (/api/recordings) and is never produced or returned by /api/materials.
 enum MaterialType {
   VIDEO
   PDF
   LINK
   DOCUMENT
+  IMAGE
+  TEXT
+}
+
+// What a material is, academically. Chosen first in the upload flow; the
+// allowed MaterialType values follow from it.
+enum MaterialCategory {
+  SHORT_NOTE
+  NICE_SUMMARY
+  LECTURE_MATERIAL
+  GUIDELINE
+  OTHER
 }
 
 enum MaterialVisibility {
@@ -382,29 +396,39 @@ model Module {
 }
 
 model LectureMaterial {
-  materialId   Int                @id @default(autoincrement()) @map("material_id")
-  moduleId     Int                @map("module_id")
-  batchId      Int                @map("batch_id")
-  materialType MaterialType       @map("material_type")
-  title        String             @map("title")
-  description  String?            @map("description")
-  fileUrl      String?            @map("file_url")
-  vimeoVideoId String?            @map("vimeo_video_id")
-  thumbnailUrl String?            @map("thumbnail_url")
-  durationSecs Int?               @map("duration_secs")
-  pageCount    Int?               @map("page_count")
-  version      Int?               @default(1) @map("version")
-  visibility   MaterialVisibility @default(VISIBLE) @map("visibility")
-  deadlineAt   DateTime?          @map("deadline_at")
-  uploadedBy   Int                @map("uploaded_by")
-  uploadedAt   DateTime           @default(now()) @map("uploaded_at")
-  status       MaterialStatus     @default(ACTIVE) @map("status")
+  materialId    Int                @id @default(autoincrement()) @map("material_id")
+  moduleId      Int                @map("module_id")
+  batchId       Int                @map("batch_id")
+  category      MaterialCategory   @default(OTHER) @map("category")
+  materialType  MaterialType       @map("material_type")
+  title         String             @map("title")
+  description   String?            @map("description")
+  fileUrl       String?            @map("file_url")
+  fileName      String?            @map("file_name")
+  fileSizeBytes Int?               @map("file_size_bytes")
+  mimeType      String?            @map("mime_type")
+  // Point-wise summary typed by an admin (materialType TEXT). The rendered PDF
+  // lives in R2 at fileUrl; this column keeps the source so it stays editable.
+  textContent   String?            @map("text_content")
+  allowDownload Boolean            @default(true) @map("allow_download")
+  vimeoVideoId  String?            @map("vimeo_video_id")
+  thumbnailUrl  String?            @map("thumbnail_url")
+  durationSecs  Int?               @map("duration_secs")
+  pageCount     Int?               @map("page_count")
+  version       Int?               @default(1) @map("version")
+  visibility    MaterialVisibility @default(VISIBLE) @map("visibility")
+  deadlineAt    DateTime?          @map("deadline_at")
+  uploadedBy    Int                @map("uploaded_by")
+  uploadedAt    DateTime           @default(now()) @map("uploaded_at")
+  status        MaterialStatus     @default(ACTIVE) @map("status")
 
   module           Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
   batch            Batch              @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
   uploader         User               @relation(fields: [uploadedBy], references: [userId], onDelete: Restrict)
   materialProgress MaterialProgress[]
 
+  @@index([batchId, materialType])
+  @@index([category])
   @@map("lecture_materials")
 }
 

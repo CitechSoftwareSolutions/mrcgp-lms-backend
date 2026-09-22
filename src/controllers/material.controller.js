@@ -122,10 +122,16 @@ async function getMaterialById(req, res, next) {
  */
 async function downloadMaterial(req, res, next) {
   try {
-    const material = await materialService.getMaterialForDownload(req.params.materialId);
+    const material = await materialService.getMaterialForDownload(
+      req.params.materialId,
+      req.user
+    );
 
-    // 302 Found redirect to the validated Cloudflare R2 / public fileUrl or external link
-    return res.redirect(302, material.fileUrl);
+    // The R2 bucket is private, so managed objects are handed out as a
+    // short-lived presigned URL. External links redirect to themselves.
+    const targetUrl = await materialService.resolveDownloadUrl(material);
+
+    return res.redirect(302, targetUrl);
   } catch (error) {
     if (error.statusCode) {
       return res.status(error.statusCode).json({

@@ -1,4 +1,10 @@
-const { S3Client, PutObjectCommand, DeleteObjectCommand } = require("@aws-sdk/client-s3");
+const {
+  S3Client,
+  PutObjectCommand,
+  DeleteObjectCommand,
+  GetObjectCommand,
+} = require("@aws-sdk/client-s3");
+const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const path = require("path");
 const crypto = require("crypto");
 const env = require("../config/env");
@@ -70,6 +76,7 @@ async function uploadFile({ buffer, originalname, mimetype, folder = "materials"
   const randomHex = crypto.randomBytes(6).toString("hex");
   const cleanName = sanitizeFilename(originalname);
   const key = `${folder}/${timestamp}-${randomHex}-${cleanName}`;
+
 
   const command = new PutObjectCommand({
     Bucket: bucket,
@@ -146,10 +153,56 @@ function extractKeyFromUrl(fileUrl) {
   return null;
 }
 
+/**
+ * Build a short-lived, signed GET URL for a private R2 object.
+ *
+ * The bucket is not served from a public domain, so a stored fileUrl cannot be
+ * handed to a browser as-is. Callers redirect to the URL returned here instead.
+ *
+ * @param {object} params
+ * @param {string} params.key                 R2 object key
+ * @param {string} [params.downloadFileName]  Filename the browser should save as
+ * @param {boolean} [params.inline]           Display in-browser instead of downloading
+ * @param {number} [params.expiresIn]         Lifetime in seconds
+ * @returns {Promise<string>}
+ */
+async function getSignedDownloadUrl({ key, downloadFileName, inline = false, expiresIn } = {}) {
+  if (!key) {
+    const error = new Error("Storage object key is required to build a download URL");
+    error.statusCode = 500;
+    throw error;
+  }
+
+  const client = getS3Client();
+  const bucket = env.R2.BUCKET_NAME;
+
+  if (!bucket) {
+    const error = new Error("R2_BUCKET_NAME is not configured");
+    error.statusCode = 500;
+    throw error;
+  }
+
+  const commandInput = {
+    Bucket: bucket,
+    Key: key,
+  };
+
+  if (downloadFileName) {
+    const safeName = sanitizeFilename(downloadFileName);
+    const disposition = inline ? "inline" : "attachment";
+    commandInput.ResponseContentDisposition = `${disposition}; filename="${safeName}"`;
+  }
+
+  const ttl = Number(expiresIn) > 0 ? Number(expiresIn) : env.R2.SIGNED_URL_TTL_SECONDS || 300;
+
+  return await getSignedUrl(client, new GetObjectCommand(commandInput), { expiresIn: ttl });
+}
+
 module.exports = {
   uploadFile,
   deleteFile,
   sanitizeFilename,
   getS3Client,
   extractKeyFromUrl,
+  getSignedDownloadUrl,
 };
