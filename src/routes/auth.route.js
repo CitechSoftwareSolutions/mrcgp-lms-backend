@@ -1,7 +1,7 @@
 const express = require("express");
 const authController = require("../controllers/auth.controller");
 const settingsController = require("../controllers/settings.controller");
-const { authenticateToken } = require("../middleware/auth.middleware");
+const { authenticateToken, optionalAuthenticateToken } = require("../middleware/auth.middleware");
 const { validateLogin, validateRefreshToken } = require("../validators/auth.validator");
 
 const router = express.Router();
@@ -16,7 +16,10 @@ router.post("/login", validateLogin, authController.login);
 router.post("/refresh", validateRefreshToken, authController.refreshToken);
 
 // POST /api/auth/logout - Public / Authenticated logout session termination
-router.post("/logout", authController.logout);
+router.post("/logout", optionalAuthenticateToken, authController.logout);
+
+// GET /api/auth/session-check - Verify if token session is currently the active session
+router.get("/session-check", authenticateToken, authController.checkSession);
 
 // POST /api/auth/first-time-password - Student first-time password reset & login
 router.post("/first-time-password", authController.firstTimePasswordReset);

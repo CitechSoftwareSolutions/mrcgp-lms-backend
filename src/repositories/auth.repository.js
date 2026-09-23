@@ -44,6 +44,7 @@ async function findUserByIdWithProfile(userId) {
       role: true,
       profileImage: true,
       status: true,
+      currentSessionId: true,
       createdAt: true,
       updatedAt: true,
       student: {
@@ -78,8 +79,36 @@ async function updateUserPassword(userId, passwordHash) {
   });
 }
 
+/**
+ * Update user active session identifier
+ * @param {number} userId
+ * @param {string|null} sessionId
+ * @returns {Promise<object>}
+ */
+async function updateUserActiveSession(userId, sessionId) {
+  return await prisma.user.update({
+    where: { userId },
+    data: { currentSessionId: sessionId },
+  });
+}
+
+/**
+ * Get user active session identifier
+ * @param {number} userId
+ * @returns {Promise<string|null>}
+ */
+async function getUserActiveSession(userId) {
+  const user = await prisma.user.findUnique({
+    where: { userId },
+    select: { currentSessionId: true },
+  });
+  return user?.currentSessionId || null;
+}
+
 module.exports = {
   findUserByEmailWithProfile,
   findUserByIdWithProfile,
   updateUserPassword,
+  updateUserActiveSession,
+  getUserActiveSession,
 };
