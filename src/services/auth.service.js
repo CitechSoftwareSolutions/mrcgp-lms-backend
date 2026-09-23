@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const authRepository = require("../repositories/auth.repository");
@@ -64,8 +65,12 @@ async function login(inputData) {
     throw error;
   }
 
-  // 6. Generate tokens using pair helper
-  const { accessToken, refreshToken } = generateTokenPair(user);
+  // 6. Generate a new unique sessionId and persist to DB (invalidates any older session for this user)
+  const newSessionId = crypto.randomUUID();
+  await authRepository.updateUserActiveSession(user.userId, newSessionId);
+
+  // 7. Generate tokens embedding the active sessionId
+  const { accessToken, refreshToken } = generateTokenPair(user, newSessionId);
 
   return {
     user: {
@@ -81,6 +86,7 @@ async function login(inputData) {
     },
     accessToken,
     refreshToken,
+    sessionId: newSessionId,
   };
 }
 
@@ -124,7 +130,15 @@ async function refreshToken(inputData) {
     throw error;
   }
 
-  const tokens = generateTokenPair(user);
+  // Verify that this refresh token's sessionId matches the current active session in DB (if set)
+  if (decoded.sessionId && user.currentSessionId && decoded.sessionId !== user.currentSessionId) {
+    const error = new Error("Session has been terminated because this account was logged in from another browser or window.");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  const activeSessionId = user.currentSessionId || decoded.sessionId || crypto.randomUUID();
+  const tokens = generateTokenPair(user, activeSessionId);
 
   return {
     user: {
@@ -140,6 +154,7 @@ async function refreshToken(inputData) {
     },
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,
+    sessionId: activeSessionId,
   };
 }
 
@@ -166,11 +181,41 @@ async function getMe(requestingUser) {
 }
 
 /**
- * Logout handler (acknowledges session termination)
+ * Logout handler (acknowledges session termination and clears DB session if matched)
+ * @param {object} [requestingUser]
  * @returns {Promise<object>}
  */
-async function logout() {
+async function logout(requestingUser) {
+  if (requestingUser && requestingUser.userId) {
+    try {
+      const activeSession = await authRepository.getUserActiveSession(requestingUser.userId);
+      if (!requestingUser.sessionId || activeSession === requestingUser.sessionId) {
+        await authRepository.updateUserActiveSession(requestingUser.userId, null);
+      }
+    } catch {
+      // Continue without breaking logout
+    }
+  }
   return { message: "Logged out successfully" };
+}
+
+/**
+ * Check if current token session matches the active session in DB
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function checkSession(requestingUser) {
+  if (!requestingUser || !requestingUser.userId) {
+    return { active: false, reason: "unauthenticated" };
+  }
+  const activeSession = await authRepository.getUserActiveSession(requestingUser.userId);
+  if (!activeSession) {
+    return { active: true };
+  }
+  if (requestingUser.sessionId && requestingUser.sessionId !== activeSession) {
+    return { active: false, reason: "concurrent_session" };
+  }
+  return { active: true };
 }
 
 /**
@@ -233,8 +278,12 @@ async function firstTimePasswordReset(inputData) {
   const newPasswordHash = await bcrypt.hash(newPassword, 12);
   await authRepository.updateUserPassword(user.userId, newPasswordHash);
 
-  // Issue authenticated tokens
-  const { accessToken, refreshToken } = generateTokenPair(user);
+  // Generate unique session id
+  const activeSessionId = crypto.randomUUID();
+  await authRepository.updateUserActiveSession(user.userId, activeSessionId);
+
+  // Issue authenticated tokens with sessionId embedded
+  const { accessToken, refreshToken } = generateTokenPair(user, activeSessionId);
 
   return {
     user: {
@@ -250,6 +299,7 @@ async function firstTimePasswordReset(inputData) {
     },
     accessToken,
     refreshToken,
+    sessionId: activeSessionId,
   };
 }
 
@@ -444,6 +494,7 @@ module.exports = {
   refreshToken,
   getMe,
   logout,
+  checkSession,
   firstTimePasswordReset,
   requestPasswordReset,
   verifyPasswordResetOtp,

@@ -85,25 +85,28 @@ function createToken(payload, secret = JWT_ACCESS_SECRET, expiresInSeconds = ACC
 /**
  * Generate standard access and refresh token pair for a user
  * @param {object} user
- * @returns {{accessToken: string, refreshToken: string}}
+ * @param {string|null} [sessionId=null]
+ * @returns {{accessToken: string, refreshToken: string, sessionId: string|null}}
  */
-function generateTokenPair(user) {
+function generateTokenPair(user, sessionId = null) {
+  const effectiveSessionId = sessionId || user.currentSessionId || null;
   const tokenPayload = {
     userId: user.userId,
     email: user.email,
     role: user.role,
     studentId: user.student?.studentId || null,
     instructorId: user.instructor?.instructorId || null,
+    sessionId: effectiveSessionId,
   };
 
   const accessToken = createToken(tokenPayload, JWT_ACCESS_SECRET, ACCESS_TOKEN_EXPIRY);
   const refreshToken = createToken(
-    { userId: user.userId },
+    { userId: user.userId, sessionId: effectiveSessionId },
     JWT_REFRESH_SECRET || JWT_ACCESS_SECRET,
     REFRESH_TOKEN_EXPIRY
   );
 
-  return { accessToken, refreshToken };
+  return { accessToken, refreshToken, sessionId: effectiveSessionId };
 }
 
 /**
@@ -140,6 +143,27 @@ function authenticateToken(req, res, next) {
   }
 
   req.user = decoded;
+  next();
+}
+
+/**
+ * Optional Express middleware for verifying JWT access token if present
+ * Does not reject requests without tokens.
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+function optionalAuthenticateToken(req, res, next) {
+  const authHeader = req.headers["authorization"];
+  if (authHeader && typeof authHeader === "string") {
+    const parts = authHeader.split(" ");
+    if (parts.length === 2 && parts[0].toLowerCase() === "bearer") {
+      const decoded = verifyToken(parts[1]);
+      if (decoded) {
+        req.user = decoded;
+      }
+    }
+  }
   next();
 }
 
@@ -214,6 +238,7 @@ function requireSelfOrAdmin(idParamKey = "id") {
 
 module.exports = {
   authenticateToken,
+  optionalAuthenticateToken,
   authenticate: authenticateToken,
   authorizeRoles,
   authorize: authorizeRoles,
