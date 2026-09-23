@@ -218,6 +218,20 @@ enum DiscountStatus {
   INACTIVE
 }
 
+enum FeedbackType {
+  COURSE
+  LECTURE
+  QUIZ
+  GENERAL
+}
+
+enum FeedbackStatus {
+  PENDING
+  REVIEWED
+  RESOLVED
+  ARCHIVED
+}
+
 // ==========================================
 // MODELS
 // ==========================================
@@ -249,6 +263,7 @@ model User {
   lectureMaterials       LectureMaterial[]
   finalMockResets        FinalMockAccess[]       @relation("FinalMockResets")
   reviewedSlips          PaymentSlip[]           @relation("SlipReviewer")
+  reviewedFeedback       StudentFeedback[]       @relation("ReviewedFeedback")
 
   @@map("users")
 }
@@ -274,6 +289,7 @@ model Student {
   practiceProgress      StudentPracticeProgress[]
   mockExams             StudentMockExam[]
   finalMockAccess       FinalMockAccess[]
+  feedbacks             StudentFeedback[]
 
   @@map("students")
 }
@@ -312,6 +328,7 @@ model Course {
   mockExams           StudentMockExam[]
   deliveryOptions     CourseDeliveryOption[]
   paymentOptions      CoursePaymentOption[]
+  feedbacks           StudentFeedback[]
 
   @@map("courses")
 }
@@ -336,6 +353,7 @@ model Batch {
   assignments         Assignment[]
   attendanceSessions  AttendanceSession[]
   courseSessions      CourseSession[]
+  feedbacks           StudentFeedback[]
 
   @@map("batches")
 }
@@ -1032,4 +1050,39 @@ model CourseSession {
 
   @@unique([batchId, sessionNumber])
   @@map("course_sessions")
+}
+
+model StudentFeedback {
+  feedbackId    Int            @id @default(autoincrement()) @map("feedback_id")
+  studentId     Int            @map("student_id")
+  feedbackType  FeedbackType   @map("feedback_type")
+  
+  courseId      Int?           @map("course_id")
+  batchId       Int?           @map("batch_id")
+  recordingId   Int?           @map("recording_id")
+  examId        Int?           @map("exam_id")
+  
+  rating        Int            // 1 to 5
+  category      String?        @map("category")
+  subject       String?        @map("subject")
+  comment       String         @map("comment")
+  isAnonymous   Boolean        @default(false) @map("is_anonymous")
+  
+  status        FeedbackStatus @default(PENDING) @map("status")
+  adminResponse String?        @map("admin_response")
+  reviewedBy    Int?           @map("reviewed_by")
+  reviewedAt    DateTime?      @map("reviewed_at")
+  
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+
+  student       Student        @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  course        Course?        @relation(fields: [courseId], references: [courseId], onDelete: SetNull)
+  batch         Batch?         @relation(fields: [batchId], references: [batchId], onDelete: SetNull)
+  reviewer      User?          @relation("ReviewedFeedback", fields: [reviewedBy], references: [userId], onDelete: SetNull)
+
+  @@index([studentId])
+  @@index([feedbackType])
+  @@index([status])
+  @@map("student_feedback")
 }

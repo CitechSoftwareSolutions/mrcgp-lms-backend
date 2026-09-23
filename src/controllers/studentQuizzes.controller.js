@@ -148,7 +148,7 @@ async function listStudentQuizzes(req, res) {
         quiz_id: e.examId,
         title: e.title,
         batch_name: e.batch?.batchName || "N/A",
-        module_name: e.module?.moduleName || (e.category === "final" ? "Final Assessment" : "General"),
+        module_name: e.module?.moduleName || (e.category === "final" ? "Final Exam" : "General"),
         category: e.category || "modular",
         is_eligible: isEligible,
         delivery_mode: e.deliveryMode || "free_navigation",
@@ -357,7 +357,7 @@ async function getQuizAttempt(req, res) {
       data: {
         attempt_id: attempt.attemptId,
         quiz_id: attempt.exam?.examId || quizId,
-        title: attempt.exam?.title || "Assessment",
+        title: attempt.exam?.title || "Quiz",
         duration_mins: attempt.exam?.durationMins || 60,
         total_marks: attempt.exam?.totalMarks || 0,
         delivery_mode: attempt.exam?.deliveryMode || "free_navigation",
