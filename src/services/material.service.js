@@ -1244,8 +1244,47 @@ async function deleteMaterial(materialIdParam) {
   return deletedMaterial;
 }
 
+/**
+ * Validate and create multiple LectureMaterials in bulk (bulk upload)
+ * @param {Array<object>|object} inputData Array of item payloads or object containing items array
+ * @param {Array<Express.Multer.File>} [files] Uploaded files from multer
+ * @param {number} uploaderId
+ * @returns {Promise<Array<object>>}
+ */
+async function createMaterialsBulk(inputData, files = [], uploaderId) {
+  let items = [];
+  if (Array.isArray(inputData)) {
+    items = inputData;
+  } else if (inputData && typeof inputData === "object" && Array.isArray(inputData.items)) {
+    items = inputData.items;
+  } else if (inputData && typeof inputData === "object" && typeof inputData.items === "string") {
+    try {
+      items = JSON.parse(inputData.items);
+    } catch {
+      items = [inputData];
+    }
+  } else if (inputData && typeof inputData === "object") {
+    items = [inputData];
+  }
+
+  if (!items || items.length === 0) {
+    throw httpError("At least one material item is required for bulk creation");
+  }
+
+  const results = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const file = files && (files[i] || files.find((f) => f.fieldname === `file_${i}` || f.fieldname === "files"));
+    const created = await createMaterial(item, file, uploaderId);
+    results.push(created);
+  }
+
+  return results;
+}
+
 module.exports = {
   createMaterial,
+  createMaterialsBulk,
   getMaterials,
   getMaterialById,
   getMaterialForDownload,

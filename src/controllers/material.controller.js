@@ -242,8 +242,61 @@ async function deleteMaterial(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle bulk material creation / upload
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function createMaterialsBulk(req, res, next) {
+  try {
+    const uploaderId = req.user && req.user.userId;
+    const files = req.files || (req.file ? [req.file] : []);
+
+    const materials = await materialService.createMaterialsBulk(
+      req.body,
+      files,
+      uploaderId
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: `${materials.length} material(s) saved successfully`,
+      data: materials,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        success: false,
+        message: "File size exceeds allowed limit",
+      });
+    }
+
+    if (error.code === "P2003") {
+      return res.status(404).json({
+        success: false,
+        message: "Referenced module, batch, or user not found",
+      });
+    }
+
+    console.error("Error creating materials in bulk:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
 module.exports = {
   createMaterial,
+  createMaterialsBulk,
   getMaterials,
   getMaterialById,
   downloadMaterial,
