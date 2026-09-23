@@ -1,6 +1,23 @@
+
+const dns = require("dns");
+try {
+  dns.setDefaultResultOrder("ipv4first");
+} catch (_) {
+  // Ignore in environments where not supported
+}
+
 const app = require("./app");
 const { PORT } = require("./config/env");
 
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+const server = app.listen(PORT, () => {
+  console.log(`🚀 MRCGP LMS Backend server running on http://localhost:${PORT}`);
 });
+
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") {
+    console.error(`❌ Port ${PORT} is already in use by another process. Please close it and retry.`);
+  } else {
+    console.error("❌ Server error:", err);
+  }
+});
+

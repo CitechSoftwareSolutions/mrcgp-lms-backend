@@ -6,7 +6,14 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node tests/master_regression.test.js",
+    "test:payments": "node tests/payment_handling.test.js",
+    "test:payments:db": "node tests/payment_slips.integration.test.js",
+    "test:vimeo": "node tests/vimeo.test.js",
+    "test:recordings:db": "node tests/recordings.integration.test.js",
+    "test:materials": "node tests/material_isolation.test.js",
+    "test:materials:db": "node tests/materials.integration.test.js",
+    "seed:admin": "node scripts/seed_admin.js"
   },
   "repository": {
     "type": "git",
@@ -21,12 +28,23 @@
   },
   "homepage": "https://github.com/CitechSoftwareSolutions/mrcgp-lms-backend#readme",
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1123.0",
+    "@aws-sdk/s3-request-presigner": "^3.1136.0",
+    "@prisma/adapter-pg": "^7.10.0",
     "@prisma/client": "^7.10.0",
+    "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
-    "express": "^5.2.1"
+    "express": "^5.2.1",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.3.0",
+    "nodemailer": "^10.0.0",
+    "pdfkit": "^0.20.2",
+    "pg": "^8.23.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
-    "nodemon": "^3.1.14"
+    "nodemon": "^3.1.14",
+    "prisma": "^7.10.0"
   }
 }
