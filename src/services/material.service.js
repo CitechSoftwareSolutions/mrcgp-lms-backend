@@ -548,6 +548,7 @@ async function getMaterials(queryParams = {}) {
     page,
     limit,
     search,
+    courseId,
     moduleId,
     batchId,
     category,
@@ -612,6 +613,22 @@ async function getMaterials(queryParams = {}) {
         mode: "insensitive",
       };
     }
+  }
+
+  // 1b. Filter by courseId, resolved through the batch relation.
+  //
+  //     A material has no courseId column of its own: it reaches a course via
+  //     its batch and via its module. createMaterial and updateMaterial both
+  //     refuse to link a module and a batch from different courses, so the two
+  //     paths always agree and the batch relation is the deterministic one to
+  //     filter on. Combining courseId with batchId narrows rather than
+  //     conflicts: the batch must match and belong to that course.
+  if (!isBlank(courseId)) {
+    const num = Number(courseId);
+    if (!Number.isInteger(num) || num <= 0) {
+      throw httpError("Invalid courseId. Must be a positive integer");
+    }
+    where.batch = { courseId: num };
   }
 
   // 2. Filter by moduleId
