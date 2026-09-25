@@ -440,6 +440,10 @@ model LectureMaterial {
   batchId       Int                @map("batch_id")
   category      MaterialCategory   @default(OTHER) @map("category")
   materialType  MaterialType       @map("material_type")
+  // Which week of the course this material belongs to, 1-based. Optional: a
+  // material that is not tied to a particular week (a standing guideline, say)
+  // leaves it null and is grouped separately in the student view.
+  weekNumber    Int?               @map("week_number")
   title         String             @map("title")
   description   String?            @map("description")
   fileUrl       String?            @map("file_url")
@@ -468,6 +472,7 @@ model LectureMaterial {
 
   @@index([batchId, materialType])
   @@index([category])
+  @@index([batchId, weekNumber])
   @@map("lecture_materials")
 }
 

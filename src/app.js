@@ -18,6 +18,7 @@ const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
 const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
 const announcementRoutes = require("./routes/announcement.routes");
 const studentAnnouncementsRoutes = require("./routes/studentAnnouncements.routes");
+const studentMaterialsRoutes = require("./routes/studentMaterials.routes");
 const analyticsRoutes = require("./routes/analytics.routes");
 const adminRoutes = require("./routes/admin.route");
 const sessionRoutes = require("./routes/session.route");
@@ -50,6 +51,7 @@ app.use("/api/announcements", announcementRoutes);
 // Must precede studentRoutes: that router declares GET /:id, which would
 // otherwise capture "/announcements" before this router is reached.
 app.use("/api/students", studentAnnouncementsRoutes);
+app.use("/api/students", studentMaterialsRoutes);
 app.use("/api/students", studentRoutes);
 app.use("/api/recordings", recordingsRoutes);
 app.use("/api", questionBankRoutes);
