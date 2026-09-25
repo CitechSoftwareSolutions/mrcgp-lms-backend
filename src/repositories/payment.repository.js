@@ -430,6 +430,61 @@ class PaymentRepository {
       orderBy: { installmentNo: "asc" },
     });
   }
+
+  /**
+   * Overdue installments (any `where` built around OVERDUE / UNPAID-past-due) with
+   * enough of the student, batch and course to show "who owes what" in one row.
+   * @param {{ where: object, skip: number, take: number, orderBy: object }} params
+   */
+  async findAndCountOverdueInstallments({ where, skip, take, orderBy }) {
+    const [installments, total] = await Promise.all([
+      prisma.paymentInstallment.findMany({
+        where,
+        skip,
+        take,
+        orderBy,
+        include: {
+          enrollment: {
+            select: {
+              enrollmentId: true,
+              studentId: true,
+              student: {
+                select: {
+                  studentCode: true,
+                  user: { select: { fullName: true, email: true, phone: true } },
+                },
+              },
+              batch: {
+                select: {
+                  batchId: true,
+                  batchName: true,
+                  course: { select: { courseId: true, courseName: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.paymentInstallment.count({ where }),
+    ]);
+
+    return { installments, total };
+  }
+
+  /**
+   * Totals for the same overdue `where`, unpaginated: total amount owed, how many
+   * installments, and how many distinct students they belong to.
+   * @param {object} where
+   */
+  async getOverdueTotals(where) {
+    const rows = await prisma.paymentInstallment.findMany({
+      where,
+      select: { amountDue: true, enrollment: { select: { studentId: true } } },
+    });
+    const studentIds = new Set(rows.map((r) => r.enrollment.studentId));
+    const totalAmount = rows.reduce((sum, r) => sum + Number(r.amountDue), 0);
+    return { totalAmount, totalInstallments: rows.length, studentsAffected: studentIds.size };
+  }
 }
 
 module.exports = new PaymentRepository();

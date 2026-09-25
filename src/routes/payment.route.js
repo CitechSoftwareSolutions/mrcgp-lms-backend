@@ -12,6 +12,7 @@ router.get("/", paymentController.getPayments);
 router.get("/methods", paymentController.getPaymentMethods);
 router.get("/summary", paymentController.getPaymentSummary);
 router.get("/batch-summary", paymentController.getBatchSummary);
+router.get("/overdue", paymentController.getOverdueInstallments);
 
 router.get("/:id", paymentController.getPaymentById);
 router.post("/", paymentController.createPayment);
