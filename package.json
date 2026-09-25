@@ -12,6 +12,7 @@
     "test:vimeo": "node tests/vimeo.test.js",
     "test:recordings:db": "node tests/recordings.integration.test.js",
     "test:materials": "node tests/material_isolation.test.js",
+    "test:announcements": "node tests/announcements.test.js",
     "test:materials:db": "node tests/materials.integration.test.js",
     "seed:admin": "node scripts/seed_admin.js"
   },
