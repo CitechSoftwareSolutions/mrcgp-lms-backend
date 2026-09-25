@@ -950,8 +950,18 @@ async function getStudentDashboardData(studentId, userId) {
                   },
                 },
               },
+              // Recordings only.
+              //
+              // lecture_materials holds both recordings (VIDEO) and course
+              // materials (PDF/DOCUMENT/IMAGE/TEXT). The dashboard uses these
+              // rows for course progress and "Continue Learning", both of which
+              // are driven by MaterialProgress written by the recordings
+              // player. Without this filter a PDF could be offered as the next
+              // item and link to the video player, which rejects it, while also
+              // inflating totalMaterials so progress could never reach 100%.
+              // Course materials are served by /api/students/materials instead.
               lectureMaterials: {
-                where: { status: "ACTIVE", visibility: "VISIBLE" },
+                where: { status: "ACTIVE", visibility: "VISIBLE", materialType: "VIDEO" },
                 orderBy: { uploadedAt: "desc" },
               },
             },
