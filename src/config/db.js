@@ -1,6 +1,13 @@
 const dns = require("dns");
+const net = require("net");
 try {
   dns.setDefaultResultOrder("ipv4first");
+  // Preferring IPv4 is not enough on its own. Node still races every resolved
+  // address (Happy Eyeballs) and only the last attempt is allowed to run to
+  // completion, so with IPv4 sorted first the unreachable IPv6 records end up
+  // last and hold the connection open until it fails with ETIMEDOUT. Turning
+  // the race off makes the IPv4 preference above actually decide the socket.
+  net.setDefaultAutoSelectFamily(false);
 } catch (_) {
   // Ignore in environments where not supported
 }
