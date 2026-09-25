@@ -746,18 +746,30 @@ async function getPaymentAccessStatus(req, res) {
       return res.status(200).json({
         success: true,
         data: {
-          hasOverduePayment: false,
-          isFullyLocked: false,
+          hasOverdue: false,
+          overdueCount: 0,
+          overdueAmount: 0,
           overdueInstallments: [],
+          message: "",
         },
       });
     }
 
     const accessData = await paymentAccessService.evaluateStudentAccess(studentId);
+    const overdueInstallments = accessData.overdueInstallments || [];
+    const overdueAmount = overdueInstallments.reduce((sum, inst) => sum + Number(inst.amountDue || 0), 0);
 
     return res.status(200).json({
       success: true,
-      data: accessData,
+      data: {
+        hasOverdue: accessData.hasOverduePayment,
+        overdueCount: overdueInstallments.length,
+        overdueAmount,
+        overdueInstallments,
+        message: overdueInstallments.length > 0
+          ? `You have ${overdueInstallments.length} overdue installment${overdueInstallments.length === 1 ? "" : "s"} totalling ${overdueAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+          : "",
+      },
     });
   } catch (error) {
     console.error("getPaymentAccessStatus error:", error);
