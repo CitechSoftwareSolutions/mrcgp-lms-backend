@@ -88,7 +88,11 @@ class EmailService {
     courseName,
     batchName,
   }) {
-    const loginUrl = `${FRONTEND_URL}/login`;
+    const queryParams = new URLSearchParams();
+    if (to) queryParams.set("email", to);
+    if (initialPassword) queryParams.set("initial", initialPassword);
+    const queryString = queryParams.toString();
+    const loginUrl = `${FRONTEND_URL}/login${queryString ? `?${queryString}` : ""}`;
     const fromAddress = SMTP.FROM || `MRCGP LMS <${SMTP.USER || "no-reply@mrcgplms.com"}>`;
     const subject = `Welcome to MRCGP LMS - Your Student Portal Access Details`;
 
