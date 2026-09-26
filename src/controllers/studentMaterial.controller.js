@@ -63,10 +63,27 @@ async function getMaterial(req, res) {
 /**
  * GET /api/students/materials/:materialId/download
  * Redirects to a short-lived URL once every access rule has passed.
+ *
+ * With ?redirect=false the same URL is returned as JSON instead.
+ *
+ * The redirect is unusable from a browser on its own: this route requires a
+ * Bearer token, and a plain link or window.open cannot set that header, so the
+ * navigation arrives unauthenticated and is refused. The caller therefore has
+ * to request the URL over an authenticated fetch and navigate to it separately.
+ * Fetching the file itself is not an option: R2 serves it without any CORS
+ * header, so the browser would block reading the response.
+ *
+ * The redirect form is left exactly as it was for any existing caller that
+ * can set the header, such as a server-side or scripted download.
  */
 async function downloadMaterial(req, res) {
   try {
     const url = await studentMaterialService.getDownloadUrl(req);
+
+    if (String(req.query.redirect) === "false") {
+      return res.status(200).json({ success: true, data: { url } });
+    }
+
     return res.redirect(302, url);
   } catch (error) {
     return respondWithError(error, res, "downloading student material");
