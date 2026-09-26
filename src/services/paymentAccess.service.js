@@ -20,10 +20,12 @@ const prisma = require("../config/db");
  *     installmentNo: number,
  *     amountDue: number,
  *     dueDate: string,
+ *     status: string,
  *     courseId: number,
  *     courseName: string,
  *     batchId: number,
- *     batchName: string
+ *     batchName: string,
+ *     enrollmentId: number
  *   }>
  * }>}
  */
@@ -108,10 +110,12 @@ async function evaluateStudentAccess(studentId) {
           installmentNo: inst.installmentNo,
           amountDue: Number(inst.amountDue),
           dueDate: inst.dueDate ? inst.dueDate.toISOString() : "",
+          status: inst.status,
           courseId,
           courseName,
           batchId,
           batchName,
+          enrollmentId: enrollment.enrollmentId,
         });
         break; // First overdue determines the cutoff
       }

@@ -72,6 +72,10 @@ const ALLOWED_IMAGE_MIMES = [
 
 const R2_MATERIAL_FOLDER = "materials";
 
+// Upper bound for a course week. Courses carry their own durationWeeks, which
+// is the value actually enforced; this only stops absurd input early.
+const MAX_WEEK_NUMBER = 104;
+
 /**
  * Build an Error carrying an HTTP status code for the controller layer.
  * @param {string} message
@@ -157,6 +161,41 @@ function assertCategoryAllowsType(category, materialType) {
  * @param {string} fieldName
  * @returns {boolean}
  */
+/**
+ * A week number, or null when the material is not tied to one.
+ *
+ * The ceiling is a sanity bound only; the real limit is the course's own
+ * durationWeeks, which is checked once the course is known.
+ *
+ * @param {*} value
+ * @returns {number|null}
+ */
+function normalizeWeekNumber(value) {
+  if (isBlank(value)) return null;
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1 || num > MAX_WEEK_NUMBER) {
+    throw httpError(`weekNumber must be an integer between 1 and ${MAX_WEEK_NUMBER}`);
+  }
+  return num;
+}
+
+/**
+ * Reject a week that falls outside the course it is being filed under, so a
+ * typo cannot hide a material in a week no student will ever look at.
+ *
+ * @param {number|null} weekNumber
+ * @param {object|null} course
+ */
+function assertWeekFitsCourse(weekNumber, course) {
+  if (weekNumber === null || !course) return;
+  const duration = Number(course.durationWeeks);
+  if (Number.isInteger(duration) && duration > 0 && weekNumber > duration) {
+    throw httpError(
+      `Week ${weekNumber} is outside this course, which runs for ${duration} week${duration === 1 ? "" : "s"}`
+    );
+  }
+}
+
 function normalizeBoolean(value, fieldName) {
   if (typeof value === "boolean") return value;
   if (typeof value === "string") {
@@ -290,6 +329,7 @@ async function createMaterial(inputData, file, uploaderId) {
     batchId,
     category,
     materialType,
+    weekNumber,
     title,
     description,
     fileUrl,
@@ -417,6 +457,10 @@ async function createMaterial(inputData, file, uploaderId) {
     normalizedVersion = num;
   }
 
+  // 11b. Validate the optional course week. Its fit against the course's own
+  //      durationWeeks is checked in step 15, once the course is known.
+  const normalizedWeekNumber = normalizeWeekNumber(weekNumber);
+
   // 12. Validate optional deadlineAt
   let normalizedDeadlineAt = null;
   if (!isBlank(deadlineAt)) {
@@ -457,6 +501,12 @@ async function createMaterial(inputData, file, uploaderId) {
   // 15. Cross-relation validation: Module and Batch must belong to the same Course
   if (moduleRecord.courseId !== batchRecord.courseId) {
     throw httpError("Module and Batch belong to different courses and cannot be linked");
+  }
+
+  // 15b. A week only means something relative to its course's length.
+  if (normalizedWeekNumber !== null) {
+    const courseRecord = await materialRepository.getCourseById(batchRecord.courseId);
+    assertWeekFitsCourse(normalizedWeekNumber, courseRecord);
   }
 
   // 16. Materialise the content
@@ -501,6 +551,7 @@ async function createMaterial(inputData, file, uploaderId) {
       batchId: numericBatchId,
       category: normalizedCategory,
       materialType: upperMaterialType,
+      weekNumber: normalizedWeekNumber,
       title: normalizedTitle,
       description: normalizedDescription,
       fileUrl: finalFileUrl,
@@ -535,6 +586,7 @@ const ALLOWED_SORT_FIELDS = [
   "version",
   "materialType",
   "category",
+  "weekNumber",
 ];
 const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
@@ -548,8 +600,10 @@ async function getMaterials(queryParams = {}) {
     page,
     limit,
     search,
+    courseId,
     moduleId,
     batchId,
+    weekNumber,
     category,
     materialType,
     visibility,
@@ -612,6 +666,22 @@ async function getMaterials(queryParams = {}) {
         mode: "insensitive",
       };
     }
+  }
+
+  // 1b. Filter by courseId, resolved through the batch relation.
+  //
+  //     A material has no courseId column of its own: it reaches a course via
+  //     its batch and via its module. createMaterial and updateMaterial both
+  //     refuse to link a module and a batch from different courses, so the two
+  //     paths always agree and the batch relation is the deterministic one to
+  //     filter on. Combining courseId with batchId narrows rather than
+  //     conflicts: the batch must match and belong to that course.
+  if (!isBlank(courseId)) {
+    const num = Number(courseId);
+    if (!Number.isInteger(num) || num <= 0) {
+      throw httpError("Invalid courseId. Must be a positive integer");
+    }
+    where.batch = { courseId: num };
   }
 
   // 2. Filter by moduleId
@@ -714,6 +784,22 @@ async function getMaterials(queryParams = {}) {
       throw httpError("uploadedFrom cannot be after uploadedTo");
     }
     where.uploadedAt = dateFilter;
+  }
+
+  // 10b. Filter by course week. "none" selects the materials that were never
+  //      filed against a week, which is how an administrator finds them again.
+  if (!isBlank(weekNumber)) {
+    if (String(weekNumber).toLowerCase() === "none") {
+      where.weekNumber = null;
+    } else {
+      const num = Number(weekNumber);
+      if (!Number.isInteger(num) || num < 1 || num > MAX_WEEK_NUMBER) {
+        throw httpError(
+          `Invalid weekNumber. Must be an integer between 1 and ${MAX_WEEK_NUMBER}, or "none"`
+        );
+      }
+      where.weekNumber = num;
+    }
   }
 
   // 11. Filter by deadline date range
@@ -912,6 +998,7 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     batchId,
     category,
     materialType,
+    weekNumber,
     title,
     description,
     fileUrl,
@@ -1084,6 +1171,31 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     if (moduleRecord.courseId !== batchRecord.courseId) {
       throw httpError("Module and Batch belong to different courses and cannot be linked");
     }
+  }
+
+  // 10b. weekNumber. An explicit null or empty string unfiles the material from
+  //      its week rather than being ignored, so a mistake can be undone.
+  if (weekNumber !== undefined) {
+    dataToUpdate.weekNumber =
+      weekNumber === null || weekNumber === "" ? null : normalizeWeekNumber(weekNumber);
+  }
+
+  const effectiveWeekNumber =
+    dataToUpdate.weekNumber !== undefined
+      ? dataToUpdate.weekNumber
+      : existingMaterial.weekNumber ?? null;
+
+  // Re-check the week whenever it moved or the batch under it did.
+  if (
+    effectiveWeekNumber !== null &&
+    (dataToUpdate.weekNumber !== undefined || dataToUpdate.batchId !== undefined)
+  ) {
+    const batchRecord = await materialRepository.getBatchById(effectiveBatchId);
+    if (!batchRecord) {
+      throw httpError("Batch not found", 404);
+    }
+    const courseRecord = await materialRepository.getCourseById(batchRecord.courseId);
+    assertWeekFitsCourse(effectiveWeekNumber, courseRecord);
   }
 
   // 11. Content handling per effective type

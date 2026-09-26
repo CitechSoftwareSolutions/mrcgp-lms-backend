@@ -84,6 +84,26 @@ class PaymentController {
   }
 
   /**
+   * GET /api/payments/overdue
+   * Every overdue installment (flagged OVERDUE, or UNPAID past its due date),
+   * one row per installment, for the admin "who owes what" view.
+   */
+  async getOverdueInstallments(req, res, next) {
+    try {
+      const result = await paymentService.getOverdueInstallments(req.query);
+
+      return res.status(200).json({
+        status: "success",
+        data: result.installments,
+        summary: result.summary,
+        pagination: result.pagination,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * POST /api/students/:id/installments/:installmentId/pay
    * A signed-in student starts paying one of their own installments.
    */

@@ -1626,7 +1626,7 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
     recentResults.push({
       id: `exam-${attempt.attemptId}`,
       type: "EXAM",
-      title: exam.title || "Exam Assessment",
+      title: exam.title || "Exam",
       courseName: exam.batch?.course?.courseName || "Medical Course",
       score: attempt.score,
       totalMarks: exam.totalMarks,

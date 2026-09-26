@@ -39,6 +39,24 @@ async function getBatchById(batchId) {
 }
 
 /**
+ * Retrieve a course by ID with the fields materials validate against.
+ * @param {number} courseId
+ * @returns {Promise<object|null>}
+ */
+async function getCourseById(courseId) {
+  return await prisma.course.findUnique({
+    where: {
+      courseId,
+    },
+    select: {
+      courseId: true,
+      courseName: true,
+      durationWeeks: true,
+    },
+  });
+}
+
+/**
  * Create a new LectureMaterial record
  * @param {object} materialData
  * @returns {Promise<object>}
@@ -252,6 +270,7 @@ async function deleteMaterial(materialId) {
 module.exports = {
   getModuleById,
   getBatchById,
+  getCourseById,
   createMaterial,
   getMaterials,
   getMaterialById,

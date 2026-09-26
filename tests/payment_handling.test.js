@@ -225,13 +225,13 @@ async function main() {
     console.log("\n=== Admin: methods, summary, batch summary ===");
 
     await test("admin endpoints require authentication", async () => {
-      for (const p of ["/api/payments/methods", "/api/payments/summary", "/api/payments/batch-summary"]) {
+      for (const p of ["/api/payments/methods", "/api/payments/summary", "/api/payments/batch-summary", "/api/payments/overdue"]) {
         assert.strictEqual((await request("GET", p)).status, 401, p);
       }
     });
 
     await test("students cannot read admin payment endpoints", async () => {
-      for (const p of ["/api/payments/methods", "/api/payments/summary", "/api/payments/batch-summary"]) {
+      for (const p of ["/api/payments/methods", "/api/payments/summary", "/api/payments/batch-summary", "/api/payments/overdue"]) {
         assert.strictEqual((await request("GET", p, { token: studentToken(7) })).status, 403, p);
       }
     });
@@ -362,6 +362,85 @@ async function main() {
     await test("GET /batch-summary validates dates", async () => {
       const res = await request("GET", "/api/payments/batch-summary?startDate=nope", { token: adminToken() });
       assert.strictEqual(res.status, 400);
+    });
+
+    console.log("\n=== Admin: overdue installments ===");
+
+    await test("GET /overdue: filters, sorts, paginates and formats each row (days overdue, student, batch, course)", async () => {
+      let listArgs, totalsWhere;
+      const dueDate = new Date(Date.now() - 3 * 86400000); // exactly 3 days overdue, safe under floor()
+      const row = {
+        installmentId: 42, installmentNo: 2, amountDue: "15000.00", dueDate, status: "OVERDUE",
+        enrollment: {
+          enrollmentId: 9, studentId: 3,
+          student: { studentCode: "STU-3", user: { fullName: "Ann Doe", email: "ann@x.com", phone: "0771234567" } },
+          batch: { batchId: 5, batchName: "Batch A", course: { courseId: 2, courseName: "AKT Prep" } },
+        },
+      };
+      repo.findAndCountOverdueInstallments = async (args) => {
+        listArgs = args;
+        return { installments: [row], total: 1 };
+      };
+      repo.getOverdueTotals = async (where) => {
+        totalsWhere = where;
+        return { totalAmount: 15000, totalInstallments: 1, studentsAffected: 1 };
+      };
+
+      const res = await request(
+        "GET",
+        "/api/payments/overdue?courseId=2&batchId=5&search=ann&page=1&limit=10&sortBy=amountDue&sortOrder=desc",
+        { token: adminToken() }
+      );
+      assert.strictEqual(res.status, 200);
+
+      // The same `where` must reach both queries, scoped by course/batch/search
+      assert.deepStrictEqual(listArgs.where, totalsWhere);
+      assert.strictEqual(listArgs.where.enrollment.batchId, 5);
+      assert.strictEqual(listArgs.where.enrollment.batch.courseId, 2);
+      assert.ok(listArgs.where.enrollment.student.OR.some((c) => c.studentCode?.contains === "ann"));
+      assert.deepStrictEqual(listArgs.orderBy, { amountDue: "desc" });
+      assert.strictEqual(listArgs.skip, 0);
+      assert.strictEqual(listArgs.take, 10);
+
+      const [formatted] = res.json.data;
+      assert.strictEqual(formatted.installmentId, 42);
+      assert.strictEqual(formatted.amountDue, 15000);
+      assert.strictEqual(formatted.daysOverdue, 3);
+      assert.strictEqual(formatted.studentName, "Ann Doe");
+      assert.strictEqual(formatted.studentCode, "STU-3");
+      assert.strictEqual(formatted.batchName, "Batch A");
+      assert.strictEqual(formatted.courseName, "AKT Prep");
+      assert.deepStrictEqual(res.json.summary, {
+        asOf: res.json.summary.asOf,
+        totalOverdueAmount: 15000,
+        totalOverdueInstallments: 1,
+        studentsAffected: 1,
+      });
+      assert.deepStrictEqual(res.json.pagination, { total: 1, page: 1, limit: 10, totalPages: 1 });
+    });
+
+    await test("GET /overdue: no filters → default sort (dueDate asc), default page/limit", async () => {
+      let listArgs;
+      repo.findAndCountOverdueInstallments = async (args) => {
+        listArgs = args;
+        return { installments: [], total: 0 };
+      };
+      repo.getOverdueTotals = async () => ({ totalAmount: 0, totalInstallments: 0, studentsAffected: 0 });
+
+      const res = await request("GET", "/api/payments/overdue", { token: adminToken() });
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(listArgs.orderBy, { dueDate: "asc" });
+      assert.strictEqual(listArgs.skip, 0);
+      assert.strictEqual(listArgs.take, 20);
+      assert.deepStrictEqual(listArgs.where, { OR: [{ status: "OVERDUE" }, { status: "UNPAID", dueDate: { lt: listArgs.where.OR[1].dueDate.lt } }] });
+      assert.deepStrictEqual(res.json.data, []);
+    });
+
+    await test("GET /overdue rejects bad query params", async () => {
+      for (const q of ["sortBy=studentName", "sortOrder=sideways", "page=0", "limit=abc", "courseId=-1"]) {
+        const res = await request("GET", `/api/payments/overdue?${q}`, { token: adminToken() });
+        assert.strictEqual(res.status, 400, q);
+      }
     });
 
     await test("payment list rows now carry courseId and batchId", async () => {

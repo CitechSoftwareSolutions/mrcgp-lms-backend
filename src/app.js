@@ -16,12 +16,16 @@ const practiceQuestionsRoutes = require("./routes/practiceQuestions.routes");
 const studentQuizzesRoutes = require("./routes/studentQuizzes.routes");
 const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
 const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
+const announcementRoutes = require("./routes/announcement.routes");
+const studentAnnouncementsRoutes = require("./routes/studentAnnouncements.routes");
+const studentMaterialsRoutes = require("./routes/studentMaterials.routes");
 const analyticsRoutes = require("./routes/analytics.routes");
 const adminRoutes = require("./routes/admin.route");
 const sessionRoutes = require("./routes/session.route");
 const examRoutes = require("./routes/exam.route");
 const coursesRoutes = require("./routes/courses.routes");
 const batchesRoutes = require("./routes/batches.routes");
+const feedbackRoutes = require("./routes/feedback.route");
 
 
 const app = express();
@@ -43,6 +47,11 @@ app.use("/api/payment-slips", paymentSlipRoutes);
 app.use("/api/discount-offers", discountRoute);
 app.use("/api/batches", batchRoutes);
 app.use("/api/materials", materialRoutes);
+app.use("/api/announcements", announcementRoutes);
+// Must precede studentRoutes: that router declares GET /:id, which would
+// otherwise capture "/announcements" before this router is reached.
+app.use("/api/students", studentAnnouncementsRoutes);
+app.use("/api/students", studentMaterialsRoutes);
 app.use("/api/students", studentRoutes);
 app.use("/api/recordings", recordingsRoutes);
 app.use("/api", questionBankRoutes);
@@ -58,6 +67,7 @@ app.use("/api", coursesRoutes);
 app.use("/api/batches-list", batchesRoutes);
 app.use("/api/sessions", sessionRoutes);
 app.use("/api/exams", examRoutes);
+app.use("/api/feedback", feedbackRoutes);
 
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {
