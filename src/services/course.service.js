@@ -6,8 +6,55 @@ const ALLOWED_SORT_FIELDS = ["createdAt", "courseName", "price", "durationWeeks"
 const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
 const ALLOWED_DELIVERY_MODES = ["INDIVIDUAL", "GROUP"];
+const ALLOWED_COURSE_FORMATS = ["ONLINE", "PHYSICAL"];
 const ALLOWED_PAYMENT_TYPES = ["FULL_PAYMENT", "TWO_INSTALLMENTS", "MONTHLY"];
 const SUPPORTED_CURRENCIES = ["GBP", "USD", "EUR", "LKR"];
+
+/**
+ * Normalize a delivery option's format. Clients that predate formats send no
+ * format at all; those options were always online, so ONLINE is the default.
+ * @param {unknown} rawFormat
+ * @param {string} mode - used only in the error message
+ * @returns {string}
+ */
+function normalizeDeliveryFormat(rawFormat, mode) {
+  if (rawFormat === undefined || rawFormat === null || rawFormat === "") return "ONLINE";
+  const format = typeof rawFormat === "string" ? rawFormat.toUpperCase().trim() : "";
+  if (!ALLOWED_COURSE_FORMATS.includes(format)) {
+    const error = new Error(
+      `Invalid course format '${rawFormat}' for delivery mode '${mode}'. Allowed: ${ALLOWED_COURSE_FORMATS.join(", ")}`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+  return format;
+}
+
+/**
+ * Normalize the isFree flag, accepting booleans and their string forms.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function normalizeIsFree(value) {
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  const error = new Error("isFree must be a boolean");
+  error.statusCode = 400;
+  throw error;
+}
+
+/**
+ * The single legacy `price` column shown wherever one number is needed:
+ * the online group price when offered, else any group price, else the first option.
+ * @param {Array<{format: string, mode: string, price: number}>} options
+ * @returns {number}
+ */
+function deriveLegacyPrice(options) {
+  const onlineGroup = options.find((o) => o.format === "ONLINE" && o.mode === "GROUP");
+  if (onlineGroup) return onlineGroup.price;
+  const anyGroup = options.find((o) => o.mode === "GROUP");
+  return anyGroup ? anyGroup.price : options[0].price;
+}
 
 /**
  * Validate and create a new course (LMS-COURSE-01 / COURSE-05 Extensions)
@@ -32,7 +79,10 @@ async function createCourse(inputData, userId = null) {
     deliveryOptions,
     paymentOptions,
     initialBatch,
+    isFree,
   } = inputData;
+
+  const normalizedIsFree = isFree === undefined || isFree === null ? false : normalizeIsFree(isFree);
 
   // 1. Validate courseName
   if (!courseName || typeof courseName !== "string" || courseName.trim().length === 0) {
@@ -75,9 +125,9 @@ async function createCourse(inputData, userId = null) {
     normalizedCurrencyCode = code;
   }
 
-  // 4. Validate & Normalize deliveryOptions
+  // 4. Validate & Normalize deliveryOptions (a free course has none)
   const sanitizedDeliveryOptions = [];
-  if (deliveryOptions !== undefined && deliveryOptions !== null) {
+  if (!normalizedIsFree && deliveryOptions !== undefined && deliveryOptions !== null) {
     if (!Array.isArray(deliveryOptions)) {
       const error = new Error("deliveryOptions must be an array");
       error.statusCode = 400;
@@ -96,12 +146,14 @@ async function createCourse(inputData, userId = null) {
         error.statusCode = 400;
         throw error;
       }
-      if (seenModes.has(mode)) {
-        const error = new Error(`Duplicate delivery mode '${mode}' in deliveryOptions`);
+      const format = normalizeDeliveryFormat(opt.format, mode);
+      const modeKey = `${format}:${mode}`;
+      if (seenModes.has(modeKey)) {
+        const error = new Error(`Duplicate delivery mode '${mode}' for format '${format}' in deliveryOptions`);
         error.statusCode = 400;
         throw error;
       }
-      seenModes.add(mode);
+      seenModes.add(modeKey);
 
       if (opt.price === undefined || opt.price === null || isNaN(Number(opt.price)) || Number(opt.price) < 0) {
         const error = new Error(`Price for delivery mode '${mode}' must be a non-negative number`);
@@ -109,6 +161,7 @@ async function createCourse(inputData, userId = null) {
         throw error;
       }
       sanitizedDeliveryOptions.push({
+        format,
         mode,
         price: Number(opt.price),
         isActive: opt.isActive !== undefined ? Boolean(opt.isActive) : true,
@@ -118,7 +171,9 @@ async function createCourse(inputData, userId = null) {
 
   // 5. Validate legacy price or derive from deliveryOptions
   let numericPrice = null;
-  if (price !== undefined && price !== null && price !== "" && !isNaN(Number(price))) {
+  if (normalizedIsFree) {
+    numericPrice = 0;
+  } else if (price !== undefined && price !== null && price !== "" && !isNaN(Number(price))) {
     numericPrice = Number(price);
     if (numericPrice < 0) {
       const error = new Error("Price must be a valid non-negative number");
@@ -126,18 +181,16 @@ async function createCourse(inputData, userId = null) {
       throw error;
     }
   } else if (sanitizedDeliveryOptions.length > 0) {
-    // Default legacy price to group price or first available delivery price
-    const groupOpt = sanitizedDeliveryOptions.find((o) => o.mode === "GROUP");
-    numericPrice = groupOpt ? groupOpt.price : sanitizedDeliveryOptions[0].price;
+    numericPrice = deriveLegacyPrice(sanitizedDeliveryOptions);
   } else {
     const error = new Error("Price is required (either directly or via deliveryOptions)");
     error.statusCode = 400;
     throw error;
   }
 
-  // 6. Validate & Normalize paymentOptions
+  // 6. Validate & Normalize paymentOptions (nothing is billed for a free course)
   const sanitizedPaymentOptions = [];
-  if (paymentOptions !== undefined && paymentOptions !== null) {
+  if (!normalizedIsFree && paymentOptions !== undefined && paymentOptions !== null) {
     if (!Array.isArray(paymentOptions)) {
       const error = new Error("paymentOptions must be an array");
       error.statusCode = 400;
@@ -359,6 +412,7 @@ async function createCourse(inputData, userId = null) {
     durationWeeks: normalizedDurationWeeks,
     status: normalizedStatus,
     currencyCode: normalizedCurrencyCode,
+    isFree: normalizedIsFree,
   };
 
   if (
@@ -598,6 +652,7 @@ async function updateCourse(courseIdParam, inputData) {
     "currencyCode",
     "deliveryOptions",
     "paymentOptions",
+    "isFree",
   ];
   for (const key of inputKeys) {
     if (key === "courseId" || key === "createdAt") {
@@ -727,18 +782,21 @@ async function updateCourse(courseIdParam, inputData) {
           error.statusCode = 400;
           throw error;
         }
-        if (seen.has(mode)) {
-          const error = new Error(`Duplicate delivery mode '${mode}'`);
+        const format = normalizeDeliveryFormat(opt.format, mode);
+        const modeKey = `${format}:${mode}`;
+        if (seen.has(modeKey)) {
+          const error = new Error(`Duplicate delivery mode '${mode}' for format '${format}'`);
           error.statusCode = 400;
           throw error;
         }
-        seen.add(mode);
+        seen.add(modeKey);
         if (opt.price === undefined || isNaN(Number(opt.price)) || Number(opt.price) < 0) {
           const error = new Error(`Price for delivery mode '${mode}' must be non-negative`);
           error.statusCode = 400;
           throw error;
         }
         sanitizedDeliveryOptions.push({
+          format,
           mode,
           price: Number(opt.price),
           isActive: opt.isActive !== undefined ? Boolean(opt.isActive) : true,
@@ -773,6 +831,17 @@ async function updateCourse(courseIdParam, inputData) {
           });
         }
       }
+    }
+  }
+
+  // 11b. Validate & Normalize isFree. Making a course free drops its prices and
+  // payment plans, whatever else the request carried.
+  if (inputData.isFree !== undefined) {
+    sanitizedPayload.isFree = normalizeIsFree(inputData.isFree);
+    if (sanitizedPayload.isFree) {
+      sanitizedPayload.price = 0;
+      sanitizedDeliveryOptions = [];
+      sanitizedPaymentOptions = [];
     }
   }
 
@@ -839,7 +908,14 @@ async function deleteCourse(courseIdParam) {
   }
 
   // 4. Perform database deletion
-  return await courseRepository.deleteCourse(numericCourseId);
+  const deleted = await courseRepository.deleteCourse(numericCourseId);
+
+  // 5. Clean up the cover image without blocking the response (deleteFile logs its own failures)
+  if (deleted?.coverImageKey) {
+    storageService.deleteFile(deleted.coverImageKey);
+  }
+
+  return deleted;
 }
 
 module.exports = {
@@ -852,6 +928,7 @@ module.exports = {
   ALLOWED_COURSE_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
+  ALLOWED_COURSE_FORMATS,
   listModules,
   createModule,
   updateModule,

@@ -27,6 +27,7 @@ const examRoutes = require("./routes/exam.route");
 const coursesRoutes = require("./routes/courses.routes");
 const batchesRoutes = require("./routes/batches.routes");
 const feedbackRoutes = require("./routes/feedback.route");
+const publicRoutes = require("./routes/public.route");
 
 
 const app = express();
@@ -40,6 +41,9 @@ app.get("/", (req, res) => {
 });
 
 // API Routes
+// No-login routes (public free-courses page). Mounted ahead of the routers
+// mounted on bare "/api", so none of their middleware runs on these paths.
+app.use("/api/public", publicRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/courses", courseRoutes);

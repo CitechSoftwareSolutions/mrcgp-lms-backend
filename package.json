@@ -15,6 +15,7 @@
     "test:announcements": "node tests/announcements.test.js",
     "test:student-materials": "node tests/student_materials.test.js",
     "test:materials:db": "node tests/materials.integration.test.js",
+    "test:courses": "node tests/course_formats_free_cover.test.js",
     "seed:admin": "node scripts/seed_admin.js"
   },
   "repository": {

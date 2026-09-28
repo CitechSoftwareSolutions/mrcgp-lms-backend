@@ -167,7 +167,7 @@ async function getEnrolledCourses(studentId) {
           batchId: true,
           batchName: true,
           course: {
-            select: { courseId: true, courseName: true, durationWeeks: true },
+            select: { courseId: true, courseName: true, durationWeeks: true, coverImageKey: true },
           },
         },
       },

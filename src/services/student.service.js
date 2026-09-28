@@ -1423,6 +1423,8 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
       description: course.description || "",
       durationWeeks: course.durationWeeks || 0,
       price: course.price ? Number(course.price) : 0,
+      isFree: Boolean(course.isFree),
+      coverImageKey: course.coverImageKey || null,
       batchId: batch.batchId,
       batchName: batch.batchName || "Standard Batch",
       batchType: batch.batchType || "CORE_THEORY",

@@ -274,6 +274,7 @@ async function listMaterials(req) {
         courseId: b.course.courseId,
         courseName: b.course.courseName,
         durationWeeks: b.course.durationWeeks ?? null,
+        coverImageKey: b.course.coverImageKey ?? null,
         materialCount: 0,
         batches: [],
       });

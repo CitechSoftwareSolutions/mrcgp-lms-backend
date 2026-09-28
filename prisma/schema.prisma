@@ -113,6 +113,13 @@ enum DeliveryMode {
   GROUP
 }
 
+// Where a course is attended. A course may be offered in one or both formats,
+// each carrying its own Individual/Group prices (see CourseDeliveryOption).
+enum CourseFormat {
+  ONLINE
+  PHYSICAL
+}
+
 enum CoursePaymentType {
   FULL_PAYMENT
   TWO_INSTALLMENTS
@@ -335,6 +342,10 @@ model Course {
   durationWeeks Int          @map("duration_weeks")
   status        CourseStatus @map("status")
   currencyCode  String?      @map("currency_code") @db.VarChar(3)
+  /// Free courses carry no delivery prices or payment plans and are listed on the public free-courses page
+  isFree        Boolean      @default(false) @map("is_free")
+  /// R2 object key of the cover image; served through GET /api/public/courses/:courseId/cover
+  coverImageKey String?      @map("cover_image_key")
   createdAt     DateTime     @default(now()) @map("created_at")
 
   batches             Batch[]
@@ -1067,6 +1078,8 @@ model UserPreference {
 model CourseDeliveryOption {
   deliveryOptionId Int          @id @default(autoincrement()) @map("delivery_option_id")
   courseId         Int          @map("course_id")
+  /// Rows created before formats existed were all online, hence the default
+  format           CourseFormat @default(ONLINE) @map("format")
   mode             DeliveryMode @map("mode")
   price            Decimal      @map("price") @db.Decimal(10, 2)
   isActive         Boolean      @default(true) @map("is_active")
@@ -1075,7 +1088,7 @@ model CourseDeliveryOption {
 
   course Course @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
 
-  @@unique([courseId, mode])
+  @@unique([courseId, format, mode])
   @@map("course_delivery_options")
 }
 
