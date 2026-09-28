@@ -408,6 +408,145 @@ async function run() {
   });
 
   // -------------------------------------------------------------------------
+  // Physical venue
+  // -------------------------------------------------------------------------
+  const PHYSICAL_COURSE = {
+    courseId: 5,
+    courseName: "SCA Workshop",
+    physicalVenue: "Room 1, Colombo Medical Centre",
+    deliveryOptions: [
+      { format: "ONLINE", mode: "GROUP", price: 400 },
+      { format: "PHYSICAL", mode: "GROUP", price: 700 },
+    ],
+  };
+
+  /** Stub an update of PHYSICAL_COURSE and capture any venue announcement */
+  function stubVenueUpdate(existing = PHYSICAL_COURSE, enrolledUserIds = [21, 22, 22]) {
+    const captured = { updateArgs: null, announcement: null };
+    courseRepository.getCourseById = async () => existing;
+    courseRepository.updateCourse = async (...args) => {
+      captured.updateArgs = args;
+      return { courseId: existing.courseId, courseName: existing.courseName };
+    };
+    announcementRepository.findUserIdsByCourseIds = async () => enrolledUserIds;
+    announcementRepository.createAnnouncementWithRecipients = async (payload) => {
+      captured.announcement = payload;
+      return { notificationId: 88 };
+    };
+    return captured;
+  }
+
+  await test("26. A physical course is created with its venue", async () => {
+    const calls = captureCreate();
+    await courseService.createCourse({
+      ...BASE_COURSE,
+      physicalVenue: "  Room 1, Colombo  ",
+      deliveryOptions: [{ format: "PHYSICAL", mode: "GROUP", price: 700 }],
+    });
+    assert.strictEqual(calls.withRelations.course.physicalVenue, "Room 1, Colombo");
+  });
+
+  await test("27. An online-only or free course stores no venue", async () => {
+    const calls = captureCreate();
+    await courseService.createCourse({
+      ...BASE_COURSE,
+      physicalVenue: "Room 1",
+      deliveryOptions: [{ format: "ONLINE", mode: "GROUP", price: 400 }],
+    });
+    assert.strictEqual(calls.withRelations.course.physicalVenue, null);
+
+    await courseService.createCourse({ ...BASE_COURSE, isFree: true, physicalVenue: "Room 1" });
+    assert.strictEqual(calls.simple.course.physicalVenue, null);
+  });
+
+  await test("28. A venue longer than 500 characters is rejected", async () => {
+    captureCreate();
+    await expectStatus(
+      courseService.createCourse({
+        ...BASE_COURSE,
+        physicalVenue: "x".repeat(501),
+        deliveryOptions: [{ format: "PHYSICAL", mode: "GROUP", price: 1 }],
+      }),
+      400,
+      "500"
+    );
+  });
+
+  await test("29. Editing the venue notifies each enrolled student once", async () => {
+    const captured = stubVenueUpdate();
+    const result = await courseService.updateCourse(5, { physicalVenue: "Hall B, Kandy" }, 1);
+
+    assert.strictEqual(captured.updateArgs[1].physicalVenue, "Hall B, Kandy");
+    assert.deepStrictEqual(result.venueNotification, { notified: true, notificationId: 88, recipientCount: 2 });
+    const a = captured.announcement;
+    assert.deepStrictEqual(a.recipientUserIds, [21, 22], "duplicate enrollments are notified once");
+    assert.deepStrictEqual(a.audiences, [{ audienceType: "COURSE", targetId: 5 }]);
+    assert.strictEqual(a.createdBy, 1);
+    assert.ok(a.title.includes("SCA Workshop"));
+    assert.ok(a.message.includes("Hall B, Kandy") && a.message.includes("Room 1, Colombo Medical Centre"));
+  });
+
+  await test("30. Saving the same venue (or other fields) sends no notification", async () => {
+    const captured = stubVenueUpdate();
+    const same = await courseService.updateCourse(5, { physicalVenue: " Room 1, Colombo Medical Centre " }, 1);
+    const other = await courseService.updateCourse(5, { courseName: "SCA Workshop 2" }, 1);
+    assert.strictEqual(captured.announcement, null);
+    assert.ok(!("venueNotification" in same) && !("venueNotification" in other));
+  });
+
+  await test("31. Clearing the venue of a physical course tells students a new one will follow", async () => {
+    const captured = stubVenueUpdate();
+    await courseService.updateCourse(5, { physicalVenue: "" }, 1);
+    assert.strictEqual(captured.updateArgs[1].physicalVenue, null);
+    assert.ok(captured.announcement.message.includes("announced soon"));
+  });
+
+  await test("32. Dropping the physical format clears the venue without notifying", async () => {
+    const captured = stubVenueUpdate();
+    await courseService.updateCourse(5, {
+      physicalVenue: "Hall B",
+      deliveryOptions: [{ format: "ONLINE", mode: "GROUP", price: 400 }],
+    }, 1);
+    assert.strictEqual(captured.updateArgs[1].physicalVenue, null);
+    assert.strictEqual(captured.announcement, null);
+  });
+
+  await test("33. Adding a physical format with a venue notifies students", async () => {
+    const captured = stubVenueUpdate({ ...PHYSICAL_COURSE, physicalVenue: null, deliveryOptions: [{ mode: "GROUP", price: 400 }] });
+    await courseService.updateCourse(5, {
+      physicalVenue: "Hall B",
+      deliveryOptions: [{ mode: "GROUP", price: 400 }, { format: "PHYSICAL", mode: "GROUP", price: 700 }],
+    }, 1);
+    assert.strictEqual(captured.updateArgs[1].physicalVenue, "Hall B");
+    assert.ok(captured.announcement, "students hear about the new venue");
+  });
+
+  await test("34. A failed notification does not undo the saved venue", async () => {
+    const captured = stubVenueUpdate();
+    announcementRepository.createAnnouncementWithRecipients = async () => {
+      throw new Error("db down");
+    };
+    const originalError = console.error;
+    console.error = () => {};
+    let result;
+    try {
+      result = await courseService.updateCourse(5, { physicalVenue: "Hall B" }, 1);
+    } finally {
+      console.error = originalError;
+    }
+    assert.strictEqual(captured.updateArgs[1].physicalVenue, "Hall B", "the update still ran");
+    assert.strictEqual(result.venueNotification.notified, false);
+    assert.ok(result.venueNotification.error);
+  });
+
+  await test("35. With no enrolled students the venue saves and nothing is sent", async () => {
+    const captured = stubVenueUpdate(PHYSICAL_COURSE, []);
+    const result = await courseService.updateCourse(5, { physicalVenue: "Hall B" }, 1);
+    assert.strictEqual(captured.announcement, null);
+    assert.deepStrictEqual(result.venueNotification, { notified: false, recipientCount: 0 });
+  });
+
+  // -------------------------------------------------------------------------
   // Routing: public routes need no login, admin routes do
   // -------------------------------------------------------------------------
   await test("25. Public routes answer without a token; admin share routes demand one", async () => {

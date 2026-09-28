@@ -1,5 +1,6 @@
 
 const courseRepository = require("../repositories/course.repository");
+const courseNotificationService = require("./courseNotification.service");
 
 const ALLOWED_COURSE_STATUSES = ["ACTIVE", "INACTIVE", "DRAFT"];
 const ALLOWED_SORT_FIELDS = ["createdAt", "courseName", "price", "durationWeeks"];
@@ -28,6 +29,29 @@ function normalizeDeliveryFormat(rawFormat, mode) {
     throw error;
   }
   return format;
+}
+
+const MAX_VENUE_LENGTH = 500;
+
+/**
+ * Normalize a physical venue: trimmed text, or null when blank.
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function normalizeVenue(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    const error = new Error("physicalVenue must be a string or null");
+    error.statusCode = 400;
+    throw error;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > MAX_VENUE_LENGTH) {
+    const error = new Error(`physicalVenue must be ${MAX_VENUE_LENGTH} characters or fewer`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 /**
@@ -80,6 +104,7 @@ async function createCourse(inputData, userId = null) {
     paymentOptions,
     initialBatch,
     isFree,
+    physicalVenue,
   } = inputData;
 
   const normalizedIsFree = isFree === undefined || isFree === null ? false : normalizeIsFree(isFree);
@@ -413,6 +438,10 @@ async function createCourse(inputData, userId = null) {
     status: normalizedStatus,
     currencyCode: normalizedCurrencyCode,
     isFree: normalizedIsFree,
+    // A venue only means something while the course is offered physically
+    physicalVenue: sanitizedDeliveryOptions.some((o) => o.format === "PHYSICAL")
+      ? normalizeVenue(physicalVenue)
+      : null,
   };
 
   if (
@@ -613,7 +642,7 @@ async function getCourseById(courseIdParam) {
  * @param {object} inputData
  * @returns {Promise<object>}
  */
-async function updateCourse(courseIdParam, inputData) {
+async function updateCourse(courseIdParam, inputData, userId = null) {
   // 1. Validate courseId
   if (
     courseIdParam === undefined ||
@@ -653,6 +682,7 @@ async function updateCourse(courseIdParam, inputData) {
     "deliveryOptions",
     "paymentOptions",
     "isFree",
+    "physicalVenue",
   ];
   for (const key of inputKeys) {
     if (key === "courseId" || key === "createdAt") {
@@ -845,6 +875,11 @@ async function updateCourse(courseIdParam, inputData) {
     }
   }
 
+  // 11c. Validate & Normalize physicalVenue
+  if (inputData.physicalVenue !== undefined) {
+    sanitizedPayload.physicalVenue = normalizeVenue(inputData.physicalVenue);
+  }
+
   // 12. Verify course existence
   const existingCourse = await courseRepository.getCourseById(numericCourseId);
   if (!existingCourse) {
@@ -853,13 +888,51 @@ async function updateCourse(courseIdParam, inputData) {
     throw error;
   }
 
+  // 12b. The venue follows the physical format: it is cleared when the course is
+  // no longer offered physically, and a change to it while the course is
+  // offered physically is announced to its students.
+  const offersPhysical =
+    sanitizedDeliveryOptions !== null
+      ? sanitizedDeliveryOptions.some((o) => o.format === "PHYSICAL")
+      : (existingCourse.deliveryOptions || []).some((o) => (o.format || "ONLINE") === "PHYSICAL");
+  const previousVenue = existingCourse.physicalVenue ?? null;
+  if (!offersPhysical && (previousVenue !== null || sanitizedPayload.physicalVenue !== undefined)) {
+    sanitizedPayload.physicalVenue = null;
+  }
+  const nextVenue = sanitizedPayload.physicalVenue !== undefined ? sanitizedPayload.physicalVenue : previousVenue;
+  const venueChanged = offersPhysical && nextVenue !== previousVenue;
+
   // 13. Execute update in repository
-  return await courseRepository.updateCourse(
+  const updatedCourse = await courseRepository.updateCourse(
     numericCourseId,
     sanitizedPayload,
     sanitizedDeliveryOptions,
     sanitizedPaymentOptions
   );
+
+  // 14. Announce a venue change. The course is already saved, so a failed
+  // notification is reported to the caller rather than undoing the update.
+  if (venueChanged) {
+    let venueNotification;
+    if (!Number.isInteger(Number(userId)) || Number(userId) <= 0) {
+      venueNotification = { notified: false, recipientCount: 0, error: "No authenticated admin to send the notification as" };
+    } else {
+      try {
+        venueNotification = await courseNotificationService.notifyVenueChange({
+          course: { courseId: numericCourseId, courseName: updatedCourse?.courseName || existingCourse.courseName },
+          previousVenue,
+          newVenue: nextVenue,
+          createdBy: Number(userId),
+        });
+      } catch (err) {
+        console.error(`Failed to notify students of venue change [courseId=${numericCourseId}]:`, err.message);
+        venueNotification = { notified: false, recipientCount: 0, error: "Students could not be notified of the venue change" };
+      }
+    }
+    return { ...updatedCourse, venueNotification };
+  }
+
+  return updatedCourse;
 }
 
 /**

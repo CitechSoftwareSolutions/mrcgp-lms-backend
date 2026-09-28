@@ -1425,6 +1425,7 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
       price: course.price ? Number(course.price) : 0,
       isFree: Boolean(course.isFree),
       coverImageKey: course.coverImageKey || null,
+      physicalVenue: course.physicalVenue || null,
       batchId: batch.batchId,
       batchName: batch.batchName || "Standard Batch",
       batchType: batch.batchType || "CORE_THEORY",

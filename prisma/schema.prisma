@@ -346,6 +346,9 @@ model Course {
   isFree        Boolean      @default(false) @map("is_free")
   /// R2 object key of the cover image; served through GET /api/public/courses/:courseId/cover
   coverImageKey String?      @map("cover_image_key")
+  /// Where the physical classes are held; only set while the course offers a PHYSICAL format.
+  /// Changing it notifies the course's enrolled students.
+  physicalVenue String?      @map("physical_venue")
   createdAt     DateTime     @default(now()) @map("created_at")
 
   batches             Batch[]
