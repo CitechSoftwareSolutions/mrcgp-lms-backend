@@ -234,12 +234,34 @@ async function main() {
       marks: 1.0,
       createdBy: adminUser.userId,
       status: 'ACTIVE',
+      explanation:
+        'According to NICE NG28 and NG136, adults with Type 2 Diabetes of any age or ethnicity should be started on an ACE inhibitor (or ARB) as first-line antihypertensive therapy to provide renoprotection and cardiovascular risk reduction.',
       options: {
         create: [
-          { optionText: 'ACE Inhibitor (e.g. Ramipril 2.5mg daily)', isCorrect: true },
-          { optionText: 'Calcium Channel Blocker (e.g. Amlodipine 5mg daily)', isCorrect: false },
-          { optionText: 'Thiazide-like Diuretic (e.g. Indapamide 1.5mg MR)', isCorrect: false },
-          { optionText: 'Beta-Blocker (e.g. Bisoprolol 2.5mg daily)', isCorrect: false },
+          {
+            optionText: 'ACE Inhibitor (e.g. Ramipril 2.5mg daily)',
+            isCorrect: true,
+            explanation:
+              'Correct. An ACE inhibitor (such as Ramipril) is recommended by NICE guidelines as first-line antihypertensive treatment for all patients with Type 2 Diabetes due to its proven renoprotective and cardiovascular benefits.',
+          },
+          {
+            optionText: 'Calcium Channel Blocker (e.g. Amlodipine 5mg daily)',
+            isCorrect: false,
+            explanation:
+              'Incorrect. Calcium Channel Blockers are first-line for patients without diabetes who are aged 55 or older or of Black African/African-Caribbean descent. In Type 2 Diabetes, an ACEi or ARB is preferred first-line.',
+          },
+          {
+            optionText: 'Thiazide-like Diuretic (e.g. Indapamide 1.5mg MR)',
+            isCorrect: false,
+            explanation:
+              'Incorrect. Thiazide-like diuretics are recommended at Step 3 (or Step 2 in combination with CCB/ACEi) in hypertension management, not as first-line monotherapy in Type 2 Diabetes.',
+          },
+          {
+            optionText: 'Beta-Blocker (e.g. Bisoprolol 2.5mg daily)',
+            isCorrect: false,
+            explanation:
+              'Incorrect. Beta-blockers are not first-line for uncomplicated essential hypertension in Type 2 Diabetes as they can impair glycemic control and are less effective at stroke prevention than ACE inhibitors.',
+          },
         ],
       },
     },
@@ -256,12 +278,34 @@ async function main() {
       marks: 1.0,
       createdBy: adminUser.userId,
       status: 'ACTIVE',
+      explanation:
+        'This patient has high-risk features of life-threatening Pulmonary Embolism (hypoxia SpO2 91%, tachycardia HR 118, hypotension BP 100/65 following prolonged travel). NICE NG158 mandates immediate emergency transfer via 999 ambulance.',
       options: {
         create: [
-          { optionText: 'Urgent 999 Ambulance Transfer to Hospital Emergency Department', isCorrect: true },
-          { optionText: 'Start Apixaban 5mg BD and request outpatient CTPA', isCorrect: false },
-          { optionText: 'Perform D-Dimer test in clinic and wait for lab results', isCorrect: false },
-          { optionText: 'Prescribe Amoxicillin 500mg TDS for 5 days', isCorrect: false },
+          {
+            optionText: 'Urgent 999 Ambulance Transfer to Hospital Emergency Department',
+            isCorrect: true,
+            explanation:
+              'Correct. Immediate 999 emergency transfer is crucial because the patient demonstrates haemodynamic instability and hypoxaemia indicative of a high-risk pulmonary embolism.',
+          },
+          {
+            optionText: 'Start Apixaban 5mg BD and request outpatient CTPA',
+            isCorrect: false,
+            explanation:
+              'Incorrect. Outpatient management is unsafe because the patient is hypoxic (SpO2 91%) and tachycardic/hypotensive, requiring immediate inpatient resuscitation and emergency imaging.',
+          },
+          {
+            optionText: 'Perform D-Dimer test in clinic and wait for lab results',
+            isCorrect: false,
+            explanation:
+              'Incorrect. In a patient with a high clinical probability of PE and unstable vital signs, waiting for a primary care D-dimer delays emergency interventions and is contraindicated by NICE NG158.',
+          },
+          {
+            optionText: 'Prescribe Amoxicillin 500mg TDS for 5 days',
+            isCorrect: false,
+            explanation:
+              'Incorrect. The clinical presentation following a long-haul flight strongly indicates acute pulmonary thromboembolism rather than acute bacterial pneumonia; prescribing antibiotics without hospital transfer is hazardous.',
+          },
         ],
       },
     },
@@ -278,12 +322,34 @@ async function main() {
       marks: 1.0,
       createdBy: adminUser.userId,
       status: 'ACTIVE',
+      explanation:
+        'NICE NG28 sets a target HbA1c of 48 mmol/mol (6.5%) for adults with Type 2 Diabetes managed by lifestyle and diet, or by lifestyle advice combined with a single drug that does not cause hypoglycaemia (such as Metformin).',
       options: {
         create: [
-          { optionText: '48 mmol/mol (6.5%)', isCorrect: true },
-          { optionText: '53 mmol/mol (7.0%)', isCorrect: false },
-          { optionText: '58 mmol/mol (7.5%)', isCorrect: false },
-          { optionText: '42 mmol/mol (6.0%)', isCorrect: false },
+          {
+            optionText: '48 mmol/mol (6.5%)',
+            isCorrect: true,
+            explanation:
+              'Correct. 48 mmol/mol (6.5%) is the standard NICE target for patients on lifestyle alone or monotherapy with a non-hypoglycaemic agent like Metformin.',
+          },
+          {
+            optionText: '53 mmol/mol (7.0%)',
+            isCorrect: false,
+            explanation:
+              'Incorrect. 53 mmol/mol (7.0%) is the target for patients on a drug associated with hypoglycaemia (e.g. a Sulfonylurea) or dual therapy when initial intensification is required.',
+          },
+          {
+            optionText: '58 mmol/mol (7.5%)',
+            isCorrect: false,
+            explanation:
+              'Incorrect. 58 mmol/mol (7.5%) is the threshold at which treatment intensification is recommended if the patient was aiming for 48 mmol/mol, but it is not the target itself.',
+          },
+          {
+            optionText: '42 mmol/mol (6.0%)',
+            isCorrect: false,
+            explanation:
+              'Incorrect. 42 mmol/mol (6.0%) represents the upper limit of normal non-diabetic HbA1c, and aiming for this level in T2DM pharmacotherapy increases risks without added benefit.',
+          },
         ],
       },
     },

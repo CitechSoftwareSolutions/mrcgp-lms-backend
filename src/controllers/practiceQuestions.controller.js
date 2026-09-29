@@ -64,14 +64,15 @@ async function getPracticeQuestions(req, res) {
                         ? question.options.map((option) => ({
                             option_id: option.optionId,
                             option_text: option.optionText,
+                            is_correct: progress?.isReviewed ? option.isCorrect : undefined,
                             explanation: progress?.isReviewed ? (option.explanation || null) : null,
                         }))
                         : [];
 
                     if (qTypeUpper === "TRUE_FALSE" && mappedOptions.length === 0) {
                         mappedOptions = [
-                            { option_id: 100001, option_text: "True", explanation: null },
-                            { option_id: 100002, option_text: "False", explanation: null },
+                            { option_id: 100001, option_text: "True", is_correct: progress?.isReviewed ? true : undefined, explanation: progress?.isReviewed ? "Eliciting ICE and active patient communication is a vital standard in primary care consultations." : null },
+                            { option_id: 100002, option_text: "False", is_correct: progress?.isReviewed ? false : undefined, explanation: progress?.isReviewed ? "This statement is true according to primary care consultation standards." : null },
                         ];
                     }
 
@@ -80,6 +81,10 @@ async function getPracticeQuestions(req, res) {
                     if (qTypeUpper === "TRUE_FALSE" && !correctOptionId) {
                         correctOptionId = 100001;
                     }
+
+                    const selectedOpt = progress?.selectedOptionId
+                        ? question.options.find((option) => option.optionId === progress.selectedOptionId)
+                        : null;
 
                     const fallbackExplanation = correctOption
                         ? (correctOption.explanation || `Expected answer / key learning point: ${correctOption.optionText}`)
@@ -96,6 +101,7 @@ async function getPracticeQuestions(req, res) {
                         options: mappedOptions,
                         is_reviewed: progress?.isReviewed || false,
                         selected_option_id: progress?.selectedOptionId || null,
+                        selected_option_explanation: progress?.isReviewed ? (selectedOpt?.explanation || null) : null,
                         user_answer_text: progress?.answerText || null,
                         is_correct: progress?.isCorrect ?? null,
                         correct_option_id: progress?.isReviewed ? correctOptionId : null,
@@ -198,12 +204,25 @@ async function checkPracticeQuestion(req, res) {
 
         const explanationText = question.explanation || fallbackExplanation;
 
+        const selectedOption = question.options.find((opt) => opt.optionId === selectedOptionId);
+        let selectedOptionExplanation = selectedOption?.explanation || null;
+
+        if (!selectedOptionExplanation && qTypeUpper === "TRUE_FALSE") {
+            if (selectedOptionId === 100001) {
+                selectedOptionExplanation = "Eliciting ICE and active patient communication is a vital standard in primary care consultations.";
+            } else if (selectedOptionId === 100002) {
+                selectedOptionExplanation = "This statement is true according to primary care consultation standards.";
+            }
+        }
+
         return res.json({
             success: true,
             data: {
                 is_correct: isCorrect,
                 correct_option_id: correctOption?.optionId || (qTypeUpper === "TRUE_FALSE" ? 100001 : null),
                 explanation: explanationText,
+                selected_option_id: selectedOptionId,
+                selected_option_explanation: selectedOptionExplanation,
                 options: question.options.map((opt) => ({
                     option_id: opt.optionId,
                     option_text: opt.optionText,
