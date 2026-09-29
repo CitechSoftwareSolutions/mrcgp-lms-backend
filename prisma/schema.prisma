@@ -120,6 +120,15 @@ enum CourseFormat {
   PHYSICAL
 }
 
+// The team a student belongs to within a course: format x delivery mode.
+// Set per enrollment; materials can be aimed at any mix of teams.
+enum StudentTeam {
+  ONLINE_INDIVIDUAL
+  ONLINE_GROUP
+  PHYSICAL_INDIVIDUAL
+  PHYSICAL_GROUP
+}
+
 enum CoursePaymentType {
   FULL_PAYMENT
   TWO_INSTALLMENTS
@@ -414,6 +423,8 @@ model Enrollment {
   enrolledAt   DateTime         @default(now()) @map("enrolled_at")
   accessStatus AccessStatus     @map("access_status")
   status       EnrollmentStatus @map("status")
+  /// Enrollments made before teams existed were online group students, hence the default
+  team         StudentTeam      @default(ONLINE_GROUP) @map("team")
 
   student             Student              @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
   batch               Batch                @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
@@ -478,6 +489,8 @@ model LectureMaterial {
   uploadedBy    Int                @map("uploaded_by")
   uploadedAt    DateTime           @default(now()) @map("uploaded_at")
   status        MaterialStatus     @default(ACTIVE) @map("status")
+  /// Teams in the batch who may see this material. Empty means every student of the batch.
+  audienceTeams StudentTeam[]      @default([]) @map("audience_teams")
 
   module           Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
   batch            Batch              @relation(fields: [batchId], references: [batchId], onDelete: Cascade)

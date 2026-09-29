@@ -1,6 +1,7 @@
 const materialRepository = require("../repositories/material.repository");
 const storageService = require("./storage.service");
 const pdfService = require("./pdf.service");
+const { normalizeAudienceTeams } = require("../config/studentTeams");
 
 /**
  * A material is described by two independent axes:
@@ -75,6 +76,8 @@ const R2_MATERIAL_FOLDER = "materials";
 // Upper bound for a course week. Courses carry their own durationWeeks, which
 // is the value actually enforced; this only stops absurd input early.
 const MAX_WEEK_NUMBER = 104;
+// Upper bound on batches one course-wide upload can target
+const MAX_TARGET_BATCHES = 50;
 
 /**
  * Build an Error carrying an HTTP status code for the controller layer.
@@ -313,6 +316,55 @@ function normalizeTextContent(value) {
 }
 
 /**
+ * The batches a new material goes to.
+ *
+ * A course-wide upload sends batchIds (an array, JSON array string or
+ * comma-separated string, since materials arrive as multipart form data); a
+ * single-batch upload sends batchId as before.
+ *
+ * @param {*} batchIds
+ * @param {*} batchId
+ * @returns {number[]}
+ */
+function normalizeTargetBatchIds(batchIds, batchId) {
+  if (isBlank(batchIds)) {
+    if (isBlank(batchId) || !Number.isInteger(Number(batchId)) || Number(batchId) <= 0) {
+      throw httpError("Batch ID is required and must be a positive integer");
+    }
+    return [Number(batchId)];
+  }
+
+  let list = batchIds;
+  if (typeof batchIds === "string") {
+    const trimmed = batchIds.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        list = JSON.parse(trimmed);
+      } catch {
+        throw httpError("batchIds must be a list of batch IDs");
+      }
+    } else {
+      list = trimmed.split(",");
+    }
+  }
+  if (!Array.isArray(list)) {
+    throw httpError("batchIds must be a list of batch IDs");
+  }
+
+  const ids = [...new Set(list.filter((v) => !isBlank(v) && String(v).trim() !== "").map(Number))];
+  if (ids.length === 0) {
+    throw httpError("Select at least one batch");
+  }
+  if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+    throw httpError("Every batch ID must be a positive integer");
+  }
+  if (ids.length > MAX_TARGET_BATCHES) {
+    throw httpError(`A material can be sent to at most ${MAX_TARGET_BATCHES} batches at once`);
+  }
+  return ids;
+}
+
+/**
  * Validate and create a new LectureMaterial (LMS-MAT-02)
  * @param {object} inputData
  * @param {Express.Multer.File} [file]
@@ -327,6 +379,8 @@ async function createMaterial(inputData, file, uploaderId) {
   const {
     moduleId,
     batchId,
+    batchIds,
+    audienceTeams,
     category,
     materialType,
     weekNumber,
@@ -355,11 +409,11 @@ async function createMaterial(inputData, file, uploaderId) {
   }
   const numericModuleId = Number(moduleId);
 
-  // 3. Validate batchId
-  if (isBlank(batchId) || !Number.isInteger(Number(batchId)) || Number(batchId) <= 0) {
-    throw httpError("Batch ID is required and must be a positive integer");
-  }
-  const numericBatchId = Number(batchId);
+  // 3. Validate the target batch (batchId) or batches (batchIds, course-wide upload)
+  const targetBatchIds = normalizeTargetBatchIds(batchIds, batchId);
+
+  // 3b. Which teams of those batches may see it ([] = everyone)
+  const normalizedAudienceTeams = normalizeAudienceTeams(audienceTeams);
 
   // 4. Validate title
   if (typeof title !== "string" || title.trim().length === 0) {
@@ -485,22 +539,27 @@ async function createMaterial(inputData, file, uploaderId) {
   }
 
   // 14. Verify Module and Batch existence in DB
-  const [moduleRecord, batchRecord] = await Promise.all([
+  const [moduleRecord, ...batchRecords] = await Promise.all([
     materialRepository.getModuleById(numericModuleId),
-    materialRepository.getBatchById(numericBatchId),
+    ...targetBatchIds.map((id) => materialRepository.getBatchById(id)),
   ]);
 
   if (!moduleRecord) {
     throw httpError("Module not found", 404);
   }
 
-  if (!batchRecord) {
+  if (batchRecords.some((b) => !b)) {
     throw httpError("Batch not found", 404);
   }
+  const batchRecord = batchRecords[0];
 
-  // 15. Cross-relation validation: Module and Batch must belong to the same Course
-  if (moduleRecord.courseId !== batchRecord.courseId) {
-    throw httpError("Module and Batch belong to different courses and cannot be linked");
+  // 15. Cross-relation validation: Module and every Batch must belong to the same Course
+  if (batchRecords.some((b) => b.courseId !== moduleRecord.courseId)) {
+    throw httpError(
+      targetBatchIds.length > 1
+        ? "Every selected batch must belong to the module's course"
+        : "Module and Batch belong to different courses and cannot be linked"
+    );
   }
 
   // 15b. A week only means something relative to its course's length.
@@ -548,7 +607,6 @@ async function createMaterial(inputData, file, uploaderId) {
   try {
     const materialPayload = {
       moduleId: numericModuleId,
-      batchId: numericBatchId,
       category: normalizedCategory,
       materialType: upperMaterialType,
       weekNumber: normalizedWeekNumber,
@@ -567,9 +625,17 @@ async function createMaterial(inputData, file, uploaderId) {
       deadlineAt: normalizedDeadlineAt,
       uploadedBy: numericUploaderId,
       status: normalizedStatus,
+      audienceTeams: normalizedAudienceTeams,
     };
 
-    return await materialRepository.createMaterial(materialPayload);
+    if (targetBatchIds.length === 1) {
+      return await materialRepository.createMaterial({ ...materialPayload, batchId: targetBatchIds[0] });
+    }
+
+    // Course-wide upload: one copy per batch, sharing the stored file. The first
+    // copy is returned as before; batchCopies lists all of them.
+    const copies = await materialRepository.createMaterialsForBatches(materialPayload, targetBatchIds);
+    return { ...copies[0], batchCopies: copies };
   } catch (dbError) {
     // If database insertion fails and we uploaded an R2 file, clean it up
     if (uploadedKey) {
@@ -1010,9 +1076,15 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     visibility,
     deadlineAt,
     status,
+    audienceTeams,
   } = updateData;
 
   const dataToUpdate = {};
+
+  // 0. Audience. An empty value means every student of the batch.
+  if (audienceTeams !== undefined) {
+    dataToUpdate.audienceTeams = normalizeAudienceTeams(audienceTeams);
+  }
 
   // 1. Title
   if (title !== undefined) {
@@ -1289,7 +1361,10 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
 
     if (oldObjectIsManaged && (replacedContent || convertedToLink)) {
       const oldKey = storageService.extractKeyFromUrl(existingMaterial.fileUrl);
-      if (oldKey && oldKey !== newUploadedKey) {
+      // Copies in other batches may still share the old file
+      const stillShared =
+        (await materialRepository.countOtherMaterialsUsingFile(existingMaterial.fileUrl, numericMaterialId)) > 0;
+      if (oldKey && oldKey !== newUploadedKey && !stillShared) {
         await storageService.deleteFile(oldKey);
       }
     }
@@ -1348,9 +1423,14 @@ async function deleteMaterial(materialIdParam) {
   // 5. Delete database record
   const deletedMaterial = await materialRepository.deleteMaterial(numericMaterialId);
 
-  // 6. Delete managed R2 storage object only after successful database deletion
+  // 6. Delete managed R2 storage object only after successful database deletion,
+  //    and only when no copy of this material in another batch still uses it
   if (r2KeyToDelete) {
-    await storageService.deleteFile(r2KeyToDelete);
+    const stillShared =
+      (await materialRepository.countOtherMaterialsUsingFile(materialWithCounts.fileUrl, numericMaterialId)) > 0;
+    if (!stillShared) {
+      await storageService.deleteFile(r2KeyToDelete);
+    }
   }
 
   return deletedMaterial;
@@ -1388,7 +1468,11 @@ async function createMaterialsBulk(inputData, files = [], uploaderId) {
     const item = items[i];
     const file = files && (files[i] || files.find((f) => f.fieldname === `file_${i}` || f.fieldname === "files"));
     const created = await createMaterial(item, file, uploaderId);
-    results.push(created);
+    if (Array.isArray(created.batchCopies)) {
+      results.push(...created.batchCopies);
+    } else {
+      results.push(created);
+    }
   }
 
   return results;

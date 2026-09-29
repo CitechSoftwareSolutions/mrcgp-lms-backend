@@ -170,7 +170,8 @@ async function listMaterials(req) {
     if (Number.isInteger(num) && num > 0 && num <= 100) normalizedLimit = num;
   }
 
-  const batchIds = await studentMaterialRepository.accessibleBatchIds(studentId);
+  const enrollments = await studentMaterialRepository.accessibleEnrollments(studentId);
+  const batchIds = enrollments.map((e) => e.batchId);
   if (batchIds.length === 0) {
     return {
       materials: [],
@@ -180,7 +181,7 @@ async function listMaterials(req) {
     };
   }
 
-  const where = studentMaterialRepository.studentVisibleWhere(batchIds, new Date());
+  const where = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
 
   if (!isBlank(search) && typeof search === "string" && search.trim() !== "") {
     where.title = { contains: search.trim(), mode: "insensitive" };
@@ -264,7 +265,7 @@ async function listMaterials(req) {
   // Counts for the course picker are deliberately taken across every batch the
   // student can reach, not through the current course filter: the picker has to
   // stay complete while one course is open.
-  const allCoursesWhere = studentMaterialRepository.studentVisibleWhere(batchIds, new Date());
+  const allCoursesWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
   const batchCounts = await studentMaterialRepository.getBatchMaterialCounts(allCoursesWhere);
 
   const courseMap = new Map();
@@ -315,8 +316,8 @@ async function getMaterial(req) {
   const studentId = student.studentId;
   const materialId = toPositiveInt(req.params.materialId, "material ID");
 
-  const batchIds = await studentMaterialRepository.accessibleBatchIds(studentId);
-  const visibleWhere = studentMaterialRepository.studentVisibleWhere(batchIds, new Date());
+  const enrollments = await studentMaterialRepository.accessibleEnrollments(studentId);
+  const visibleWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
 
   const material = await studentMaterialRepository.getStudentMaterialById(
     materialId,
@@ -349,8 +350,8 @@ async function getDownloadUrl(req) {
   const studentId = student.studentId;
   const materialId = toPositiveInt(req.params.materialId, "material ID");
 
-  const batchIds = await studentMaterialRepository.accessibleBatchIds(studentId);
-  const visibleWhere = studentMaterialRepository.studentVisibleWhere(batchIds, new Date());
+  const enrollments = await studentMaterialRepository.accessibleEnrollments(studentId);
+  const visibleWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
 
   // Enrollment, type, status, visibility and deadline are all enforced here.
   const material = await studentMaterialRepository.getStudentMaterialById(
@@ -413,8 +414,8 @@ async function markOpened(req) {
   const studentId = student.studentId;
   const materialId = toPositiveInt(req.params.materialId, "material ID");
 
-  const batchIds = await studentMaterialRepository.accessibleBatchIds(studentId);
-  const visibleWhere = studentMaterialRepository.studentVisibleWhere(batchIds, new Date());
+  const enrollments = await studentMaterialRepository.accessibleEnrollments(studentId);
+  const visibleWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
 
   const material = await studentMaterialRepository.getStudentMaterialById(
     materialId,

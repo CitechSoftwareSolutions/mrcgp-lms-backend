@@ -32,22 +32,55 @@ async function accessibleBatchIds(studentId) {
 }
 
 /**
+ * The batches a student can currently open, with the team they belong to in each.
+ * @param {number} studentId
+ * @returns {Promise<Array<{ batchId: number, team: string }>>}
+ */
+async function accessibleEnrollments(studentId) {
+  return await prisma.enrollment.findMany({
+    where: { ...ACTIVE_ENROLLMENT, studentId },
+    select: { batchId: true, team: true },
+  });
+}
+
+/**
  * The where-clause describing every material a student may see.
  *
  * Mirrors the recordings rule with the type axis inverted, and hides anything
- * past its access deadline.
+ * past its access deadline. Within each batch, a material is visible when it is
+ * aimed at everyone (empty audience) or at the student's own team there.
  *
- * @param {number[]} batchIds
+ * Plain batch ids carry no team, so for those only everyone-materials match:
+ * an unknown team fails closed rather than open.
+ *
+ * @param {Array<number|{ batchId: number, team?: string|null }>} enrollments
  * @param {Date} now
  * @returns {object}
  */
-function studentVisibleWhere(batchIds, now) {
+function studentVisibleWhere(enrollments, now) {
+  const scopes = enrollments.map((e) => (typeof e === "number" ? { batchId: e, team: null } : e));
+  const batchIds = scopes.map((e) => e.batchId);
+
   return {
     materialType: { in: STUDENT_MATERIAL_TYPES },
     status: "ACTIVE",
     visibility: "VISIBLE",
     batchId: { in: batchIds },
     OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
+    // Kept under AND so filters that set batchId or OR on this clause cannot
+    // drop the team rule.
+    AND: [
+      {
+        OR: scopes.map(({ batchId, team }) =>
+          team
+            ? {
+                batchId,
+                OR: [{ audienceTeams: { isEmpty: true } }, { audienceTeams: { has: team } }],
+              }
+            : { batchId, audienceTeams: { isEmpty: true } }
+        ),
+      },
+    ],
   };
 }
 
@@ -229,6 +262,7 @@ module.exports = {
   ACTIVE_ENROLLMENT,
   STUDENT_MATERIAL_TYPES,
   accessibleBatchIds,
+  accessibleEnrollments,
   studentVisibleWhere,
   getStudentMaterials,
   getStudentMaterialById,

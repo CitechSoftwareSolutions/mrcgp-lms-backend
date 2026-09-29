@@ -1,4 +1,5 @@
 const batchRepository = require("../repositories/batch.repository");
+const { normalizeTeam } = require("../config/studentTeams");
 
 const ALLOWED_ACCESS_STATUSES = ["OPEN", "CLOSED"];
 const ALLOWED_BATCH_STATUSES = ["ACTIVE", "INACTIVE", "COMPLETED"];
@@ -454,7 +455,9 @@ async function assignStudentToBatch(batchIdParam, inputData) {
     throw error;
   }
 
-  const { studentId, studentCode, accessStatus, status } = inputData;
+  const { studentId, studentCode, accessStatus, status, team } = inputData;
+  // The student's team in this batch; left unset it takes the database default
+  const normalizedTeam = team === undefined || team === null || team === "" ? undefined : normalizeTeam(team);
 
   // 3. Validate the student reference. Admins know students by their student code (e.g. STU-2026-0001),
   // so that is what the assign form sends; the internal numeric studentId is still accepted.
@@ -563,6 +566,7 @@ async function assignStudentToBatch(batchIdParam, inputData) {
     batchId: numericBatchId,
     accessStatus: normalizedAccessStatus,
     status: normalizedStatus,
+    ...(normalizedTeam && { team: normalizedTeam }),
   });
 }
 

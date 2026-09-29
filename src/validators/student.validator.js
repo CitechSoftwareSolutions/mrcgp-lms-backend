@@ -1,4 +1,21 @@
 const { isNonEmptyString } = require("../utils/validation.util");
+const { STUDENT_TEAMS } = require("../config/studentTeams");
+
+/**
+ * Validate and normalize an optional team on the request body in place.
+ * @param {object} body
+ * @param {object} errors
+ */
+function checkOptionalTeam(body, errors) {
+  const { team } = body;
+  if (team === undefined || team === null || team === "") return;
+  const upperTeam = typeof team === "string" ? team.trim().toUpperCase() : "";
+  if (!STUDENT_TEAMS.includes(upperTeam)) {
+    errors.team = `Invalid team. Allowed values: ${STUDENT_TEAMS.join(", ")}`;
+  } else {
+    body.team = upperTeam;
+  }
+}
 
 const ALLOWED_ACCESS_STATUSES = ["OPEN", "CLOSED"];
 const ALLOWED_ENROLLMENT_STATUSES = ["ACTIVE", "SUSPENDED", "COMPLETED"];
@@ -49,6 +66,8 @@ function validateBatchAssignment(req, res, next) {
       req.body.status = upperStatus;
     }
   }
+
+  checkOptionalTeam(req.body, errors);
 
   if (Object.keys(errors).length > 0) {
     return res.status(400).json({
@@ -118,6 +137,8 @@ function validateBulkBatchAssignment(req, res, next) {
     }
   }
 
+  checkOptionalTeam(req.body, errors);
+
   if (Object.keys(errors).length > 0) {
     return res.status(400).json({
       success: false,
@@ -146,10 +167,10 @@ function validateUpdateEnrollment(req, res, next) {
   const { accessStatus, status } = req.body;
   const errors = {};
 
-  if (accessStatus === undefined && status === undefined) {
+  if (accessStatus === undefined && status === undefined && req.body.team === undefined) {
     return res.status(400).json({
       success: false,
-      message: "At least one of accessStatus or status must be provided for update",
+      message: "At least one of accessStatus, status or team must be provided for update",
     });
   }
 
@@ -170,6 +191,8 @@ function validateUpdateEnrollment(req, res, next) {
       req.body.status = upperStatus;
     }
   }
+
+  checkOptionalTeam(req.body, errors);
 
   if (Object.keys(errors).length > 0) {
     return res.status(400).json({

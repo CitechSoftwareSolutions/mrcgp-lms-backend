@@ -34,6 +34,8 @@ const originalPayment = { ...paymentAccessService };
 // Batch 20 (course 2) belongs to somebody else.
 // ---------------------------------------------------------------------------
 const STUDENT_BATCHES = [10, 11];
+// The student's team in each of those batches
+const STUDENT_ENROLLMENTS = STUDENT_BATCHES.map((batchId) => ({ batchId, team: "ONLINE_GROUP" }));
 
 const MATERIALS = [
   { materialId: 1, title: "Cardiology Notes", materialType: "PDF", category: "SHORT_NOTE", weekNumber: 1, batchId: 10, moduleId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/cardio.pdf", fileName: "cardio.pdf", uploadedAt: new Date("2026-01-01") },
@@ -72,6 +74,21 @@ function applyWhere(rows, where) {
     }
     if (where.title?.contains) {
       if (!m.title.toLowerCase().includes(where.title.contains.toLowerCase())) return false;
+    }
+    // Team rule: per batch, an everyone-material or one aimed at the student's team
+    if (Array.isArray(where.AND)) {
+      const audience = m.audienceTeams || [];
+      for (const clause of where.AND) {
+        if (!clause.OR) continue;
+        const ok = clause.OR.some((scope) => {
+          if (scope.batchId !== m.batchId) return false;
+          if (scope.audienceTeams?.isEmpty) return audience.length === 0;
+          return scope.OR.some((alt) =>
+            alt.audienceTeams.isEmpty ? audience.length === 0 : audience.includes(alt.audienceTeams.has)
+          );
+        });
+        if (!ok) return false;
+      }
     }
     return true;
   });
@@ -120,6 +137,7 @@ let signedCalls = [];
 
 function installStubs() {
   studentMaterialRepository.accessibleBatchIds = async () => STUDENT_BATCHES;
+  studentMaterialRepository.accessibleEnrollments = async () => STUDENT_ENROLLMENTS;
 
   studentMaterialRepository.getStudentMaterials = async ({ where, skip = 0, take = 20, orderBy }) => {
     const matched = applySort(applyWhere(MATERIALS, where), orderBy);

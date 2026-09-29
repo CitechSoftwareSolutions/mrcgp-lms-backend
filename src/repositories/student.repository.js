@@ -74,6 +74,7 @@ async function createStudentWithUser({ userData, studentData, enrollmentData, pa
             batchId: Number(effectiveBatchId),
             accessStatus: enrollmentData?.accessStatus || "OPEN",
             status: enrollmentData?.status || "ACTIVE",
+            ...(enrollmentData?.team && { team: enrollmentData.team }),
           },
           include: {
             batch: {
@@ -637,13 +638,14 @@ async function findEnrollment(studentId, batchId) {
  * @param {string} [params.status]
  * @returns {Promise<object>}
  */
-async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE" }) {
+async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE", team }) {
   return await prisma.enrollment.create({
     data: {
       studentId,
       batchId,
       accessStatus,
       status,
+      ...(team && { team }),
     },
     include: {
       student: {
