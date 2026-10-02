@@ -1,10 +1,35 @@
 const express = require("express");
 const multer = require("multer");
 const courseController = require("../controllers/course.controller");
+const freeCourseController = require("../controllers/freeCourse.controller");
+const { MAX_COVER_SIZE_MB } = require("../services/courseCover.service");
 const { authenticateToken, requireAdmin } = require("../middleware/auth.middleware");
 const env = require("../config/env");
 
 const router = express.Router();
+
+// Multer memory storage for the course cover image (field "cover")
+const coverUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_COVER_SIZE_MB * 1024 * 1024, files: 1 },
+});
+
+function handleCoverUpload(req, res, next) {
+  coverUpload.single("cover")(req, res, (err) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({
+          success: false,
+          message: `Cover image exceeds the maximum allowed size of ${MAX_COVER_SIZE_MB}MB`,
+        });
+      }
+      return res.status(400).json({ success: false, message: `File upload error: ${err.message}` });
+    } else if (err) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    next();
+  });
+}
 
 // Multer memory storage for module file uploads (banner image + curriculum PDF)
 const moduleUpload = multer({
@@ -51,6 +76,18 @@ router.patch("/:courseId/modules/:moduleId", authenticateToken, requireAdmin, ha
 
 // DELETE /api/courses/:courseId/modules/:moduleId - Delete a module
 router.delete("/:courseId/modules/:moduleId", authenticateToken, requireAdmin, courseController.deleteModule);
+
+// PUT /api/courses/:courseId/cover - Upload or replace the cover image (multipart field "cover")
+router.put("/:courseId/cover", authenticateToken, requireAdmin, handleCoverUpload, freeCourseController.uploadCover);
+
+// DELETE /api/courses/:courseId/cover - Remove the cover image
+router.delete("/:courseId/cover", authenticateToken, requireAdmin, freeCourseController.removeCover);
+
+// GET /api/courses/:courseId/free-share - Copyable share message and public link of a free course
+router.get("/:courseId/free-share", authenticateToken, requireAdmin, freeCourseController.getFreeCourseShare);
+
+// POST /api/courses/:courseId/free-share/notify - Announce a free course to every active student
+router.post("/:courseId/free-share/notify", authenticateToken, requireAdmin, freeCourseController.notifyStudents);
 
 // GET /api/courses/:courseId - Authenticated users
 router.get("/:courseId", authenticateToken, courseController.getCourseById);

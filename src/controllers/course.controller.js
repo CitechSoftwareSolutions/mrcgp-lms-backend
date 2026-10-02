@@ -123,7 +123,8 @@ async function updateCourse(req, res, next) {
     const courseId = req.params.courseId || req.params.id;
     const updatedCourse = await courseService.updateCourse(
       courseId,
-      req.body
+      req.body,
+      req.user?.userId
     );
 
     return res.status(200).json({

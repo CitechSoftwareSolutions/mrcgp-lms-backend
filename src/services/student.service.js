@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams");
 const prisma = require("../config/db");
 const studentRepository = require("../repositories/student.repository");
 const emailService = require("./email.service");
@@ -89,7 +90,12 @@ async function registerStudent(inputData, options = {}) {
     startDate,
     endDate,
     paymentPlan,
+    team,
   } = inputData;
+
+  // The student's team in the course they are enrolled in (validated here, as
+  // registration has no validator middleware)
+  const normalizedTeam = team === undefined || team === null || team === "" ? DEFAULT_STUDENT_TEAM : normalizeTeam(team);
 
 
   // 1. Validate fullName
@@ -196,7 +202,7 @@ async function registerStudent(inputData, options = {}) {
   if (batchId && Number(batchId) > 0) {
     const existingBatch = await studentRepository.findBatchById(Number(batchId));
     if (existingBatch) {
-      enrollmentData = { batchId: Number(batchId) };
+      enrollmentData = { batchId: Number(batchId), team: normalizedTeam };
       enrolledBatch = existingBatch;
     }
   } else if (courseId && Number(courseId) > 0) {
@@ -205,6 +211,7 @@ async function registerStudent(inputData, options = {}) {
       startDate: startDate || null,
       endDate: endDate || null,
       enrollmentType: enrollmentType || "INDIVIDUAL",
+      team: normalizedTeam,
     };
   }
 
@@ -840,6 +847,7 @@ async function assignStudentToBatch(idParam, payload, requestingUser) {
     batchId,
     accessStatus,
     status,
+    team: payload.team || DEFAULT_STUDENT_TEAM,
   });
 
   return enrollment;
@@ -939,11 +947,13 @@ async function bulkAssignStudentsToBatch(payload, requestingUser) {
   const accessStatus = payload.accessStatus || "OPEN";
   const status = payload.status || "ACTIVE";
 
+  const team = payload.team || DEFAULT_STUDENT_TEAM;
   const enrollmentsData = eligibleStudentIds.map((studentId) => ({
     studentId,
     batchId,
     accessStatus,
     status,
+    team,
   }));
 
   const createdEnrollments = await studentRepository.createBulkEnrollments({ enrollmentsData });
@@ -1039,6 +1049,9 @@ async function updateStudentBatchEnrollment(idParam, batchIdParam, payload, requ
   }
 
   const updateData = {};
+  if (payload.team !== undefined && payload.team !== null && payload.team !== "") {
+    updateData.team = payload.team;
+  }
   if (payload.accessStatus !== undefined) {
     updateData.accessStatus = payload.accessStatus;
   }
@@ -1423,6 +1436,9 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
       description: course.description || "",
       durationWeeks: course.durationWeeks || 0,
       price: course.price ? Number(course.price) : 0,
+      isFree: Boolean(course.isFree),
+      coverImageKey: course.coverImageKey || null,
+      physicalVenue: course.physicalVenue || null,
       batchId: batch.batchId,
       batchName: batch.batchName || "Standard Batch",
       batchType: batch.batchType || "CORE_THEORY",

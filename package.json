@@ -12,7 +12,11 @@
     "test:vimeo": "node tests/vimeo.test.js",
     "test:recordings:db": "node tests/recordings.integration.test.js",
     "test:materials": "node tests/material_isolation.test.js",
+    "test:announcements": "node tests/announcements.test.js",
+    "test:student-materials": "node tests/student_materials.test.js",
     "test:materials:db": "node tests/materials.integration.test.js",
+    "test:courses": "node tests/course_formats_free_cover.test.js",
+    "test:material-teams": "node tests/material_teams.test.js",
     "seed:admin": "node scripts/seed_admin.js"
   },
   "repository": {

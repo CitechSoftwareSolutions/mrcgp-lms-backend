@@ -22,6 +22,7 @@ async function createCourseWithRelations(courseData, deliveryOptions = [], payme
       await tx.courseDeliveryOption.createMany({
         data: deliveryOptions.map((opt) => ({
           courseId: course.courseId,
+          format: opt.format || "ONLINE",
           mode: opt.mode,
           price: opt.price,
           isActive: opt.isActive !== undefined ? opt.isActive : true,
@@ -254,6 +255,7 @@ async function updateCourse(courseId, courseData, deliveryOptions = null, paymen
         await tx.courseDeliveryOption.createMany({
           data: deliveryOptions.map((opt) => ({
             courseId,
+            format: opt.format || "ONLINE",
             mode: opt.mode,
             price: opt.price,
             isActive: opt.isActive !== undefined ? opt.isActive : true,
@@ -430,6 +432,106 @@ async function getNextModuleOrder(courseId) {
   return last ? last.moduleOrder + 1 : 1;
 }
 
+/**
+ * The fields needed to manage a course's cover image and free-course sharing
+ * @param {number} courseId
+ * @returns {Promise<object|null>}
+ */
+async function getCourseSharingInfo(courseId) {
+  return await prisma.course.findUnique({
+    where: { courseId: Number(courseId) },
+    select: {
+      courseId: true,
+      courseName: true,
+      description: true,
+      status: true,
+      isFree: true,
+      coverImageKey: true,
+    },
+  });
+}
+
+/**
+ * Set (or clear, with null) a course's cover image key
+ * @param {number} courseId
+ * @param {string|null} coverImageKey
+ * @returns {Promise<object>}
+ */
+async function setCourseCoverKey(courseId, coverImageKey) {
+  return await prisma.course.update({
+    where: { courseId: Number(courseId) },
+    data: { coverImageKey },
+    select: { courseId: true, coverImageKey: true },
+  });
+}
+
+/**
+ * Active free courses as shown on the public, no-login free-courses page.
+ *
+ * Selects only what an anonymous visitor may see: no prices, payment plans,
+ * capacities or raw storage URLs. Sessions are the upcoming, non-cancelled
+ * ones of active batches, since those are what a visitor can join.
+ *
+ * @param {object} [options]
+ * @param {number} [options.courseId] limit to one course
+ * @returns {Promise<Array<object>>}
+ */
+async function getPublicFreeCourses({ courseId } = {}) {
+  const now = new Date();
+  return await prisma.course.findMany({
+    where: {
+      isFree: true,
+      status: "ACTIVE",
+      ...(courseId !== undefined && { courseId: Number(courseId) }),
+    },
+    orderBy: { createdAt: "desc" },
+    select: {
+      courseId: true,
+      courseName: true,
+      description: true,
+      durationWeeks: true,
+      coverImageKey: true,
+      createdAt: true,
+      modules: {
+        where: { status: "ACTIVE" },
+        orderBy: { moduleOrder: "asc" },
+        select: {
+          moduleId: true,
+          moduleName: true,
+          moduleOrder: true,
+          description: true,
+          curriculumText: true,
+        },
+      },
+      batches: {
+        where: { status: "ACTIVE" },
+        orderBy: { startDate: "asc" },
+        select: {
+          batchId: true,
+          batchName: true,
+          startDate: true,
+          endDate: true,
+          courseSessions: {
+            where: { status: { not: "CANCELLED" }, scheduledEndAt: { gte: now } },
+            orderBy: { scheduledStartAt: "asc" },
+            take: 20,
+            select: {
+              sessionId: true,
+              sessionNumber: true,
+              title: true,
+              scheduledStartAt: true,
+              scheduledEndAt: true,
+              timezone: true,
+              liveUrl: true,
+              status: true,
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   createCourse,
   createCourseWithRelations,
@@ -444,4 +546,7 @@ module.exports = {
   updateModule,
   deleteModule,
   getNextModuleOrder,
+  getCourseSharingInfo,
+  setCourseCoverKey,
+  getPublicFreeCourses,
 };

@@ -16,13 +16,18 @@ const practiceQuestionsRoutes = require("./routes/practiceQuestions.routes");
 const studentQuizzesRoutes = require("./routes/studentQuizzes.routes");
 const studentRecordingsRoutes = require("./routes/studentRecordings.routes");
 const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
+const announcementRoutes = require("./routes/announcement.routes");
+const studentAnnouncementsRoutes = require("./routes/studentAnnouncements.routes");
+const studentMaterialsRoutes = require("./routes/studentMaterials.routes");
 const analyticsRoutes = require("./routes/analytics.routes");
+const healthRoutes = require("./routes/health.route");
 const adminRoutes = require("./routes/admin.route");
 const sessionRoutes = require("./routes/session.route");
 const examRoutes = require("./routes/exam.route");
 const coursesRoutes = require("./routes/courses.routes");
 const batchesRoutes = require("./routes/batches.routes");
 const feedbackRoutes = require("./routes/feedback.route");
+const publicRoutes = require("./routes/public.route");
 
 
 const app = express();
@@ -36,6 +41,9 @@ app.get("/", (req, res) => {
 });
 
 // API Routes
+// No-login routes (public free-courses page). Mounted ahead of the routers
+// mounted on bare "/api", so none of their middleware runs on these paths.
+app.use("/api/public", publicRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/courses", courseRoutes);
@@ -44,6 +52,12 @@ app.use("/api/payment-slips", paymentSlipRoutes);
 app.use("/api/discount-offers", discountRoute);
 app.use("/api/batches", batchRoutes);
 app.use("/api/materials", materialRoutes);
+app.use("/api/announcements", announcementRoutes);
+// Must precede studentRoutes: that router declares GET /:id, which would
+// otherwise capture "/announcements" before this router is reached.
+app.use("/api/health", healthRoutes);
+app.use("/api/students", studentAnnouncementsRoutes);
+app.use("/api/students", studentMaterialsRoutes);
 app.use("/api/students", studentRoutes);
 app.use("/api/recordings", recordingsRoutes);
 app.use("/api", questionBankRoutes);

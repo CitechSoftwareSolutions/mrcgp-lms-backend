@@ -687,6 +687,99 @@ class PaymentService {
   }
 
   /**
+   * Overdue installments across all students — flagged OVERDUE, or still UNPAID
+   * past their due date — for the admin "who owes what" view. One row per
+   * installment, so a student with several overdue installments appears once per row.
+   */
+  async getOverdueInstallments(filters = {}) {
+    const pageVal = ensureInteger(filters.page, "page") ?? 1;
+    const limitVal = ensureInteger(filters.limit, "limit") ?? 20;
+    const skip = (pageVal - 1) * limitVal;
+    const take = limitVal;
+
+    const sortByVal = ensureSingleString(filters.sortBy, "sortBy") ?? "dueDate";
+    const sortOrderVal = ensureSingleString(filters.sortOrder, "sortOrder") ?? "asc";
+    const allowedSortFields = ["dueDate", "amountDue"];
+    if (!allowedSortFields.includes(sortByVal)) {
+      throw new BadRequestError(`Invalid sortBy field. Allowed: ${allowedSortFields.join(", ")}`);
+    }
+    const order = sortOrderVal.toLowerCase();
+    if (order !== "asc" && order !== "desc") {
+      throw new BadRequestError("sortOrder query parameter must be either 'asc' or 'desc'");
+    }
+
+    const now = new Date();
+    const enrollmentFilter = {};
+
+    const batchIdVal = ensureInteger(filters.batchId, "batchId");
+    if (batchIdVal) enrollmentFilter.batchId = batchIdVal;
+
+    const courseIdVal = ensureInteger(filters.courseId, "courseId");
+    if (courseIdVal) enrollmentFilter.batch = { courseId: courseIdVal };
+
+    const searchVal = ensureSingleString(filters.search, "search");
+    if (searchVal) {
+      enrollmentFilter.student = {
+        OR: [
+          { studentCode: { contains: searchVal, mode: "insensitive" } },
+          { user: { fullName: { contains: searchVal, mode: "insensitive" } } },
+        ],
+      };
+    }
+
+    const where = {
+      OR: [{ status: "OVERDUE" }, { status: "UNPAID", dueDate: { lt: now } }],
+      ...(Object.keys(enrollmentFilter).length > 0 ? { enrollment: enrollmentFilter } : {}),
+    };
+
+    const [{ installments, total }, totals] = await Promise.all([
+      paymentRepository.findAndCountOverdueInstallments({
+        where,
+        skip,
+        take,
+        orderBy: { [sortByVal]: order },
+      }),
+      paymentRepository.getOverdueTotals(where),
+    ]);
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    const formatted = installments.map((inst) => ({
+      installmentId: inst.installmentId,
+      installmentNo: inst.installmentNo,
+      amountDue: parseFloat(inst.amountDue),
+      dueDate: inst.dueDate,
+      status: inst.status,
+      daysOverdue: Math.max(0, Math.floor((now.getTime() - new Date(inst.dueDate).getTime()) / dayMs)),
+      enrollmentId: inst.enrollment.enrollmentId,
+      studentId: inst.enrollment.studentId,
+      studentName: inst.enrollment.student?.user?.fullName || null,
+      studentCode: inst.enrollment.student?.studentCode || null,
+      studentEmail: inst.enrollment.student?.user?.email || null,
+      studentPhone: inst.enrollment.student?.user?.phone || null,
+      batchId: inst.enrollment.batch?.batchId ?? null,
+      batchName: inst.enrollment.batch?.batchName || null,
+      courseId: inst.enrollment.batch?.course?.courseId ?? null,
+      courseName: inst.enrollment.batch?.course?.courseName || null,
+    }));
+
+    return {
+      installments: formatted,
+      summary: {
+        asOf: now.toISOString(),
+        totalOverdueAmount: round2(totals.totalAmount),
+        totalOverdueInstallments: totals.totalInstallments,
+        studentsAffected: totals.studentsAffected,
+      },
+      pagination: {
+        total,
+        page: pageVal,
+        limit: limitVal,
+        totalPages: Math.ceil(total / limitVal),
+      },
+    };
+  }
+
+  /**
    * Begin paying one installment on behalf of a student.
    *
    * The amount always comes from the installment, never from the request. A
