@@ -17,7 +17,11 @@
     "test:materials:db": "node tests/materials.integration.test.js",
     "test:courses": "node tests/course_formats_free_cover.test.js",
     "test:material-teams": "node tests/material_teams.test.js",
-    "seed:admin": "node scripts/seed_admin.js"
+    "seed:admin": "node scripts/seed_admin.js",
+    "db:check": "node scripts/check_db.js",
+    "db:migrate": "prisma migrate deploy",
+    "db:status": "prisma migrate status",
+    "db:generate": "prisma generate"
   },
   "repository": {
     "type": "git",

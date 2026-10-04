@@ -32,6 +32,16 @@ const isLocalDatabase = (() => {
 	}
 })();
 
+// DB_SSL overrides the guess above: "false" for a self-hosted server on the
+// network that has no TLS, "true" for a local server that requires it. Unset
+// (the default) keeps the host-based behaviour.
+const useSsl = (() => {
+	const flag = String(process.env.DB_SSL || "").trim().toLowerCase();
+	if (["true", "1", "yes", "on"].includes(flag)) return true;
+	if (["false", "0", "no", "off"].includes(flag)) return false;
+	return !isLocalDatabase;
+})();
+
 // How long to wait for a connection before giving up on one attempt. The
 // default is no limit, which is why an unreachable host used to hang for ~21s
 // and then surface as a bare 500. Neon wakes a suspended compute in a few
@@ -41,7 +51,7 @@ const CONNECT_TIMEOUT_MS = Number(process.env.DB_CONNECT_TIMEOUT_MS || 8000);
 
 const pool = new Pool({
 	connectionString: DATABASE_URL,
-	ssl: isLocalDatabase ? false : { rejectUnauthorized: false },
+	ssl: useSsl ? { rejectUnauthorized: false } : false,
 	connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
 	idleTimeoutMillis: 30000,
 	max: Number(process.env.DB_POOL_MAX || 10),
