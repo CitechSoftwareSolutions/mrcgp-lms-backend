@@ -1,5 +1,6 @@
 const prisma = require("../config/db");
 const paymentAccessService = require("../services/paymentAccess.service");
+const storageService = require("../services/storage.service");
 
 /**
  * The student a request is for: always the signed-in student. An administrator may look through one
@@ -236,6 +237,22 @@ async function getStudentRecordingById(req, res) {
 
     const completedCount = formattedModuleRecordings.filter((m) => m.is_completed).length;
 
+    let playbackUrl = material.fileUrl || "";
+    if (material.fileUrl) {
+      const key = storageService.extractKeyFromUrl(material.fileUrl);
+      if (key) {
+        try {
+          playbackUrl = await storageService.getSignedDownloadUrl({
+            key,
+            inline: true,
+            expiresIn: 7200, // 2 hours valid playback URL
+          });
+        } catch (e) {
+          console.warn("Could not generate signed playback URL, falling back to stored URL:", e.message);
+        }
+      }
+    }
+
     return res.json({
       success: true,
       data: {
@@ -243,7 +260,7 @@ async function getStudentRecordingById(req, res) {
           material_id: material.materialId,
           title: material.title,
           description: material.description,
-          file_url: material.fileUrl || "",
+          file_url: playbackUrl,
           vimeo_video_id: material.vimeoVideoId || null,
           thumbnail_url: material.thumbnailUrl,
           duration_secs: material.durationSecs || 0,
