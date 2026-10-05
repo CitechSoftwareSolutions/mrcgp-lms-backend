@@ -1,0 +1,1 @@
+ALTER TABLE modules ADD COLUMN IF NOT EXISTS banner_image_url TEXT; ALTER TABLE modules ADD COLUMN IF NOT EXISTS curriculum_text TEXT; ALTER TABLE modules ADD COLUMN IF NOT EXISTS curriculum_pdf_url TEXT;
