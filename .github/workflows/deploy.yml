@@ -174,7 +174,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
     runs-on: ubuntu-latest
     env:
-      # Must match apps/production/backend/docker-compose.yml on the VPS.
+      # Must match apps/production/docker-compose.yml on the VPS.
       COMPOSE_SERVICE: backend
       COMPOSE_DIR: apps/production
       APP_PORT: 5000
