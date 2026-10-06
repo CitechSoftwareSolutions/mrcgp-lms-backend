@@ -176,7 +176,7 @@ jobs:
     env:
       # Must match apps/production/backend/docker-compose.yml on the VPS.
       COMPOSE_SERVICE: backend
-      COMPOSE_DIR: apps/production/backend
+      COMPOSE_DIR: apps/production
       APP_PORT: 5000
 
     steps:
