@@ -57,7 +57,11 @@ jobs:
       CORS_ORIGIN: http://localhost:3000
       FRONTEND_URL: http://localhost:3000
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/mrcgp_lms_test?schema=public
-      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/mrcgp_lms_integration_test?schema=public
+      # Each DB-backed integration suite gets its own database - they are not
+      # reset between runs, so sharing one lets an earlier suite's leftover
+      # rows cause spurious failures in the next (see payments/recordings below).
+      TEST_DATABASE_URL_PAYMENTS: postgresql://postgres:postgres@localhost:5432/mrcgp_lms_test_payments?schema=public
+      TEST_DATABASE_URL_RECORDINGS: postgresql://postgres:postgres@localhost:5432/mrcgp_lms_test_recordings?schema=public
       JWT_ACCESS_SECRET: ci_test_access_secret
       JWT_REFRESH_SECRET: ci_test_refresh_secret
       JWT_ACCESS_EXPIRES_IN: 15m
@@ -84,16 +88,23 @@ jobs:
       - name: Install postgresql-client
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
 
-      - name: Create the integration-test database
-        run: PGPASSWORD=postgres psql -h localhost -U postgres -c "CREATE DATABASE mrcgp_lms_integration_test;"
+      - name: Create the integration-test databases
+        run: |
+          PGPASSWORD=postgres psql -h localhost -U postgres -c "CREATE DATABASE mrcgp_lms_test_payments;"
+          PGPASSWORD=postgres psql -h localhost -U postgres -c "CREATE DATABASE mrcgp_lms_test_recordings;"
 
       - name: Apply migrations (main test database)
         run: npx prisma migrate deploy
 
-      - name: Apply migrations (integration test database)
+      - name: Apply migrations (payments integration database)
         run: npx prisma migrate deploy
         env:
-          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL_PAYMENTS }}
+
+      - name: Apply migrations (recordings integration database)
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL_RECORDINGS }}
 
       - name: Master regression suite
         run: npm test
@@ -110,10 +121,15 @@ jobs:
       # test:materials:db (real Cloudflare R2) and test:vimeo (live Vimeo API)
       # are intentionally not run here - they touch real third-party services
       # and have no CI credentials configured for them.
-      - name: Local-only DB integration suites
-        run: |
-          npm run test:payments:db
-          npm run test:recordings:db
+      - name: Local-only DB integration suites (payments)
+        run: npm run test:payments:db
+        env:
+          TEST_DATABASE_URL: ${{ env.TEST_DATABASE_URL_PAYMENTS }}
+
+      - name: Local-only DB integration suites (recordings)
+        run: npm run test:recordings:db
+        env:
+          TEST_DATABASE_URL: ${{ env.TEST_DATABASE_URL_RECORDINGS }}
 
   build-and-push:
     needs: test
