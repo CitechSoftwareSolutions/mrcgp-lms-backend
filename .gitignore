@@ -74,5 +74,3 @@ desktop.ini
 # ---- Misc ----
 *.tgz
 .vercel
-
-package-lock.json
