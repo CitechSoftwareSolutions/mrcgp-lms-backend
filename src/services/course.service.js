@@ -1,22 +1,113 @@
+
 const courseRepository = require("../repositories/course.repository");
+const courseNotificationService = require("./courseNotification.service");
 
 const ALLOWED_COURSE_STATUSES = ["ACTIVE", "INACTIVE", "DRAFT"];
 const ALLOWED_SORT_FIELDS = ["createdAt", "courseName", "price", "durationWeeks"];
 const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
+const ALLOWED_DELIVERY_MODES = ["INDIVIDUAL", "GROUP"];
+const ALLOWED_COURSE_FORMATS = ["ONLINE", "PHYSICAL"];
+const ALLOWED_PAYMENT_TYPES = ["FULL_PAYMENT", "TWO_INSTALLMENTS", "MONTHLY"];
+const SUPPORTED_CURRENCIES = ["GBP", "USD", "EUR", "LKR"];
+
 /**
- * Validate and create a new course (LMS-COURSE-01)
+ * Normalize a delivery option's format. Clients that predate formats send no
+ * format at all; those options were always online, so ONLINE is the default.
+ * @param {unknown} rawFormat
+ * @param {string} mode - used only in the error message
+ * @returns {string}
+ */
+function normalizeDeliveryFormat(rawFormat, mode) {
+  if (rawFormat === undefined || rawFormat === null || rawFormat === "") return "ONLINE";
+  const format = typeof rawFormat === "string" ? rawFormat.toUpperCase().trim() : "";
+  if (!ALLOWED_COURSE_FORMATS.includes(format)) {
+    const error = new Error(
+      `Invalid course format '${rawFormat}' for delivery mode '${mode}'. Allowed: ${ALLOWED_COURSE_FORMATS.join(", ")}`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+  return format;
+}
+
+const MAX_VENUE_LENGTH = 500;
+
+/**
+ * Normalize a physical venue: trimmed text, or null when blank.
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function normalizeVenue(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    const error = new Error("physicalVenue must be a string or null");
+    error.statusCode = 400;
+    throw error;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > MAX_VENUE_LENGTH) {
+    const error = new Error(`physicalVenue must be ${MAX_VENUE_LENGTH} characters or fewer`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Normalize the isFree flag, accepting booleans and their string forms.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function normalizeIsFree(value) {
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  const error = new Error("isFree must be a boolean");
+  error.statusCode = 400;
+  throw error;
+}
+
+/**
+ * The single legacy `price` column shown wherever one number is needed:
+ * the online group price when offered, else any group price, else the first option.
+ * @param {Array<{format: string, mode: string, price: number}>} options
+ * @returns {number}
+ */
+function deriveLegacyPrice(options) {
+  const onlineGroup = options.find((o) => o.format === "ONLINE" && o.mode === "GROUP");
+  if (onlineGroup) return onlineGroup.price;
+  const anyGroup = options.find((o) => o.mode === "GROUP");
+  return anyGroup ? anyGroup.price : options[0].price;
+}
+
+/**
+ * Validate and create a new course (LMS-COURSE-01 / COURSE-05 Extensions)
  * @param {object} inputData
+ * @param {number} [userId] - Authenticated admin user ID
  * @returns {Promise<object>}
  */
-async function createCourse(inputData) {
+async function createCourse(inputData, userId = null) {
   if (!inputData || typeof inputData !== "object") {
     const error = new Error("Request body is required");
     error.statusCode = 400;
     throw error;
   }
 
-  const { courseName, description, price, durationWeeks, status } = inputData;
+  const {
+    courseName,
+    description,
+    price,
+    durationWeeks,
+    status,
+    currencyCode,
+    deliveryOptions,
+    paymentOptions,
+    initialBatch,
+    isFree,
+    physicalVenue,
+  } = inputData;
+
+  const normalizedIsFree = isFree === undefined || isFree === null ? false : normalizeIsFree(isFree);
 
   // 1. Validate courseName
   if (!courseName || typeof courseName !== "string" || courseName.trim().length === 0) {
@@ -26,20 +117,7 @@ async function createCourse(inputData) {
   }
   const normalizedCourseName = courseName.trim();
 
-  // 2. Validate price
-  if (price === undefined || price === null || price === "" || isNaN(Number(price))) {
-    const error = new Error("Price is required and must be a valid number");
-    error.statusCode = 400;
-    throw error;
-  }
-  const numericPrice = Number(price);
-  if (numericPrice < 0) {
-    const error = new Error("Price must be a valid non-negative number");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  // 3. Validate durationWeeks
+  // 2. Validate durationWeeks (Academic Weeks)
   if (
     durationWeeks === undefined ||
     durationWeeks === null ||
@@ -47,13 +125,121 @@ async function createCourse(inputData) {
     !Number.isInteger(Number(durationWeeks)) ||
     Number(durationWeeks) < 1
   ) {
-    const error = new Error("Duration in weeks is required and must be a positive integer (at least 1)");
+    const error = new Error("Academic Weeks is required and must be a positive integer (at least 1)");
     error.statusCode = 400;
     throw error;
   }
   const normalizedDurationWeeks = Number(durationWeeks);
 
-  // 4. Validate & Normalize status
+  // 3. Validate & Normalize currencyCode (Defaults to GBP if not provided)
+  let normalizedCurrencyCode = "GBP";
+  if (currencyCode !== undefined && currencyCode !== null && currencyCode !== "") {
+    if (typeof currencyCode !== "string") {
+      const error = new Error(`Currency code must be a string. Supported currencies: ${SUPPORTED_CURRENCIES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const code = currencyCode.trim().toUpperCase();
+    if (!SUPPORTED_CURRENCIES.includes(code)) {
+      const error = new Error(
+        `Unsupported currency code "${currencyCode}". Supported currencies: ${SUPPORTED_CURRENCIES.join(", ")}`
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedCurrencyCode = code;
+  }
+
+  // 4. Validate & Normalize deliveryOptions (a free course has none)
+  const sanitizedDeliveryOptions = [];
+  if (!normalizedIsFree && deliveryOptions !== undefined && deliveryOptions !== null) {
+    if (!Array.isArray(deliveryOptions)) {
+      const error = new Error("deliveryOptions must be an array");
+      error.statusCode = 400;
+      throw error;
+    }
+    const seenModes = new Set();
+    for (const opt of deliveryOptions) {
+      if (!opt || typeof opt !== "object") {
+        const error = new Error("Each delivery option must be an object with mode and price");
+        error.statusCode = 400;
+        throw error;
+      }
+      const mode = (opt.mode || "").toUpperCase().trim();
+      if (!ALLOWED_DELIVERY_MODES.includes(mode)) {
+        const error = new Error(`Invalid delivery mode '${mode}'. Allowed: ${ALLOWED_DELIVERY_MODES.join(", ")}`);
+        error.statusCode = 400;
+        throw error;
+      }
+      const format = normalizeDeliveryFormat(opt.format, mode);
+      const modeKey = `${format}:${mode}`;
+      if (seenModes.has(modeKey)) {
+        const error = new Error(`Duplicate delivery mode '${mode}' for format '${format}' in deliveryOptions`);
+        error.statusCode = 400;
+        throw error;
+      }
+      seenModes.add(modeKey);
+
+      if (opt.price === undefined || opt.price === null || isNaN(Number(opt.price)) || Number(opt.price) < 0) {
+        const error = new Error(`Price for delivery mode '${mode}' must be a non-negative number`);
+        error.statusCode = 400;
+        throw error;
+      }
+      sanitizedDeliveryOptions.push({
+        format,
+        mode,
+        price: Number(opt.price),
+        isActive: opt.isActive !== undefined ? Boolean(opt.isActive) : true,
+      });
+    }
+  }
+
+  // 5. Validate legacy price or derive from deliveryOptions
+  let numericPrice = null;
+  if (normalizedIsFree) {
+    numericPrice = 0;
+  } else if (price !== undefined && price !== null && price !== "" && !isNaN(Number(price))) {
+    numericPrice = Number(price);
+    if (numericPrice < 0) {
+      const error = new Error("Price must be a valid non-negative number");
+      error.statusCode = 400;
+      throw error;
+    }
+  } else if (sanitizedDeliveryOptions.length > 0) {
+    numericPrice = deriveLegacyPrice(sanitizedDeliveryOptions);
+  } else {
+    const error = new Error("Price is required (either directly or via deliveryOptions)");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 6. Validate & Normalize paymentOptions (nothing is billed for a free course)
+  const sanitizedPaymentOptions = [];
+  if (!normalizedIsFree && paymentOptions !== undefined && paymentOptions !== null) {
+    if (!Array.isArray(paymentOptions)) {
+      const error = new Error("paymentOptions must be an array");
+      error.statusCode = 400;
+      throw error;
+    }
+    const seenTypes = new Set();
+    for (const item of paymentOptions) {
+      const pType = (typeof item === "string" ? item : item?.paymentType || "").toUpperCase().trim();
+      if (!ALLOWED_PAYMENT_TYPES.includes(pType)) {
+        const error = new Error(`Invalid payment type '${pType}'. Allowed: ${ALLOWED_PAYMENT_TYPES.join(", ")}`);
+        error.statusCode = 400;
+        throw error;
+      }
+      if (!seenTypes.has(pType)) {
+        seenTypes.add(pType);
+        sanitizedPaymentOptions.push({
+          paymentType: pType,
+          isEnabled: typeof item === "object" && item.isEnabled !== undefined ? Boolean(item.isEnabled) : true,
+        });
+      }
+    }
+  }
+
+  // 7. Validate & Normalize status
   let normalizedStatus = "DRAFT";
   if (status !== undefined && status !== null && status !== "") {
     if (typeof status !== "string") {
@@ -70,21 +256,210 @@ async function createCourse(inputData) {
     normalizedStatus = upperStatus;
   }
 
-  // 5. Normalize description
+  // 8. Normalize description
   let normalizedDescription = null;
   if (description !== undefined && description !== null && typeof description === "string") {
     const trimmed = description.trim();
     normalizedDescription = trimmed.length > 0 ? trimmed : null;
   }
 
-  // 6. Build sanitized payload for repository
+  // 9. Validate optional initialBatch
+  let sanitizedBatchData = null;
+  let sanitizedSessions = [];
+  let sanitizedExams = [];
+
+  if (initialBatch && typeof initialBatch === "object") {
+    if (!initialBatch.batchName || typeof initialBatch.batchName !== "string" || !initialBatch.batchName.trim()) {
+      const error = new Error("Initial batch name is required when configuring a batch");
+      error.statusCode = 400;
+      throw error;
+    }
+    const ALLOWED_BATCH_TYPES = ["CORE_THEORY", "RAPID_REVISION"];
+    const bType = (initialBatch.batchType || "CORE_THEORY").toUpperCase().trim();
+    if (!ALLOWED_BATCH_TYPES.includes(bType)) {
+      const error = new Error("Initial batch type must be CORE_THEORY or RAPID_REVISION");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    sanitizedBatchData = {
+      batchName: initialBatch.batchName.trim(),
+      batchType: bType,
+      capacity: Number(initialBatch.capacity) > 0 ? Number(initialBatch.capacity) : 50,
+      accessStatus: initialBatch.accessStatus === "CLOSED" ? "CLOSED" : "OPEN",
+      status: initialBatch.status === "INACTIVE" ? "INACTIVE" : "ACTIVE",
+      startDate: initialBatch.startDate ? new Date(initialBatch.startDate) : null,
+      endDate: initialBatch.endDate ? new Date(initialBatch.endDate) : null,
+    };
+
+    if (Array.isArray(initialBatch.sessions)) {
+      sanitizedSessions = initialBatch.sessions.map((s, idx) => ({
+        sessionNumber: s.sessionNumber || idx + 1,
+        title: s.title || `Week ${idx + 1} Session`,
+        scheduledStartAt: new Date(s.scheduledStartAt),
+        scheduledEndAt: new Date(s.scheduledEndAt),
+        timezone: s.timezone || "UTC",
+        liveUrl: s.liveUrl || null,
+      }));
+    }
+
+    if (Array.isArray(initialBatch.exams)) {
+      if (initialBatch.exams.length > 0 && (!userId || !Number.isInteger(Number(userId)))) {
+        const error = new Error("Authenticated user ID is required when creating initial batch exams");
+        error.statusCode = 401;
+        throw error;
+      }
+      sanitizedExams = initialBatch.exams.map((e, idx) => {
+        const examTitle = (e?.title || "").trim();
+        if (!examTitle) {
+          const error = new Error(`Exam #${idx + 1}: title is required`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        if (!e.startAt || isNaN(new Date(e.startAt).getTime())) {
+          const error = new Error(`Exam "${examTitle}": valid startAt date/time is required`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        if (!e.endAt || isNaN(new Date(e.endAt).getTime())) {
+          const error = new Error(`Exam "${examTitle}": valid endAt date/time is required`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        const startAtDate = new Date(e.startAt);
+        const endAtDate = new Date(e.endAt);
+
+        if (endAtDate.getTime() <= startAtDate.getTime()) {
+          const error = new Error(`Exam "${examTitle}": endAt must be strictly after startAt`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        // Derive durationMins server-side from timestamps
+        const durationMins = Math.round((endAtDate.getTime() - startAtDate.getTime()) / (1000 * 60));
+        if (durationMins <= 0) {
+          const error = new Error(`Exam "${examTitle}": duration must be greater than 0 minutes`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        // Validate totalMarks
+        if (e.totalMarks === undefined || e.totalMarks === null || e.totalMarks === "" || isNaN(Number(e.totalMarks))) {
+          const error = new Error(`Exam "${examTitle}": totalMarks is required and must be a number`);
+          error.statusCode = 400;
+          throw error;
+        }
+        const numericTotalMarks = Number(e.totalMarks);
+        if (numericTotalMarks <= 0) {
+          const error = new Error(`Exam "${examTitle}": totalMarks must be strictly greater than 0`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        // Validate passMarks
+        if (e.passMarks === undefined || e.passMarks === null || e.passMarks === "" || isNaN(Number(e.passMarks))) {
+          const error = new Error(`Exam "${examTitle}": passMarks is required and must be a number`);
+          error.statusCode = 400;
+          throw error;
+        }
+        const numericPassMarks = Number(e.passMarks);
+        if (numericPassMarks < 0) {
+          const error = new Error(`Exam "${examTitle}": passMarks must be non-negative (>= 0)`);
+          error.statusCode = 400;
+          throw error;
+        }
+        if (numericPassMarks > numericTotalMarks) {
+          const error = new Error(`Exam "${examTitle}": passMarks (${numericPassMarks}) cannot exceed totalMarks (${numericTotalMarks})`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        const eType = (e.examType || "MOCK").toUpperCase().trim();
+        const ALLOWED_EXAM_TYPES = ["MIDTERM", "FINAL", "QUIZ", "MOCK"];
+        if (!ALLOWED_EXAM_TYPES.includes(eType)) {
+          const error = new Error(`Exam "${examTitle}": invalid examType '${eType}'. Allowed: ${ALLOWED_EXAM_TYPES.join(", ")}`);
+          error.statusCode = 400;
+          throw error;
+        }
+
+        // Explicit status assignment: new course exams are unpublished DRAFT by default
+        let examStatus = "DRAFT";
+        if (e.status !== undefined && e.status !== null && e.status !== "") {
+          const s = String(e.status).toUpperCase().trim();
+          const ALLOWED_EXAM_STATUSES = ["DRAFT", "PUBLISHED", "COMPLETED"];
+          if (!ALLOWED_EXAM_STATUSES.includes(s)) {
+            const error = new Error(`Exam "${examTitle}": invalid status '${s}'. Allowed: ${ALLOWED_EXAM_STATUSES.join(", ")}`);
+            error.statusCode = 400;
+            throw error;
+          }
+          examStatus = s;
+        }
+
+        return {
+          title: examTitle,
+          examType: eType,
+          startAt: startAtDate,
+          endAt: endAtDate,
+          totalMarks: numericTotalMarks,
+          passMarks: numericPassMarks,
+          durationMins,
+          status: examStatus,
+          createdBy: Number(userId),
+        };
+      });
+    }
+  }
+
+  // 10. Sanitize initial modules if provided
+  let sanitizedModules = [];
+  if (Array.isArray(inputData.modules) && inputData.modules.length > 0) {
+    sanitizedModules = inputData.modules
+      .filter((m) => m && typeof m.moduleName === "string" && m.moduleName.trim().length > 0)
+      .map((m, idx) => ({
+        moduleName: m.moduleName.trim(),
+        moduleOrder: typeof m.moduleOrder === "number" && m.moduleOrder > 0 ? m.moduleOrder : idx + 1,
+        description: m.description ? String(m.description).trim() : null,
+        status: m.status && ALLOWED_MODULE_STATUSES.includes(m.status.toUpperCase()) ? m.status.toUpperCase() : "ACTIVE",
+        bannerImageUrl: m.bannerImageUrl ? String(m.bannerImageUrl).trim() : null,
+        curriculumText: m.curriculumText ? String(m.curriculumText).trim() : null,
+        curriculumPdfUrl: m.curriculumPdfUrl ? String(m.curriculumPdfUrl).trim() : null,
+      }));
+  }
+
+  // 11. Build sanitized payload for repository
   const coursePayload = {
     courseName: normalizedCourseName,
     description: normalizedDescription,
     price: numericPrice,
     durationWeeks: normalizedDurationWeeks,
     status: normalizedStatus,
+    currencyCode: normalizedCurrencyCode,
+    isFree: normalizedIsFree,
+    // A venue only means something while the course is offered physically
+    physicalVenue: sanitizedDeliveryOptions.some((o) => o.format === "PHYSICAL")
+      ? normalizeVenue(physicalVenue)
+      : null,
   };
+
+  if (
+    sanitizedDeliveryOptions.length > 0 ||
+    sanitizedPaymentOptions.length > 0 ||
+    sanitizedBatchData !== null ||
+    sanitizedModules.length > 0
+  ) {
+    return await courseRepository.createCourseWithRelations(
+      coursePayload,
+      sanitizedDeliveryOptions,
+      sanitizedPaymentOptions,
+      sanitizedBatchData,
+      sanitizedSessions,
+      sanitizedExams,
+      sanitizedModules
+    );
+  }
 
   return await courseRepository.createCourse(coursePayload);
 }
@@ -267,7 +642,7 @@ async function getCourseById(courseIdParam) {
  * @param {object} inputData
  * @returns {Promise<object>}
  */
-async function updateCourse(courseIdParam, inputData) {
+async function updateCourse(courseIdParam, inputData, userId = null) {
   // 1. Validate courseId
   if (
     courseIdParam === undefined ||
@@ -297,7 +672,18 @@ async function updateCourse(courseIdParam, inputData) {
   }
 
   // 3. Reject immutable / disallowed fields
-  const ALLOWED_UPDATE_FIELDS = ["courseName", "description", "price", "durationWeeks", "status"];
+  const ALLOWED_UPDATE_FIELDS = [
+    "courseName",
+    "description",
+    "price",
+    "durationWeeks",
+    "status",
+    "currencyCode",
+    "deliveryOptions",
+    "paymentOptions",
+    "isFree",
+    "physicalVenue",
+  ];
   for (const key of inputKeys) {
     if (key === "courseId" || key === "createdAt") {
       const error = new Error(`Field '${key}' is immutable and cannot be updated`);
@@ -312,6 +698,8 @@ async function updateCourse(courseIdParam, inputData) {
   }
 
   const sanitizedPayload = {};
+  let sanitizedDeliveryOptions = null;
+  let sanitizedPaymentOptions = null;
 
   // 4. Validate & Normalize courseName
   if (inputData.courseName !== undefined) {
@@ -365,7 +753,7 @@ async function updateCourse(courseIdParam, inputData) {
       !Number.isInteger(Number(inputData.durationWeeks)) ||
       Number(inputData.durationWeeks) < 1
     ) {
-      const error = new Error("Duration in weeks must be a positive integer (at least 1)");
+      const error = new Error("Academic Weeks must be a positive integer (at least 1)");
       error.statusCode = 400;
       throw error;
     }
@@ -388,7 +776,111 @@ async function updateCourse(courseIdParam, inputData) {
     sanitizedPayload.status = upperStatus;
   }
 
-  // 9. Verify course existence
+  // 9. Validate & Normalize currencyCode
+  if (inputData.currencyCode !== undefined) {
+    if (inputData.currencyCode === null) {
+      sanitizedPayload.currencyCode = null;
+    } else if (
+      typeof inputData.currencyCode === "string" &&
+      SUPPORTED_CURRENCIES.includes(inputData.currencyCode.trim().toUpperCase())
+    ) {
+      sanitizedPayload.currencyCode = inputData.currencyCode.trim().toUpperCase();
+    } else {
+      const error = new Error(
+        `Currency code must be one of: ${SUPPORTED_CURRENCIES.join(", ")} or null`
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // 10. Validate & Normalize deliveryOptions
+  if (inputData.deliveryOptions !== undefined) {
+    if (inputData.deliveryOptions === null) {
+      sanitizedDeliveryOptions = [];
+    } else if (!Array.isArray(inputData.deliveryOptions)) {
+      const error = new Error("deliveryOptions must be an array or null");
+      error.statusCode = 400;
+      throw error;
+    } else {
+      sanitizedDeliveryOptions = [];
+      const seen = new Set();
+      for (const opt of inputData.deliveryOptions) {
+        const mode = (opt.mode || "").toUpperCase().trim();
+        if (!ALLOWED_DELIVERY_MODES.includes(mode)) {
+          const error = new Error(`Invalid delivery mode '${mode}'`);
+          error.statusCode = 400;
+          throw error;
+        }
+        const format = normalizeDeliveryFormat(opt.format, mode);
+        const modeKey = `${format}:${mode}`;
+        if (seen.has(modeKey)) {
+          const error = new Error(`Duplicate delivery mode '${mode}' for format '${format}'`);
+          error.statusCode = 400;
+          throw error;
+        }
+        seen.add(modeKey);
+        if (opt.price === undefined || isNaN(Number(opt.price)) || Number(opt.price) < 0) {
+          const error = new Error(`Price for delivery mode '${mode}' must be non-negative`);
+          error.statusCode = 400;
+          throw error;
+        }
+        sanitizedDeliveryOptions.push({
+          format,
+          mode,
+          price: Number(opt.price),
+          isActive: opt.isActive !== undefined ? Boolean(opt.isActive) : true,
+        });
+      }
+    }
+  }
+
+  // 11. Validate & Normalize paymentOptions
+  if (inputData.paymentOptions !== undefined) {
+    if (inputData.paymentOptions === null) {
+      sanitizedPaymentOptions = [];
+    } else if (!Array.isArray(inputData.paymentOptions)) {
+      const error = new Error("paymentOptions must be an array or null");
+      error.statusCode = 400;
+      throw error;
+    } else {
+      sanitizedPaymentOptions = [];
+      const seen = new Set();
+      for (const item of inputData.paymentOptions) {
+        const pType = (typeof item === "string" ? item : item?.paymentType || "").toUpperCase().trim();
+        if (!ALLOWED_PAYMENT_TYPES.includes(pType)) {
+          const error = new Error(`Invalid payment type '${pType}'`);
+          error.statusCode = 400;
+          throw error;
+        }
+        if (!seen.has(pType)) {
+          seen.add(pType);
+          sanitizedPaymentOptions.push({
+            paymentType: pType,
+            isEnabled: typeof item === "object" && item.isEnabled !== undefined ? Boolean(item.isEnabled) : true,
+          });
+        }
+      }
+    }
+  }
+
+  // 11b. Validate & Normalize isFree. Making a course free drops its prices and
+  // payment plans, whatever else the request carried.
+  if (inputData.isFree !== undefined) {
+    sanitizedPayload.isFree = normalizeIsFree(inputData.isFree);
+    if (sanitizedPayload.isFree) {
+      sanitizedPayload.price = 0;
+      sanitizedDeliveryOptions = [];
+      sanitizedPaymentOptions = [];
+    }
+  }
+
+  // 11c. Validate & Normalize physicalVenue
+  if (inputData.physicalVenue !== undefined) {
+    sanitizedPayload.physicalVenue = normalizeVenue(inputData.physicalVenue);
+  }
+
+  // 12. Verify course existence
   const existingCourse = await courseRepository.getCourseById(numericCourseId);
   if (!existingCourse) {
     const error = new Error("Course not found");
@@ -396,8 +888,51 @@ async function updateCourse(courseIdParam, inputData) {
     throw error;
   }
 
-  // 10. Execute update in repository
-  return await courseRepository.updateCourse(numericCourseId, sanitizedPayload);
+  // 12b. The venue follows the physical format: it is cleared when the course is
+  // no longer offered physically, and a change to it while the course is
+  // offered physically is announced to its students.
+  const offersPhysical =
+    sanitizedDeliveryOptions !== null
+      ? sanitizedDeliveryOptions.some((o) => o.format === "PHYSICAL")
+      : (existingCourse.deliveryOptions || []).some((o) => (o.format || "ONLINE") === "PHYSICAL");
+  const previousVenue = existingCourse.physicalVenue ?? null;
+  if (!offersPhysical && (previousVenue !== null || sanitizedPayload.physicalVenue !== undefined)) {
+    sanitizedPayload.physicalVenue = null;
+  }
+  const nextVenue = sanitizedPayload.physicalVenue !== undefined ? sanitizedPayload.physicalVenue : previousVenue;
+  const venueChanged = offersPhysical && nextVenue !== previousVenue;
+
+  // 13. Execute update in repository
+  const updatedCourse = await courseRepository.updateCourse(
+    numericCourseId,
+    sanitizedPayload,
+    sanitizedDeliveryOptions,
+    sanitizedPaymentOptions
+  );
+
+  // 14. Announce a venue change. The course is already saved, so a failed
+  // notification is reported to the caller rather than undoing the update.
+  if (venueChanged) {
+    let venueNotification;
+    if (!Number.isInteger(Number(userId)) || Number(userId) <= 0) {
+      venueNotification = { notified: false, recipientCount: 0, error: "No authenticated admin to send the notification as" };
+    } else {
+      try {
+        venueNotification = await courseNotificationService.notifyVenueChange({
+          course: { courseId: numericCourseId, courseName: updatedCourse?.courseName || existingCourse.courseName },
+          previousVenue,
+          newVenue: nextVenue,
+          createdBy: Number(userId),
+        });
+      } catch (err) {
+        console.error(`Failed to notify students of venue change [courseId=${numericCourseId}]:`, err.message);
+        venueNotification = { notified: false, recipientCount: 0, error: "Students could not be notified of the venue change" };
+      }
+    }
+    return { ...updatedCourse, venueNotification };
+  }
+
+  return updatedCourse;
 }
 
 /**
@@ -446,7 +981,14 @@ async function deleteCourse(courseIdParam) {
   }
 
   // 4. Perform database deletion
-  return await courseRepository.deleteCourse(numericCourseId);
+  const deleted = await courseRepository.deleteCourse(numericCourseId);
+
+  // 5. Clean up the cover image without blocking the response (deleteFile logs its own failures)
+  if (deleted?.coverImageKey) {
+    storageService.deleteFile(deleted.coverImageKey);
+  }
+
+  return deleted;
 }
 
 module.exports = {
@@ -459,4 +1001,280 @@ module.exports = {
   ALLOWED_COURSE_STATUSES,
   ALLOWED_SORT_FIELDS,
   ALLOWED_SORT_ORDERS,
+  ALLOWED_COURSE_FORMATS,
+  listModules,
+  createModule,
+  updateModule,
+  deleteModule,
 };
+
+// ==========================================
+// MODULE SERVICE FUNCTIONS
+// ==========================================
+
+const storageService = require("./storage.service");
+
+const ALLOWED_MODULE_STATUSES = ["ACTIVE", "INACTIVE"];
+const ALLOWED_BANNER_MIMES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+const ALLOWED_CURRICULUM_MIMES = ["application/pdf"];
+
+/**
+ * List all modules for a course
+ * @param {number|string} courseId
+ * @returns {Promise<Array>}
+ */
+async function listModules(courseId) {
+  if (!courseId || !Number.isInteger(Number(courseId)) || Number(courseId) <= 0) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const course = await courseRepository.getCourseById(Number(courseId));
+  if (!course) {
+    const error = new Error("Course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  return await courseRepository.getModulesByCourseId(Number(courseId));
+}
+
+/**
+ * Create a new module for a course
+ * Handles optional R2 banner image upload and curriculum PDF upload
+ * @param {number|string} courseId
+ * @param {object} inputData
+ * @param {Express.Multer.File|null} bannerFile
+ * @param {Express.Multer.File|null} curriculumFile
+ * @returns {Promise<object>}
+ */
+async function createModule(courseId, inputData, bannerFile = null, curriculumFile = null) {
+  const numericCourseId = Number(courseId);
+
+  // Validate courseId
+  if (!courseId || !Number.isInteger(numericCourseId) || numericCourseId <= 0) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate course exists
+  const course = await courseRepository.getCourseById(numericCourseId);
+  if (!course) {
+    const error = new Error("Course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const { moduleName, description, status, curriculumText } = inputData;
+
+  // Validate moduleName
+  if (!moduleName || typeof moduleName !== "string" || moduleName.trim().length === 0) {
+    const error = new Error("Module name is required and cannot be empty");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate status if provided
+  if (status !== undefined && !ALLOWED_MODULE_STATUSES.includes(status.toUpperCase())) {
+    const error = new Error(`Invalid status. Allowed values: ${ALLOWED_MODULE_STATUSES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate banner image file if provided
+  if (bannerFile) {
+    if (!ALLOWED_BANNER_MIMES.includes(bannerFile.mimetype)) {
+      const error = new Error("Banner image must be a JPEG, PNG, WebP, or GIF");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // Validate curriculum PDF if provided
+  if (curriculumFile) {
+    if (!ALLOWED_CURRICULUM_MIMES.includes(curriculumFile.mimetype)) {
+      const error = new Error("Curriculum file must be a PDF");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // Auto-assign order
+  const moduleOrder = await courseRepository.getNextModuleOrder(numericCourseId);
+
+  // Upload banner image to R2 if provided
+  let bannerImageUrl = null;
+  if (bannerFile) {
+    const uploadResult = await storageService.uploadFile({
+      buffer: bannerFile.buffer,
+      originalname: bannerFile.originalname,
+      mimetype: bannerFile.mimetype,
+      folder: "module-banners",
+    });
+    bannerImageUrl = uploadResult.fileUrl;
+  }
+
+  // Upload curriculum PDF to R2 if provided
+  let curriculumPdfUrl = null;
+  if (curriculumFile) {
+    try {
+      const uploadResult = await storageService.uploadFile({
+        buffer: curriculumFile.buffer,
+        originalname: curriculumFile.originalname,
+        mimetype: curriculumFile.mimetype,
+        folder: "module-curricula",
+      });
+      curriculumPdfUrl = uploadResult.fileUrl;
+    } catch (err) {
+      // Clean up banner if curriculum upload fails
+      if (bannerImageUrl) {
+        const bannerKey = storageService.extractKeyFromUrl(bannerImageUrl);
+        await storageService.deleteFile(bannerKey);
+      }
+      throw err;
+    }
+  }
+
+  return await courseRepository.createModule(numericCourseId, {
+    moduleName: moduleName.trim(),
+    moduleOrder,
+    description: description ? description.trim() : null,
+    status: status ? status.toUpperCase() : "ACTIVE",
+    bannerImageUrl,
+    curriculumText: curriculumText ? curriculumText.trim() : null,
+    curriculumPdfUrl,
+  });
+}
+
+/**
+ * Update a module's details
+ * @param {number|string} courseId
+ * @param {number|string} moduleId
+ * @param {object} inputData
+ * @param {Express.Multer.File|null} bannerFile
+ * @param {Express.Multer.File|null} curriculumFile
+ * @returns {Promise<object>}
+ */
+async function updateModule(courseId, moduleId, inputData, bannerFile = null, curriculumFile = null) {
+  const numericCourseId = Number(courseId);
+  const numericModuleId = Number(moduleId);
+
+  if (!numericCourseId || !Number.isInteger(numericCourseId) || numericCourseId <= 0) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!numericModuleId || !Number.isInteger(numericModuleId) || numericModuleId <= 0) {
+    const error = new Error("Module ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate status if provided
+  const { moduleName, description, status, curriculumText } = inputData;
+  if (status !== undefined && !ALLOWED_MODULE_STATUSES.includes(status.toUpperCase())) {
+    const error = new Error(`Invalid status. Allowed values: ${ALLOWED_MODULE_STATUSES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate banner file
+  if (bannerFile && !ALLOWED_BANNER_MIMES.includes(bannerFile.mimetype)) {
+    const error = new Error("Banner image must be a JPEG, PNG, WebP, or GIF");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Validate curriculum PDF
+  if (curriculumFile && !ALLOWED_CURRICULUM_MIMES.includes(curriculumFile.mimetype)) {
+    const error = new Error("Curriculum file must be a PDF");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Upload new banner to R2 if provided
+  let bannerImageUrl;
+  if (bannerFile) {
+    const uploadResult = await storageService.uploadFile({
+      buffer: bannerFile.buffer,
+      originalname: bannerFile.originalname,
+      mimetype: bannerFile.mimetype,
+      folder: "module-banners",
+    });
+    bannerImageUrl = uploadResult.fileUrl;
+  }
+
+  // Upload new curriculum PDF to R2 if provided
+  let curriculumPdfUrl;
+  if (curriculumFile) {
+    const uploadResult = await storageService.uploadFile({
+      buffer: curriculumFile.buffer,
+      originalname: curriculumFile.originalname,
+      mimetype: curriculumFile.mimetype,
+      folder: "module-curricula",
+    });
+    curriculumPdfUrl = uploadResult.fileUrl;
+  }
+
+  const updateData = {
+    ...(moduleName !== undefined && { moduleName: moduleName.trim() }),
+    ...(description !== undefined && { description: description ? description.trim() : null }),
+    ...(status !== undefined && { status: status.toUpperCase() }),
+    ...(curriculumText !== undefined && { curriculumText: curriculumText ? curriculumText.trim() : null }),
+    ...(bannerImageUrl !== undefined && { bannerImageUrl }),
+    ...(curriculumPdfUrl !== undefined && { curriculumPdfUrl }),
+  };
+
+  const updated = await courseRepository.updateModule(numericModuleId, numericCourseId, updateData);
+  if (!updated) {
+    const error = new Error("Module not found or does not belong to this course");
+    error.statusCode = 404;
+    throw error;
+  }
+  return updated;
+}
+
+/**
+ * Delete a module and clean up its R2 assets
+ * @param {number|string} courseId
+ * @param {number|string} moduleId
+ * @returns {Promise<object>}
+ */
+async function deleteModule(courseId, moduleId) {
+  const numericCourseId = Number(courseId);
+  const numericModuleId = Number(moduleId);
+
+  if (!numericCourseId || !Number.isInteger(numericCourseId) || numericCourseId <= 0) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!numericModuleId || !Number.isInteger(numericModuleId) || numericModuleId <= 0) {
+    const error = new Error("Module ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const deleted = await courseRepository.deleteModule(numericModuleId, numericCourseId);
+  if (!deleted) {
+    const error = new Error("Module not found or does not belong to this course");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // Clean up R2 assets asynchronously (don't block the response)
+  if (deleted.bannerImageUrl) {
+    const key = storageService.extractKeyFromUrl(deleted.bannerImageUrl);
+    storageService.deleteFile(key).catch((err) =>
+      console.error(`Failed to delete module banner [moduleId=${numericModuleId}]:`, err.message)
+    );
+  }
+  if (deleted.curriculumPdfUrl) {
+    const key = storageService.extractKeyFromUrl(deleted.curriculumPdfUrl);
+    storageService.deleteFile(key).catch((err) =>
+      console.error(`Failed to delete module curriculum PDF [moduleId=${numericModuleId}]:`, err.message)
+    );
+  }
+
+  return deleted;
+}

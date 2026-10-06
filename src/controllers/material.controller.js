@@ -59,12 +59,13 @@ async function createMaterial(req, res, next) {
  */
 async function getMaterials(req, res, next) {
   try {
-    const materials = await materialService.getMaterials(req.query);
+    const { materials, pagination } = await materialService.getMaterials(req.query);
 
     return res.status(200).json({
       success: true,
       message: "Materials retrieved successfully",
       data: materials,
+      pagination,
     });
   } catch (error) {
     if (error.statusCode) {
@@ -121,10 +122,16 @@ async function getMaterialById(req, res, next) {
  */
 async function downloadMaterial(req, res, next) {
   try {
-    const material = await materialService.getMaterialForDownload(req.params.materialId);
+    const material = await materialService.getMaterialForDownload(
+      req.params.materialId,
+      req.user
+    );
 
-    // 302 Found redirect to the validated Cloudflare R2 / public fileUrl or external link
-    return res.redirect(302, material.fileUrl);
+    // The R2 bucket is private, so managed objects are handed out as a
+    // short-lived presigned URL. External links redirect to themselves.
+    const targetUrl = await materialService.resolveDownloadUrl(material);
+
+    return res.redirect(302, targetUrl);
   } catch (error) {
     if (error.statusCode) {
       return res.status(error.statusCode).json({
@@ -235,8 +242,61 @@ async function deleteMaterial(req, res, next) {
   }
 }
 
+/**
+ * Controller to handle bulk material creation / upload
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function createMaterialsBulk(req, res, next) {
+  try {
+    const uploaderId = req.user && req.user.userId;
+    const files = req.files || (req.file ? [req.file] : []);
+
+    const materials = await materialService.createMaterialsBulk(
+      req.body,
+      files,
+      uploaderId
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: `${materials.length} material(s) saved successfully`,
+      data: materials,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    if (error.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        success: false,
+        message: "File size exceeds allowed limit",
+      });
+    }
+
+    if (error.code === "P2003") {
+      return res.status(404).json({
+        success: false,
+        message: "Referenced module, batch, or user not found",
+      });
+    }
+
+    console.error("Error creating materials in bulk:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+}
+
 module.exports = {
   createMaterial,
+  createMaterialsBulk,
   getMaterials,
   getMaterialById,
   downloadMaterial,

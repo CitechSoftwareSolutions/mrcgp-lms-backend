@@ -1,4 +1,17 @@
 const studentService = require("../services/student.service");
+const { verifyToken } = require("../middleware/auth.middleware");
+
+/**
+ * The registration route is open to everyone, so whether an administrator is behind a request
+ * is read from the bearer token if one is sent (a bad or missing token simply means "not an admin").
+ */
+function isAdminRequest(req) {
+  if (req.user) return req.user.role === "ADMIN";
+  const header = req.headers.authorization || "";
+  const [scheme, token] = header.split(" ");
+  if (!token || String(scheme).toLowerCase() !== "bearer") return false;
+  return verifyToken(token)?.role === "ADMIN";
+}
 
 /**
  * Controller to handle student registration
@@ -8,7 +21,7 @@ const studentService = require("../services/student.service");
  */
 async function registerStudent(req, res, next) {
   try {
-    const data = await studentService.registerStudent(req.body);
+    const data = await studentService.registerStudent(req.body, { isAdmin: isAdminRequest(req) });
 
     return res.status(201).json({
       success: true,
@@ -35,6 +48,35 @@ async function registerStudent(req, res, next) {
     return res.status(500).json({
       success: false,
       message: "Internal server error during registration",
+    });
+  }
+}
+
+/**
+ * Controller to fetch next sequential student registration code
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function getNextStudentCode(req, res, next) {
+  try {
+    const studentCode = await studentService.generateStudentCode();
+    return res.status(200).json({
+      success: true,
+      data: { studentCode },
+      studentCode,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+    console.error("Error generating next student code:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while generating student code",
     });
   }
 }
@@ -167,6 +209,70 @@ async function deleteStudent(req, res, next) {
     return res.status(500).json({
       success: false,
       message: "Internal server error while deleting student",
+    });
+  }
+}
+
+/**
+ * Controller to handle bulk deleting students
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function bulkDeleteStudents(req, res, next) {
+  try {
+    const { studentIds } = req.body;
+    const result = await studentService.bulkDeleteStudents(studentIds, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: `Successfully deleted ${result.count} student(s)`,
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error bulk deleting students:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while bulk deleting students",
+    });
+  }
+}
+
+/**
+ * Controller to handle bulk updating student status
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function bulkUpdateStudentStatus(req, res, next) {
+  try {
+    const { studentIds, status } = req.body;
+    const result = await studentService.bulkUpdateStudentStatus(studentIds, status, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: `Successfully updated status to ${status} for ${result.count} student(s)`,
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    console.error("Error bulk updating student status:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while bulk updating student status",
     });
   }
 }
@@ -509,12 +615,180 @@ async function markAllNotificationsRead(req, res, next) {
   }
 }
 
+/**
+ * Controller to fetch all enrolled courses for a student
+ */
+async function getStudentEnrolledCourses(req, res, next) {
+  try {
+    const studentId = Number(req.params.id);
+    if (isNaN(studentId)) {
+      return res.status(400).json({ success: false, message: "Invalid student ID" });
+    }
+
+    const prisma = require("../config/db");
+    const enrollments = await prisma.enrollment.findMany({
+      where: {
+        studentId,
+        status: "ACTIVE",
+      },
+      include: {
+        batch: {
+          include: {
+            course: {
+              include: {
+                modules: {
+                  where: { status: "ACTIVE" },
+                  orderBy: { moduleOrder: "asc" },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const courseMap = new Map();
+    for (const enr of enrollments) {
+      const c = enr.batch?.course;
+      if (c && c.status === "ACTIVE" && !courseMap.has(c.courseId)) {
+        courseMap.set(c.courseId, {
+          course_id: c.courseId,
+          course_name: c.courseName,
+          courseId: c.courseId,
+          courseName: c.courseName,
+          description: c.description,
+          price: c.price,
+          duration_weeks: c.durationWeeks,
+          status: c.status,
+          batch_id: enr.batchId,
+          batch_name: enr.batch?.batchName,
+          modules:
+            c.modules?.map((m) => ({
+              module_id: m.moduleId,
+              course_id: m.courseId,
+              module_name: m.moduleName,
+              module_order: m.moduleOrder,
+              description: m.description,
+            })) || [],
+        });
+      }
+    }
+
+    if (courseMap.size > 0) {
+      return res.json({
+        success: true,
+        data: Array.from(courseMap.values()),
+      });
+    }
+
+    // Fallback if no specific enrollments exist
+    const allCourses = await prisma.course.findMany({
+      where: { status: "ACTIVE" },
+      orderBy: { courseId: "asc" },
+      include: {
+        modules: {
+          where: { status: "ACTIVE" },
+          orderBy: { moduleOrder: "asc" },
+        },
+      },
+    });
+
+    return res.json({
+      success: true,
+      data: allCourses.map((c) => ({
+        course_id: c.courseId,
+        course_name: c.courseName,
+        courseId: c.courseId,
+        courseName: c.courseName,
+        description: c.description,
+        price: c.price,
+        duration_weeks: c.durationWeeks,
+        status: c.status,
+        modules:
+          c.modules?.map((m) => ({
+            module_id: m.moduleId,
+            course_id: m.courseId,
+            module_name: m.moduleName,
+            module_order: m.moduleOrder,
+            description: m.description,
+          })) || [],
+      })),
+    });
+  } catch (error) {
+    console.error("getStudentEnrolledCourses error:", error);
+    return res.status(500).json({ success: false, message: "Failed to fetch enrolled courses" });
+  }
+}
+
+/**
+ * Controller to fetch student payment access compliance & overdue status
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ */
+async function getPaymentAccessStatus(req, res) {
+  try {
+    const paymentAccessService = require("../services/paymentAccess.service");
+    let studentId = req.user?.studentId;
+
+    if (!studentId && req.user?.userId) {
+      const student = await prisma.student.findUnique({
+        where: { userId: req.user.userId },
+        select: { studentId: true },
+      });
+      studentId = student?.studentId;
+    }
+
+    if (!studentId && req.query.student_id) {
+      studentId = Number(req.query.student_id);
+    }
+
+    if (!studentId) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          hasOverdue: false,
+          overdueCount: 0,
+          overdueAmount: 0,
+          overdueInstallments: [],
+          message: "",
+        },
+      });
+    }
+
+    const accessData = await paymentAccessService.evaluateStudentAccess(studentId);
+    const overdueInstallments = accessData.overdueInstallments || [];
+    const overdueAmount = overdueInstallments.reduce((sum, inst) => sum + Number(inst.amountDue || 0), 0);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        hasOverdue: accessData.hasOverduePayment,
+        overdueCount: overdueInstallments.length,
+        overdueAmount,
+        overdueInstallments,
+        message: overdueInstallments.length > 0
+          ? `You have ${overdueInstallments.length} overdue installment${overdueInstallments.length === 1 ? "" : "s"} totalling ${overdueAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+          : "",
+      },
+    });
+  } catch (error) {
+    console.error("getPaymentAccessStatus error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to evaluate payment access status",
+    });
+  }
+}
+
 module.exports = {
   registerStudent,
+  getNextStudentCode,
   getStudents,
   getStudentById,
   updateStudent,
   deleteStudent,
+  bulkDeleteStudents,
+  bulkUpdateStudentStatus,
   assignStudentToBatch,
   bulkAssignStudentsToBatch,
   getStudentBatches,
@@ -525,6 +799,8 @@ module.exports = {
   getStudentDashboard,
   markNotificationRead,
   markAllNotificationsRead,
+  getStudentEnrolledCourses,
+  getPaymentAccessStatus,
 };
 
 

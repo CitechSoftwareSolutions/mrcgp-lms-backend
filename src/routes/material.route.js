@@ -40,6 +40,38 @@ function handleUpload(req, res, next) {
   });
 }
 
+function handleUploadArray(req, res, next) {
+  upload.any()(req, res, (err) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({
+          success: false,
+          message: `File size exceeds the maximum allowed limit of ${env.MAX_FILE_SIZE_MB || 50}MB`,
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: `File upload error: ${err.message}`,
+      });
+    } else if (err) {
+      return res.status(400).json({
+        success: false,
+        message: err.message,
+      });
+    }
+    next();
+  });
+}
+
+// POST /api/materials/bulk - Authenticated, ADMIN-only (LMS-MAT-02 Bulk)
+router.post(
+  "/bulk",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  handleUploadArray,
+  materialController.createMaterialsBulk
+);
+
 // POST /api/materials - Authenticated, ADMIN-only (LMS-MAT-02)
 router.post(
   "/",

@@ -7,7 +7,21 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "test": "node tests/master_regression.test.js",
-    "seed:admin": "node scripts/seed_admin.js"
+    "test:payments": "node tests/payment_handling.test.js",
+    "test:payments:db": "node tests/payment_slips.integration.test.js",
+    "test:vimeo": "node tests/vimeo.test.js",
+    "test:recordings:db": "node tests/recordings.integration.test.js",
+    "test:materials": "node tests/material_isolation.test.js",
+    "test:announcements": "node tests/announcements.test.js",
+    "test:student-materials": "node tests/student_materials.test.js",
+    "test:materials:db": "node tests/materials.integration.test.js",
+    "test:courses": "node tests/course_formats_free_cover.test.js",
+    "test:material-teams": "node tests/material_teams.test.js",
+    "seed:admin": "node scripts/seed_admin.js",
+    "db:check": "node scripts/check_db.js",
+    "db:migrate": "prisma migrate deploy",
+    "db:status": "prisma migrate status",
+    "db:generate": "prisma generate"
   },
   "repository": {
     "type": "git",
@@ -23,6 +37,7 @@
   "homepage": "https://github.com/CitechSoftwareSolutions/mrcgp-lms-backend#readme",
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1123.0",
+    "@aws-sdk/s3-request-presigner": "^3.1136.0",
     "@prisma/adapter-pg": "^7.10.0",
     "@prisma/client": "^7.10.0",
     "bcryptjs": "^3.0.3",
@@ -32,7 +47,9 @@
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.3.0",
     "nodemailer": "^10.0.0",
-    "pg": "^8.23.0"
+    "pdfkit": "^0.20.2",
+    "pg": "^8.23.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "nodemon": "^3.1.14",

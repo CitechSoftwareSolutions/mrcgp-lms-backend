@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const prisma = require("../config/db");
 
 /**
@@ -27,9 +28,12 @@ async function findStudentByCode(studentCode) {
  * @param {object} params
  * @param {object} params.userData
  * @param {object} params.studentData
- * @returns {Promise<{user: object, student: object}>}
+ * @param {object} [params.enrollmentData]
+ * @param {object} [params.paymentData] plan and installments to bill for the enrollment (needs enrollmentData);
+ *   `waiver` settles it with a zero-value scholarship payment, `updateCoursePrice` makes its total the course's fee
+ * @returns {Promise<{user: object, student: object, enrollment: object|null, installmentCount: number}>}
  */
-async function createStudentWithUser({ userData, studentData, enrollmentData }) {
+async function createStudentWithUser({ userData, studentData, enrollmentData, paymentData }) {
   return await prisma.$transaction(
     async (tx) => {
       const user = await tx.user.create({
@@ -44,18 +48,97 @@ async function createStudentWithUser({ userData, studentData, enrollmentData }) 
       });
 
       let enrollment = null;
-      if (enrollmentData && enrollmentData.batchId) {
+      let effectiveBatchId = enrollmentData ? enrollmentData.batchId : null;
+
+      // If individual enrollment with courseId, create an individual batch for that course
+      if (!effectiveBatchId && enrollmentData && enrollmentData.courseId) {
+        const courseIdNum = Number(enrollmentData.courseId);
+        const batch = await tx.batch.create({
+          data: {
+            courseId: courseIdNum,
+            batchName: `Individual - ${student.studentCode}`,
+            startDate: enrollmentData.startDate ? new Date(enrollmentData.startDate) : new Date(),
+            endDate: enrollmentData.endDate ? new Date(enrollmentData.endDate) : null,
+            capacity: 1,
+            accessStatus: "OPEN",
+            status: "ACTIVE",
+          },
+        });
+        effectiveBatchId = batch.batchId;
+      }
+
+      if (effectiveBatchId) {
         enrollment = await tx.enrollment.create({
           data: {
             studentId: student.studentId,
-            batchId: Number(enrollmentData.batchId),
-            accessStatus: enrollmentData.accessStatus || "OPEN",
-            status: enrollmentData.status || "ACTIVE",
+            batchId: Number(effectiveBatchId),
+            accessStatus: enrollmentData?.accessStatus || "OPEN",
+            status: enrollmentData?.status || "ACTIVE",
+            ...(enrollmentData?.team && { team: enrollmentData.team }),
+          },
+          include: {
+            batch: {
+              include: {
+                course: true,
+              },
+            },
           },
         });
       }
 
-      return { user, student, enrollment };
+      // Saved with the enrollment, so a student is never left half registered
+      let installmentCount = 0;
+      if (enrollment && paymentData) {
+        const planFields = {
+          courseId: paymentData.courseId,
+          planName: paymentData.planName,
+          totalAmount: paymentData.totalAmount,
+          numInstallments: paymentData.installments.length,
+          status: "ACTIVE",
+        };
+        // The plan is only a label for a course fee split into N parts (each student's own
+        // amounts and dates live on the installments), so identical plans are shared
+        const plan =
+          (await tx.paymentPlan.findFirst({ where: planFields, orderBy: { planId: "asc" } })) ||
+          (await tx.paymentPlan.create({ data: planFields }));
+
+        // A scholarship owes nothing: the installment is settled by a zero-value waiver payment
+        const waiver = paymentData.waiver
+          ? await tx.payment.create({
+              data: {
+                enrollmentId: enrollment.enrollmentId,
+                amount: 0,
+                paymentMethod: "SCHOLARSHIP_WAIVER",
+                transactionRef: `FREE-WAIVER-${crypto.randomBytes(6).toString("hex").toUpperCase()}`,
+                status: "SUCCESS",
+                paidAt: new Date(),
+              },
+            })
+          : null;
+
+        const created = await tx.paymentInstallment.createMany({
+          data: paymentData.installments.map((installment) => ({
+            enrollmentId: enrollment.enrollmentId,
+            planId: plan.planId,
+            installmentNo: installment.installmentNo,
+            dueDate: installment.dueDate,
+            amountDue: installment.amountDue,
+            status: waiver ? "PAID" : "UNPAID",
+            paymentId: waiver ? waiver.paymentId : null,
+          })),
+        });
+        installmentCount = created.count;
+
+        // "Apply to all future individual students": the entered amount becomes the course's fee
+        if (paymentData.updateCoursePrice && paymentData.totalAmount > 0) {
+          await tx.course.update({
+            where: { courseId: paymentData.courseId },
+            data: { price: paymentData.totalAmount },
+          });
+        }
+      }
+
+      return { user, student, enrollment, installmentCount };
     },
     { maxWait: 10000, timeout: 20000 }
   );
@@ -101,14 +184,51 @@ async function findStudents({ where = {}, skip = 0, take = 10, orderBy = { user:
             select: {
               batchId: true,
               batchName: true,
+              startDate: true,
+              endDate: true,
               courseId: true,
               course: {
                 select: {
                   courseId: true,
                   courseName: true,
+                  description: true,
+                  price: true,
+                  durationWeeks: true,
+                  currencyCode: true,
+                  status: true,
                 },
               },
             },
+          },
+          payments: {
+            select: {
+              paymentId: true,
+              amount: true,
+              paymentMethod: true,
+              transactionRef: true,
+              status: true,
+              paidAt: true,
+            },
+            orderBy: { paidAt: "desc" },
+          },
+          paymentInstallments: {
+            select: {
+              installmentId: true,
+              installmentNo: true,
+              dueDate: true,
+              amountDue: true,
+              status: true,
+              paymentId: true,
+              plan: {
+                select: {
+                  planId: true,
+                  planName: true,
+                  totalAmount: true,
+                  numInstallments: true,
+                },
+              },
+            },
+            orderBy: { installmentNo: "asc" },
           },
         },
       },
@@ -174,6 +294,7 @@ async function findStudentById(studentId) {
                   description: true,
                   price: true,
                   durationWeeks: true,
+                  currencyCode: true,
                   status: true,
                 },
               },
@@ -250,6 +371,18 @@ async function updateStudent({ studentId, userId, userData, studentData }) {
           where: { userId },
           data: userData,
         });
+
+        if (userData.status === "INACTIVE") {
+          await tx.enrollment.updateMany({
+            where: { studentId },
+            data: { accessStatus: "CLOSED", status: "SUSPENDED" },
+          });
+        } else if (userData.status === "ACTIVE") {
+          await tx.enrollment.updateMany({
+            where: { studentId },
+            data: { accessStatus: "OPEN", status: "ACTIVE" },
+          });
+        }
       }
 
       if (studentData && Object.keys(studentData).length > 0) {
@@ -330,6 +463,79 @@ async function deleteStudentById(studentId, userId) {
 }
 
 /**
+ * Atomically delete multiple student records and their linked user accounts
+ * @param {number[]} studentIds
+ * @returns {Promise<{count: number, deletedIds: number[]}>}
+ */
+async function bulkDeleteStudents(studentIds) {
+  return await prisma.$transaction(
+    async (tx) => {
+      const students = await tx.student.findMany({
+        where: { studentId: { in: studentIds } },
+        select: { studentId: true, userId: true },
+      });
+
+      const foundStudentIds = students.map((s) => s.studentId);
+      const userIds = students.map((s) => s.userId).filter(Boolean);
+
+      if (foundStudentIds.length === 0) {
+        return { count: 0, deletedIds: [] };
+      }
+
+      await tx.student.deleteMany({
+        where: { studentId: { in: foundStudentIds } },
+      });
+
+      if (userIds.length > 0) {
+        await tx.user.deleteMany({
+          where: { userId: { in: userIds } },
+        });
+      }
+
+      return {
+        count: foundStudentIds.length,
+        deletedIds: foundStudentIds,
+      };
+    },
+    { maxWait: 10000, timeout: 20000 }
+  );
+}
+
+/**
+ * Atomically update account status for multiple students
+ * @param {number[]} studentIds
+ * @param {string} status
+ * @returns {Promise<{count: number, updatedIds: number[], status: string}>}
+ */
+async function bulkUpdateStudentStatus(studentIds, status) {
+  return await prisma.$transaction(
+    async (tx) => {
+      const students = await tx.student.findMany({
+        where: { studentId: { in: studentIds } },
+        select: { studentId: true, userId: true },
+      });
+
+      const userIds = students.map((s) => s.userId).filter(Boolean);
+      const foundStudentIds = students.map((s) => s.studentId);
+
+      if (userIds.length > 0) {
+        await tx.user.updateMany({
+          where: { userId: { in: userIds } },
+          data: { status },
+        });
+      }
+
+      return {
+        count: foundStudentIds.length,
+        updatedIds: foundStudentIds,
+        status,
+      };
+    },
+    { maxWait: 10000, timeout: 20000 }
+  );
+}
+
+/**
  * Find batch by batchId including course details and enrollment count
  * @param {number} batchId
  * @returns {Promise<object|null>}
@@ -342,6 +548,7 @@ async function findBatchById(batchId) {
         select: {
           courseId: true,
           courseName: true,
+          price: true,
           status: true,
         },
       },
@@ -431,13 +638,14 @@ async function findEnrollment(studentId, batchId) {
  * @param {string} [params.status]
  * @returns {Promise<object>}
  */
-async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE" }) {
+async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE", team }) {
   return await prisma.enrollment.create({
     data: {
       studentId,
       batchId,
       accessStatus,
       status,
+      ...(team && { team }),
     },
     include: {
       student: {
@@ -744,8 +952,18 @@ async function getStudentDashboardData(studentId, userId) {
                   },
                 },
               },
+              // Recordings only.
+              //
+              // lecture_materials holds both recordings (VIDEO) and course
+              // materials (PDF/DOCUMENT/IMAGE/TEXT). The dashboard uses these
+              // rows for course progress and "Continue Learning", both of which
+              // are driven by MaterialProgress written by the recordings
+              // player. Without this filter a PDF could be offered as the next
+              // item and link to the video player, which rejects it, while also
+              // inflating totalMaterials so progress could never reach 100%.
+              // Course materials are served by /api/students/materials instead.
               lectureMaterials: {
-                where: { status: "ACTIVE", visibility: "VISIBLE" },
+                where: { status: "ACTIVE", visibility: "VISIBLE", materialType: "VIDEO" },
                 orderBy: { uploadedAt: "desc" },
               },
             },
@@ -989,6 +1207,8 @@ module.exports = {
   findStudentById,
   updateStudent,
   deleteStudentById,
+  bulkDeleteStudents,
+  bulkUpdateStudentStatus,
   findBatchById,
   countBatchEnrollments,
   findEnrollment,

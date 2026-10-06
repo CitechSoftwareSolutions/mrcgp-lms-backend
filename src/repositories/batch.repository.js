@@ -95,6 +95,32 @@ async function getStudentById(studentId) {
 }
 
 /**
+ * Retrieve a student by their student code (e.g. STU-2026-0001) with user profile.
+ * An exact match wins; otherwise the code is matched ignoring case, so "stu-2026-0001" still finds them.
+ * @param {string} studentCode
+ * @returns {Promise<object|null>}
+ */
+async function getStudentByCode(studentCode) {
+  const include = {
+    user: {
+      select: {
+        userId: true,
+        fullName: true,
+        email: true,
+        role: true,
+        status: true,
+      },
+    },
+  };
+  const exact = await prisma.student.findUnique({ where: { studentCode }, include });
+  if (exact) return exact;
+  return await prisma.student.findFirst({
+    where: { studentCode: { equals: studentCode, mode: "insensitive" } },
+    include,
+  });
+}
+
+/**
  * Retrieve an existing enrollment by studentId and batchId
  * @param {number} studentId
  * @param {number} batchId
@@ -182,6 +208,7 @@ module.exports = {
   getBatches,
   getBatchById,
   getStudentById,
+  getStudentByCode,
   getBatchEnrollment,
   countBatchActiveEnrollments,
   createEnrollment,

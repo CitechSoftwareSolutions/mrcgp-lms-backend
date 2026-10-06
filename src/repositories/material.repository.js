@@ -39,6 +39,24 @@ async function getBatchById(batchId) {
 }
 
 /**
+ * Retrieve a course by ID with the fields materials validate against.
+ * @param {number} courseId
+ * @returns {Promise<object|null>}
+ */
+async function getCourseById(courseId) {
+  return await prisma.course.findUnique({
+    where: {
+      courseId,
+    },
+    select: {
+      courseId: true,
+      courseName: true,
+      durationWeeks: true,
+    },
+  });
+}
+
+/**
  * Create a new LectureMaterial record
  * @param {object} materialData
  * @returns {Promise<object>}
@@ -74,40 +92,86 @@ async function createMaterial(materialData) {
 }
 
 /**
+ * Create one copy of a material in each of several batches, atomically: either
+ * every batch gets its copy or none does. The copies share one stored file.
+ * @param {object} materialData - payload without batchId
+ * @param {number[]} batchIds
+ * @returns {Promise<Array<object>>}
+ */
+async function createMaterialsForBatches(materialData, batchIds) {
+  return await prisma.$transaction(
+    batchIds.map((batchId) =>
+      prisma.lectureMaterial.create({
+        data: { ...materialData, batchId },
+        include: {
+          module: { select: { moduleId: true, moduleName: true, courseId: true } },
+          batch: { select: { batchId: true, batchName: true, courseId: true } },
+          uploader: { select: { userId: true, fullName: true, email: true, role: true } },
+        },
+      })
+    )
+  );
+}
+
+/**
+ * How many OTHER materials point at the same stored file. A file uploaded to
+ * several batches at once is shared, so it may only be removed from storage
+ * once no material uses it any more.
+ * @param {string} fileUrl
+ * @param {number} excludeMaterialId
+ * @returns {Promise<number>}
+ */
+async function countOtherMaterialsUsingFile(fileUrl, excludeMaterialId) {
+  if (!fileUrl) return 0;
+  return await prisma.lectureMaterial.count({
+    where: { fileUrl, materialId: { not: Number(excludeMaterialId) } },
+  });
+}
+
+/**
  * Retrieve materials with filters and ordering
  * @param {object} options
  * @param {object} [options.where]
  * @param {object} [options.orderBy]
- * @returns {Promise<Array<object>>}
+ * @param {number} [options.skip]
+ * @param {number} [options.take]
+ * @returns {Promise<{ total: number, materials: Array<object> }>}
  */
-async function getMaterials({ where = {}, orderBy = { uploadedAt: "desc" } } = {}) {
-  return await prisma.lectureMaterial.findMany({
-    where,
-    orderBy,
-    include: {
-      module: {
-        select: {
-          moduleId: true,
-          moduleName: true,
-          courseId: true,
+async function getMaterials({ where = {}, orderBy = { uploadedAt: "desc" }, skip, take } = {}) {
+  const [total, materials] = await Promise.all([
+    prisma.lectureMaterial.count({ where }),
+    prisma.lectureMaterial.findMany({
+      where,
+      orderBy,
+      ...(skip !== undefined && { skip }),
+      ...(take !== undefined && { take }),
+      include: {
+        module: {
+          select: {
+            moduleId: true,
+            moduleName: true,
+            courseId: true,
+          },
+        },
+        batch: {
+          select: {
+            batchId: true,
+            batchName: true,
+            courseId: true,
+          },
+        },
+        uploader: {
+          select: {
+            userId: true,
+            fullName: true,
+            email: true,
+          },
         },
       },
-      batch: {
-        select: {
-          batchId: true,
-          batchName: true,
-          courseId: true,
-        },
-      },
-      uploader: {
-        select: {
-          userId: true,
-          fullName: true,
-          email: true,
-        },
-      },
-    },
-  });
+    }),
+  ]);
+
+  return { total, materials };
 }
 
 /**
@@ -241,8 +305,11 @@ async function deleteMaterial(materialId) {
 }
 
 module.exports = {
+  createMaterialsForBatches,
+  countOtherMaterialsUsingFile,
   getModuleById,
   getBatchById,
+  getCourseById,
   createMaterial,
   getMaterials,
   getMaterialById,

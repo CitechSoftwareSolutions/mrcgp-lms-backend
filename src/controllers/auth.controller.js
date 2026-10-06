@@ -101,7 +101,7 @@ async function getMe(req, res, next) {
  */
 async function logout(req, res, next) {
   try {
-    const result = await authService.logout();
+    const result = await authService.logout(req.user);
 
     return res.status(200).json({
       success: true,
@@ -112,6 +112,28 @@ async function logout(req, res, next) {
     return res.status(500).json({
       success: false,
       message: "Internal server error during logout",
+    });
+  }
+}
+
+/**
+ * Controller to verify if user's current session token is still active
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function checkSession(req, res, next) {
+  try {
+    const result = await authService.checkSession(req.user);
+    return res.status(200).json({
+      success: true,
+      data: result,
+    });
+  } catch (error) {
+    console.error("Error during session check:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error during session check",
     });
   }
 }
@@ -244,6 +266,7 @@ module.exports = {
   refreshToken,
   getMe,
   logout,
+  checkSession,
   firstTimePasswordReset,
   forgotPassword,
   verifyOtp,

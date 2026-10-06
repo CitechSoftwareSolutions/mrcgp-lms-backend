@@ -1,8 +1,10 @@
 const bcrypt = require("bcryptjs");
+const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams");
 const prisma = require("../config/db");
 const studentRepository = require("../repositories/student.repository");
 const emailService = require("./email.service");
 const { createToken } = require("../middleware/auth.middleware");
+const { buildRegistrationPlan } = require("../utils/registrationPaymentPlan");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BCRYPT_SALT_ROUNDS = 10;
@@ -11,21 +13,50 @@ const ALLOWED_SORT_FIELDS = ["createdAt", "fullName", "email", "studentCode"];
 const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
 /**
- * Generate a unique student code in the format STU-YYYY-XXXXX
+ * Generate a sequential student registration code (e.g. STU-2026-0001, STU-2026-0002, etc.)
+ * in order of student additions.
  * @returns {Promise<string>}
  */
 async function generateStudentCode() {
   const currentYear = new Date().getFullYear();
+  const students = await prisma.student.findMany({
+    select: { studentCode: true },
+  });
+
+  let maxSeq = 0;
+  const yearPrefix = `STU-${currentYear}-`;
+  for (const s of students) {
+    if (s.studentCode) {
+      if (s.studentCode.startsWith(yearPrefix)) {
+        const numPart = s.studentCode.slice(yearPrefix.length);
+        const parsed = parseInt(numPart, 10);
+        // Ignore legacy 5-digit random numbers (>= 10000) so sequential 1, 2, 3 starts cleanly
+        if (!isNaN(parsed) && parsed < 10000 && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      } else if (/^STU-\d+$/i.test(s.studentCode)) {
+        const numPart = s.studentCode.replace(/^STU-/i, "");
+        const parsed = parseInt(numPart, 10);
+        if (!isNaN(parsed) && parsed < 10000 && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      }
+    }
+  }
+
+  let nextSeq = maxSeq > 0 ? maxSeq + 1 : Math.max(1, students.length + 1);
   let unique = false;
   let candidateCode = "";
 
   while (!unique) {
-    const randomDigits = Math.floor(10000 + Math.random() * 90000);
-    candidateCode = `STU-${currentYear}-${randomDigits}`;
+    const padded = String(nextSeq).padStart(4, "0");
+    candidateCode = `STU-${currentYear}-${padded}`;
 
     const existing = await studentRepository.findStudentByCode(candidateCode);
     if (!existing) {
       unique = true;
+    } else {
+      nextSeq++;
     }
   }
 
@@ -37,14 +68,35 @@ async function generateStudentCode() {
  * @param {object} inputData
  * @returns {Promise<object>}
  */
-async function registerStudent(inputData) {
+async function registerStudent(inputData, options = {}) {
   if (!inputData || typeof inputData !== "object") {
     const error = new Error("Request body is required");
     error.statusCode = 400;
     throw error;
   }
 
-  const { fullName, email, password, phone, dob, address, country, studentCode: customCode, batchId } = inputData;
+  const {
+    fullName,
+    email,
+    password,
+    phone,
+    dob,
+    address,
+    country,
+    studentCode: customCode,
+    courseId,
+    batchId,
+    enrollmentType,
+    startDate,
+    endDate,
+    paymentPlan,
+    team,
+  } = inputData;
+
+  // The student's team in the course they are enrolled in (validated here, as
+  // registration has no validator middleware)
+  const normalizedTeam = team === undefined || team === null || team === "" ? DEFAULT_STUDENT_TEAM : normalizeTeam(team);
+
 
   // 1. Validate fullName
   if (!fullName || typeof fullName !== "string" || fullName.trim().length < 2) {
@@ -146,19 +198,76 @@ async function registerStudent(inputData) {
   };
 
   let enrollmentData = null;
+  let enrolledBatch = null;
   if (batchId && Number(batchId) > 0) {
     const existingBatch = await studentRepository.findBatchById(Number(batchId));
     if (existingBatch) {
-      enrollmentData = { batchId: Number(batchId) };
+      enrollmentData = { batchId: Number(batchId), team: normalizedTeam };
+      enrolledBatch = existingBatch;
+    }
+  } else if (courseId && Number(courseId) > 0) {
+    enrollmentData = {
+      courseId: Number(courseId),
+      startDate: startDate || null,
+      endDate: endDate || null,
+      enrollmentType: enrollmentType || "INDIVIDUAL",
+      team: normalizedTeam,
+    };
+  }
+
+  // 10b. The payment plan chosen on the form. It is checked here, before anything is
+  // written, and saved together with the enrollment below.
+  let paymentData = null;
+  let paymentPlanOutcome = null;
+  if (inputData.paymentPlan !== undefined && inputData.paymentPlan !== null) {
+    // The course being billed: the batch's course, or (individual access, no batch yet) the course chosen
+    let billedCourse = enrolledBatch ? { courseId: enrolledBatch.courseId, price: enrolledBatch.course.price } : null;
+    if (!billedCourse && enrollmentData && enrollmentData.courseId) {
+      billedCourse = await prisma.course.findUnique({
+        where: { courseId: enrollmentData.courseId },
+        select: { courseId: true, price: true },
+      });
+    }
+
+    if (!billedCourse) {
+      paymentPlanOutcome = {
+        saved: false,
+        reason: "The student was not enrolled in a course, and a payment plan belongs to an enrollment",
+      };
+    } else {
+      const plan = buildRegistrationPlan(inputData.paymentPlan, billedCourse.price, new Date(), {
+        allowSpecialTerms: Boolean(options.isAdmin),
+      });
+      if (plan) {
+        paymentData = {
+          ...plan,
+          courseId: billedCourse.courseId,
+          updateCoursePrice:
+            Boolean(options.isAdmin) && inputData.paymentPlan.type === "CUSTOM" && inputData.paymentPlan.applyScope === "COURSE",
+        };
+      } else {
+        paymentPlanOutcome = { saved: false, reason: "This course has no fee, so there is nothing to bill" };
+      }
     }
   }
 
-  // 11. Create User and Student records atomically
-  const { user, student, enrollment } = await studentRepository.createStudentWithUser({
+  // 11. Create User, Student, enrollment and payment schedule atomically
+  const { user, student, enrollment, installmentCount } = await studentRepository.createStudentWithUser({
     userData,
     studentData,
     enrollmentData,
+    paymentData,
   });
+
+  if (paymentData) {
+    paymentPlanOutcome = {
+      saved: true,
+      planName: paymentData.planName,
+      installments: installmentCount,
+      totalAmount: paymentData.totalAmount,
+      firstDueDate: paymentData.installments[0].dueDate,
+    };
+  }
 
   // 12. Generate access token
   const tokenPayload = {
@@ -177,6 +286,8 @@ async function registerStudent(inputData) {
       fullName: user.fullName,
       studentCode: student.studentCode,
       initialPassword: password,
+      courseName: enrollment?.batch?.course?.courseName || undefined,
+      batchName: enrollment?.batch?.batchName || undefined,
     });
   } catch (emailErr) {
     console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
@@ -201,6 +312,7 @@ async function registerStudent(inputData) {
     },
     accessToken,
     emailDelivery,
+    ...(paymentPlanOutcome ? { paymentPlan: paymentPlanOutcome } : {}),
   };
 }
 
@@ -214,6 +326,7 @@ async function getStudents(queryParams = {}) {
     search,
     status,
     batchId,
+    excludeBatchId,
     courseId,
     page = 1,
     limit = 10,
@@ -268,6 +381,18 @@ async function getStudents(queryParams = {}) {
         batchId: parsedBatchId,
       },
     };
+  }
+
+  // Students NOT yet in this batch (the "assign student to batch" picker). A student can be enrolled in a
+  // batch only once, whatever the status of that enrollment, so any enrollment row for the batch rules them out.
+  if (excludeBatchId !== undefined && excludeBatchId !== null && excludeBatchId !== "") {
+    const parsedExcludeBatchId = parseInt(excludeBatchId, 10);
+    if (isNaN(parsedExcludeBatchId) || parsedExcludeBatchId <= 0) {
+      const error = new Error("excludeBatchId must be a valid positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.AND = [...(where.AND || []), { enrollments: { none: { batchId: parsedExcludeBatchId } } }];
   }
 
   // Course ID filter
@@ -426,6 +551,10 @@ async function updateStudent(idParam, inputData, requestingUser) {
   }
 
   // 2. Email update
+  const previousEmail = existingStudent.user?.email;
+  let isEmailChanged = false;
+  let updatedNewEmail = null;
+
   if (email !== undefined) {
     if (typeof email !== "string" || !EMAIL_REGEX.test(email.trim())) {
       const error = new Error("A valid email address is required");
@@ -433,7 +562,7 @@ async function updateStudent(idParam, inputData, requestingUser) {
       throw error;
     }
     const normalizedEmail = email.trim().toLowerCase();
-    if (normalizedEmail !== existingStudent.user.email) {
+    if (normalizedEmail !== previousEmail?.toLowerCase()) {
       const duplicateUser = await studentRepository.findUserByEmail(normalizedEmail);
       if (duplicateUser && duplicateUser.userId !== existingStudent.userId) {
         const error = new Error("An account with this email address already exists");
@@ -441,6 +570,8 @@ async function updateStudent(idParam, inputData, requestingUser) {
         throw error;
       }
       userData.email = normalizedEmail;
+      isEmailChanged = true;
+      updatedNewEmail = normalizedEmail;
     }
   }
 
@@ -500,12 +631,37 @@ async function updateStudent(idParam, inputData, requestingUser) {
     studentData.address = typeof address === "string" && address.trim().length > 0 ? address.trim() : null;
   }
 
-  return await studentRepository.updateStudent({
+  const updatedStudent = await studentRepository.updateStudent({
     studentId,
     userId: existingStudent.userId,
     userData,
     studentData,
   });
+
+  // If email was changed, dispatch dual notifications (to old email for security, to new email for login credentials confirmation)
+  if (isEmailChanged && previousEmail && updatedNewEmail) {
+    const studentFullName = userData.fullName || existingStudent.user?.fullName || "Candidate";
+    const studentCode = existingStudent.studentCode || `STU-${studentId}`;
+
+    Promise.all([
+      emailService.sendStudentEmailChangedNotificationToOldEmail({
+        oldEmail: previousEmail,
+        newEmail: updatedNewEmail,
+        fullName: studentFullName,
+        studentCode,
+      }),
+      emailService.sendStudentEmailChangedNotificationToNewEmail({
+        newEmail: updatedNewEmail,
+        oldEmail: previousEmail,
+        fullName: studentFullName,
+        studentCode,
+      }),
+    ]).catch((err) => {
+      console.error(`[StudentService] ⚠️ Error sending email change notifications:`, err.message);
+    });
+  }
+
+  return updatedStudent;
 }
 
 /**
@@ -536,6 +692,78 @@ async function deleteStudent(idParam) {
     fullName: existingStudent.user?.fullName,
     email: existingStudent.user?.email,
   };
+}
+
+/**
+ * Bulk delete multiple students
+ * @param {number[]} studentIds
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function bulkDeleteStudents(studentIds, requestingUser) {
+  if (requestingUser.role !== "ADMIN") {
+    const error = new Error("Access denied: Only administrators can delete students");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  if (!Array.isArray(studentIds) || studentIds.length === 0) {
+    const error = new Error("studentIds must be a non-empty array of IDs");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const sanitizedIds = studentIds
+    .map((id) => parseInt(id, 10))
+    .filter((id) => !isNaN(id) && id > 0);
+
+  if (sanitizedIds.length === 0) {
+    const error = new Error("No valid student IDs provided");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return await studentRepository.bulkDeleteStudents(sanitizedIds);
+}
+
+/**
+ * Bulk update account status for multiple students
+ * @param {number[]} studentIds
+ * @param {string} status
+ * @param {object} requestingUser
+ * @returns {Promise<object>}
+ */
+async function bulkUpdateStudentStatus(studentIds, status, requestingUser) {
+  if (requestingUser.role !== "ADMIN") {
+    const error = new Error("Access denied: Only administrators can update student status");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  if (!Array.isArray(studentIds) || studentIds.length === 0) {
+    const error = new Error("studentIds must be a non-empty array of IDs");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const upperStatus = typeof status === "string" ? status.trim().toUpperCase() : "";
+  if (!ALLOWED_USER_STATUSES.includes(upperStatus)) {
+    const error = new Error(`Invalid status. Allowed values: ${ALLOWED_USER_STATUSES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const sanitizedIds = studentIds
+    .map((id) => parseInt(id, 10))
+    .filter((id) => !isNaN(id) && id > 0);
+
+  if (sanitizedIds.length === 0) {
+    const error = new Error("No valid student IDs provided");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return await studentRepository.bulkUpdateStudentStatus(sanitizedIds, upperStatus);
 }
 
 /**
@@ -619,6 +847,7 @@ async function assignStudentToBatch(idParam, payload, requestingUser) {
     batchId,
     accessStatus,
     status,
+    team: payload.team || DEFAULT_STUDENT_TEAM,
   });
 
   return enrollment;
@@ -718,11 +947,13 @@ async function bulkAssignStudentsToBatch(payload, requestingUser) {
   const accessStatus = payload.accessStatus || "OPEN";
   const status = payload.status || "ACTIVE";
 
+  const team = payload.team || DEFAULT_STUDENT_TEAM;
   const enrollmentsData = eligibleStudentIds.map((studentId) => ({
     studentId,
     batchId,
     accessStatus,
     status,
+    team,
   }));
 
   const createdEnrollments = await studentRepository.createBulkEnrollments({ enrollmentsData });
@@ -818,6 +1049,9 @@ async function updateStudentBatchEnrollment(idParam, batchIdParam, payload, requ
   }
 
   const updateData = {};
+  if (payload.team !== undefined && payload.team !== null && payload.team !== "") {
+    updateData.team = payload.team;
+  }
   if (payload.accessStatus !== undefined) {
     updateData.accessStatus = payload.accessStatus;
   }
@@ -1202,6 +1436,9 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
       description: course.description || "",
       durationWeeks: course.durationWeeks || 0,
       price: course.price ? Number(course.price) : 0,
+      isFree: Boolean(course.isFree),
+      coverImageKey: course.coverImageKey || null,
+      physicalVenue: course.physicalVenue || null,
       batchId: batch.batchId,
       batchName: batch.batchName || "Standard Batch",
       batchType: batch.batchType || "CORE_THEORY",
@@ -1405,7 +1642,7 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
     recentResults.push({
       id: `exam-${attempt.attemptId}`,
       type: "EXAM",
-      title: exam.title || "Exam Assessment",
+      title: exam.title || "Exam",
       courseName: exam.batch?.course?.courseName || "Medical Course",
       score: attempt.score,
       totalMarks: exam.totalMarks,
@@ -1527,6 +1764,8 @@ module.exports = {
   getStudentById,
   updateStudent,
   deleteStudent,
+  bulkDeleteStudents,
+  bulkUpdateStudentStatus,
   assignStudentToBatch,
   bulkAssignStudentsToBatch,
   getStudentBatches,
