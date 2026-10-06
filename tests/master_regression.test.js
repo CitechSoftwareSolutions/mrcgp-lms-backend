@@ -168,9 +168,13 @@ async function runMasterRegressionTests() {
         body: JSON.stringify({ email: `   ${adminUser.email.toUpperCase()}   `, password: "MasterPass2026!" }),
       });
       const data = await res.json();
-      if (res.status !== 200 || !data.data?.accessToken) {
+      if (res.status !== 200 || !data.data?.accessToken || !data.data?.refreshToken) {
         throw new Error(`Failed to login with padded uppercase email, got ${res.status}`);
       }
+      // This login supersedes the one above under single-active-session
+      // enforcement (currentSessionId), invalidating its refresh token - keep
+      // authRefreshToken pointed at whichever login happened most recently.
+      authRefreshToken = data.data.refreshToken;
     });
 
     await test("AUTH", "POST /api/auth/login rejects wrong password with 401 Unauthorized", async () => {
