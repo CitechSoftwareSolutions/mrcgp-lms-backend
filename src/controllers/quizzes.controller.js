@@ -270,15 +270,31 @@ async function createQuiz(req, res) {
     const finalTotalMarks = Number(total_marks) > 0 ? Number(total_marks) : (calculatedTotalMarks || 10);
     const finalPassMarks = Number(pass_marks) > 0 ? Number(pass_marks) : Math.round(finalTotalMarks * 0.5);
 
+    const validExamTypes = ["MOCK", "QUIZ", "MIDTERM", "FINAL"];
+    let finalExamType = "QUIZ";
+    if (req.body.exam_type && validExamTypes.includes(String(req.body.exam_type).toUpperCase())) {
+      finalExamType = String(req.body.exam_type).toUpperCase();
+    } else if (title && title.toLowerCase().includes("mock")) {
+      finalExamType = "MOCK";
+    }
+
+    const examPrice =
+      req.body.price !== undefined && req.body.price !== null && req.body.price !== ""
+        ? Number(req.body.price)
+        : null;
+    const currencyCode = req.body.currency_code || "LKR";
+
     const newQuiz = await prisma.exam.create({
       data: {
         batchId: Number(batch_id),
         moduleId: module_id ? Number(module_id) : null,
         title: title.trim(),
-        examType: "QUIZ",
+        examType: finalExamType,
         category: category || "modular",
         totalMarks: finalTotalMarks,
         passMarks: finalPassMarks,
+        price: examPrice,
+        currencyCode: currencyCode,
         durationMins: Number(duration_mins) || 60,
         startAt: new Date(start_at),
         endAt: new Date(end_at),

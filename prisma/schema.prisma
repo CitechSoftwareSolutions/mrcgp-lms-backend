@@ -614,6 +614,8 @@ model Exam {
   category      String     @default("modular") @map("category")
   totalMarks    Float      @map("total_marks")
   passMarks     Float      @map("pass_marks")
+  price         Decimal?   @map("price") @db.Decimal(10, 2)
+  currencyCode  String?    @default("LKR") @map("currency_code")
   durationMins  Int        @map("duration_mins")
   startAt       DateTime   @map("start_at")
   endAt         DateTime   @map("end_at")
