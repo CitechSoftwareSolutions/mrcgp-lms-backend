@@ -306,13 +306,14 @@ model User {
 }
 
 model Student {
-  studentId     Int       @id @default(autoincrement()) @map("student_id")
-  userId        Int       @unique @map("user_id")
-  studentCode   String    @unique @map("student_code")
-  dob           DateTime? @map("dob")
-  address       String?   @map("address")
-  guardianName  String?   @map("guardian_name")
-  guardianPhone String?   @map("guardian_phone")
+  studentId          Int       @id @default(autoincrement()) @map("student_id")
+  userId             Int       @unique @map("user_id")
+  studentCode        String    @unique @map("student_code")
+  dob                DateTime? @map("dob")
+  address            String?   @map("address")
+  guardianName       String?   @map("guardian_name")
+  guardianPhone      String?   @map("guardian_phone")
+  registrationSource String?   @default("SELF_REGISTERED") @map("registration_source")
 
   user                  User                      @relation(fields: [userId], references: [userId], onDelete: Cascade)
   enrollments           Enrollment[]

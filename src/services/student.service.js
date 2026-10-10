@@ -191,10 +191,16 @@ async function registerStudent(inputData, options = {}) {
     status: "ACTIVE",
   };
 
+  // Determine if this registration is manual admin creation or self-registration
+  const registrationSource =
+    inputData.registrationSource ||
+    (options.isAdmin ? "ADMIN_MANUAL" : "SELF_REGISTERED");
+
   const studentData = {
     studentCode: finalStudentCode,
     dob: parsedDob,
     address: normalizedAddress,
+    registrationSource,
   };
 
   let enrollmentData = null;
@@ -206,13 +212,20 @@ async function registerStudent(inputData, options = {}) {
       enrolledBatch = existingBatch;
     }
   } else if (courseId && Number(courseId) > 0) {
-    enrollmentData = {
-      courseId: Number(courseId),
-      startDate: startDate || null,
-      endDate: endDate || null,
-      enrollmentType: enrollmentType || "INDIVIDUAL",
-      team: normalizedTeam,
-    };
+    const existingCourse = await prisma.course.findUnique({
+      where: { courseId: Number(courseId) },
+    });
+    if (existingCourse) {
+      enrollmentData = {
+        courseId: Number(courseId),
+        startDate: startDate || null,
+        endDate: endDate || null,
+        enrollmentType: enrollmentType || "INDIVIDUAL",
+        team: normalizedTeam,
+      };
+    } else {
+      console.warn(`[StudentService] Course with ID ${courseId} not found in database. Creating student without course batch.`);
+    }
   }
 
   // 10b. The payment plan chosen on the form. It is checked here, before anything is
@@ -309,6 +322,7 @@ async function registerStudent(inputData, options = {}) {
       studentCode: student.studentCode,
       dob: student.dob,
       address: student.address,
+      registrationSource: student.registrationSource,
     },
     accessToken,
     emailDelivery,
@@ -328,6 +342,7 @@ async function getStudents(queryParams = {}) {
     batchId,
     excludeBatchId,
     courseId,
+    registrationSource,
     page = 1,
     limit = 10,
     sortBy = "createdAt",
@@ -412,6 +427,11 @@ async function getStudents(queryParams = {}) {
         },
       },
     };
+  }
+
+  // Registration source filter (SELF_REGISTERED vs ADMIN_MANUAL)
+  if (registrationSource && typeof registrationSource === "string" && registrationSource.trim().length > 0) {
+    where.registrationSource = registrationSource.trim().toUpperCase();
   }
 
   // 3. Build sorting
