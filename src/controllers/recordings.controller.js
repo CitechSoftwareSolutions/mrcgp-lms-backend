@@ -1,6 +1,7 @@
 const prisma = require("../config/db");
 const { parseVimeoVideoId } = require("../utils/vimeo");
 const { BadRequestError, NotFoundError } = require("../utils/errors");
+const storageService = require("../services/storage.service");
 
 const INVALID_VIMEO_MESSAGE =
   "That is not a valid Vimeo link. Paste the video's link from Vimeo, e.g. https://vimeo.com/123456789";
@@ -36,6 +37,9 @@ function formatRecording(m) {
     title: m.title,
     description: m.description,
     file_url: m.fileUrl,
+    file_name: m.fileName || null,
+    file_size_bytes: m.fileSizeBytes || null,
+    mime_type: m.mimeType || null,
     vimeo_video_id: m.vimeoVideoId,
     thumbnail_url: m.thumbnailUrl,
     duration_secs: m.durationSecs,
@@ -46,12 +50,12 @@ function formatRecording(m) {
     status: m.status,
     uploaded_at: m.uploadedAt,
     module_id: m.moduleId,
-    module_name: m.module.moduleName,
-    course_id: m.module.courseId,
-    course_name: m.module.course.courseName,
+    module_name: m.module?.moduleName,
+    course_id: m.module?.courseId,
+    course_name: m.module?.course?.courseName,
     batch_id: m.batchId,
-    batch_name: m.batch.batchName,
-    uploaded_by_name: m.uploader.fullName,
+    batch_name: m.batch?.batchName,
+    uploaded_by_name: m.uploader?.fullName,
   };
 }
 
@@ -197,7 +201,23 @@ async function getRecordingById(req, res) {
       return res.status(404).json({ success: false, message: "Recording not found" });
     }
 
-    return res.json({ success: true, data: formatRecording(material) });
+    const formatted = formatRecording(material);
+    if (material.fileUrl) {
+      const key = storageService.extractKeyFromUrl(material.fileUrl);
+      if (key) {
+        try {
+          formatted.file_url = await storageService.getSignedDownloadUrl({
+            key,
+            inline: true,
+            expiresIn: 7200, // 2 hours valid preview URL
+          });
+        } catch (e) {
+          console.warn("Could not generate signed playback URL for recording:", e.message);
+        }
+      }
+    }
+
+    return res.json({ success: true, data: formatted });
   } catch (error) {
     return handleError(res, error, "getRecordingById", "Failed to fetch recording");
   }
@@ -205,7 +225,8 @@ async function getRecordingById(req, res) {
 
 /**
  * POST /api/recordings
- * Create a recording. The video is a Vimeo link (only its ID is kept); the uploader is the signed-in admin.
+ * Create a recording. Supports video file upload directly to Cloudflare R2 (up to 250MB)
+ * OR a Vimeo link.
  */
 async function createRecording(req, res) {
   try {
@@ -223,9 +244,36 @@ async function createRecording(req, res) {
 
     if (isBlank(title)) throw new BadRequestError("Title is required");
 
-    if (isBlank(vimeo_video_id)) throw new BadRequestError("A Vimeo link is required for the recording");
-    const vimeoVideoId = parseVimeoVideoId(vimeo_video_id);
-    if (!vimeoVideoId) throw new BadRequestError(INVALID_VIMEO_MESSAGE);
+    let fileUrl = null;
+    let fileName = null;
+    let fileSizeBytes = null;
+    let mimeType = null;
+    let vimeoVideoId = null;
+
+    if (req.file) {
+      // Validate file size (max 250MB)
+      if (req.file.size > 250 * 1024 * 1024) {
+        throw new BadRequestError("Video file size exceeds the 250MB limit. Each video must be 250MB or less.");
+      }
+
+      // Upload directly to Cloudflare R2
+      const uploadResult = await storageService.uploadFile({
+        buffer: req.file.buffer,
+        originalname: req.file.originalname,
+        mimetype: req.file.mimetype || "video/mp4",
+        folder: "recordings",
+      });
+
+      fileUrl = uploadResult.fileUrl;
+      fileName = req.file.originalname;
+      fileSizeBytes = req.file.size;
+      mimeType = req.file.mimetype;
+    } else if (!isBlank(vimeo_video_id)) {
+      vimeoVideoId = parseVimeoVideoId(vimeo_video_id);
+      if (!vimeoVideoId) throw new BadRequestError(INVALID_VIMEO_MESSAGE);
+    } else {
+      throw new BadRequestError("Please upload a video file (up to 250MB) or provide a Vimeo link");
+    }
 
     const batchId = positiveInt(batch_id);
     const moduleId = positiveInt(module_id);
@@ -240,6 +288,10 @@ async function createRecording(req, res) {
         batchId,
         moduleId,
         materialType: "VIDEO",
+        fileUrl,
+        fileName,
+        fileSizeBytes,
+        mimeType,
         vimeoVideoId,
         thumbnailUrl: isBlank(thumbnail_url) ? null : parseThumbnail(thumbnail_url),
         durationSecs: isBlank(duration_secs) ? null : parseDuration(duration_secs),
@@ -264,7 +316,7 @@ async function createRecording(req, res) {
 
 /**
  * PUT /api/recordings/:id
- * Update an existing recording (only the fields that are sent change)
+ * Update an existing recording (supports uploading a replacement video file or updating Vimeo link)
  */
 async function updateRecording(req, res) {
   try {
@@ -309,14 +361,51 @@ async function updateRecording(req, res) {
       data.moduleId = moduleId;
     }
 
-    if (vimeo_video_id !== undefined) {
+    if (req.file) {
+      // Validate file size (max 250MB)
+      if (req.file.size > 250 * 1024 * 1024) {
+        throw new BadRequestError("Video file size exceeds the 250MB limit. Each video must be 250MB or less.");
+      }
+
+      // Delete old file from R2 if present
+      if (existing.fileUrl) {
+        const oldKey = storageService.extractKeyFromUrl(existing.fileUrl);
+        if (oldKey) {
+          await storageService.deleteFile(oldKey);
+        }
+      }
+
+      const uploadResult = await storageService.uploadFile({
+        buffer: req.file.buffer,
+        originalname: req.file.originalname,
+        mimetype: req.file.mimetype || "video/mp4",
+        folder: "recordings",
+      });
+
+      data.fileUrl = uploadResult.fileUrl;
+      data.fileName = req.file.originalname;
+      data.fileSizeBytes = req.file.size;
+      data.mimeType = req.file.mimetype;
+      data.vimeoVideoId = null; // video file replaces any Vimeo link
+    } else if (vimeo_video_id !== undefined && !isBlank(vimeo_video_id)) {
       const vimeoVideoId = parseVimeoVideoId(vimeo_video_id);
       if (!vimeoVideoId) {
-        throw new BadRequestError(isBlank(vimeo_video_id) ? "A Vimeo link is required for the recording" : INVALID_VIMEO_MESSAGE);
+        throw new BadRequestError(INVALID_VIMEO_MESSAGE);
+      }
+      // Delete old file from R2 if present
+      if (existing.fileUrl) {
+        const oldKey = storageService.extractKeyFromUrl(existing.fileUrl);
+        if (oldKey) {
+          await storageService.deleteFile(oldKey);
+        }
       }
       data.vimeoVideoId = vimeoVideoId;
-      data.fileUrl = null; // the Vimeo video replaces any file an older version of this page uploaded
+      data.fileUrl = null;
+      data.fileName = null;
+      data.fileSizeBytes = null;
+      data.mimeType = null;
     }
+
     if (thumbnail_url !== undefined) data.thumbnailUrl = parseThumbnail(thumbnail_url === "" ? null : thumbnail_url);
     if (duration_secs !== undefined) data.durationSecs = parseDuration(duration_secs);
     if (visibility !== undefined) data.visibility = parseVisibility(visibility);
@@ -350,7 +439,7 @@ async function updateRecording(req, res) {
 
 /**
  * DELETE /api/recordings/:id
- * Delete recording
+ * Delete recording and clean up stored R2 video if applicable
  */
 async function deleteRecording(req, res) {
   try {
@@ -362,6 +451,14 @@ async function deleteRecording(req, res) {
     const existing = await prisma.lectureMaterial.findFirst({ where: { materialId, materialType: "VIDEO" } });
     if (!existing) {
       return res.status(404).json({ success: false, message: "Recording not found" });
+    }
+
+    // Clean up R2 video file if exists
+    if (existing.fileUrl) {
+      const key = storageService.extractKeyFromUrl(existing.fileUrl);
+      if (key) {
+        await storageService.deleteFile(key);
+      }
     }
 
     await prisma.lectureMaterial.delete({ where: { materialId } });

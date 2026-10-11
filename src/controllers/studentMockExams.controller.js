@@ -51,8 +51,13 @@ async function resolveStudent(studentIdInput, req) {
 async function createMockExam(req, res) {
   const { course_id, exam_source, module_id, total_questions, duration_mins } = req.body;
   const courseId = Number(course_id);
-  const totalQuestions = Number(total_questions);
-  const durationMins = Number(duration_mins) || (exam_source === "final_mock" ? 180 : 60);
+  const totalQuestions = Number(total_questions) || 10;
+  const durationMins =
+    duration_mins !== undefined && duration_mins !== null && !isNaN(Number(duration_mins))
+      ? Number(duration_mins)
+      : exam_source === "final_mock"
+      ? 180
+      : 60;
 
   try {
     const student = await resolveStudent(req.params.student_id, req);
@@ -83,14 +88,7 @@ async function createMockExam(req, res) {
           },
         });
       }
-
-      if (finalMockAccess.attemptsUsed >= finalMockAccess.maxAttempts && !finalMockAccess.isEligible) {
-        return res.status(403).json({
-          success: false,
-          data: null,
-          message: "You've used all 3 final mock attempts. Ask your admin to reset your attempts.",
-        });
-      }
+      // Students can attempt the Final Mock Exam infinitely for practice
     }
 
     // 2. Determine questionTypes server-side
@@ -350,7 +348,8 @@ async function submitMockExamAttempt(req, res) {
         },
       });
 
-      attemptsRemaining = Math.max(updatedAccess.maxAttempts - updatedAccess.attemptsUsed, 0);
+      // Final mock attempts are infinite; keep track of attemptsUsed and eligibility
+      attemptsRemaining = null;
       isEligible = updatedAccess.isEligible;
     }
 
@@ -489,8 +488,9 @@ async function getFinalMockStatus(req, res) {
       success: true,
       data: {
         attempts_used: access ? access.attemptsUsed : 0,
-        max_attempts: access ? access.maxAttempts : 3,
-        attempts_remaining: access ? Math.max(access.maxAttempts - access.attemptsUsed, 0) : 3,
+        max_attempts: null,
+        attempts_remaining: null,
+        is_unlimited: true,
         is_eligible: access ? access.isEligible : false,
         cutoff_marks: cutoff ? cutoff.cutoffMarks : 70,
         last_reset_at: access ? access.lastResetAt : null,

@@ -1,5 +1,6 @@
 const express = require("express");
 const freeCourseController = require("../controllers/freeCourse.controller");
+const mockExamController = require("../controllers/mockExam.controller");
 
 // Routes reachable WITHOUT signing in. Everything here must return only data an
 // anonymous visitor may see.
@@ -13,5 +14,28 @@ router.get("/free-courses/:courseId", freeCourseController.getPublicFreeCourse);
 
 // GET /api/public/courses/:courseId/cover - redirects to the course's cover image
 router.get("/courses/:courseId/cover", freeCourseController.redirectToCover);
+
+// GET /api/public/mock-exams - published upcoming mock exams with available slots
+router.get("/mock-exams", mockExamController.listPublicExams);
+
+// GET /api/public/mock-exams/:mockExamId - one published mock exam
+router.get("/mock-exams/:mockExamId", mockExamController.getPublicExam);
+
+// GET /api/public/mock-exams/:mockExamId/poster - redirects to the exam's poster image
+router.get("/mock-exams/:mockExamId/poster", mockExamController.redirectToPoster);
+
+// POST /api/public/mock-exams/:mockExamId/bookings - the website's registration form
+router.post("/mock-exams/:mockExamId/bookings", mockExamController.createPublicBooking);
+
+// The booking reference is an unguessable UUID; it is the only key a website
+// visitor holds for their booking.
+// GET /api/public/mock-exam-bookings/:reference
+router.get("/mock-exam-bookings/:reference", mockExamController.getPublicBooking);
+
+// POST /api/public/mock-exam-bookings/:reference/checkout - start payment ({ returnUrl })
+router.post("/mock-exam-bookings/:reference/checkout", mockExamController.startPublicCheckout);
+
+// POST /api/public/mock-exam-bookings/:reference/verify - confirm payment after returning
+router.post("/mock-exam-bookings/:reference/verify", mockExamController.verifyPublicBooking);
 
 module.exports = router;

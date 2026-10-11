@@ -145,7 +145,7 @@ function extractKeyFromUrl(fileUrl) {
     }
   }
 
-  const match = fileUrl.match(/(materials\/[^?#]+)/);
+  const match = fileUrl.match(/((?:materials|recordings|covers|slips|announcements)\/[^?#]+)/);
   if (match) {
     return match[1];
   }

@@ -261,6 +261,25 @@ enum FeedbackType {
   GENERAL
 }
 
+// Physical mock exams that candidates book a seat for (website or LMS). They
+// are not tied to the question bank or to quizzes.
+enum MockExamStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+enum MockExamBookingStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+enum MockExamBookingSource {
+  WEBSITE
+  LMS
+}
+
 enum FeedbackStatus {
   PENDING
   REVIEWED
@@ -301,6 +320,7 @@ model User {
   finalMockResets        FinalMockAccess[]         @relation("FinalMockResets")
   reviewedSlips          PaymentSlip[]             @relation("SlipReviewer")
   reviewedFeedback       StudentFeedback[]         @relation("ReviewedFeedback")
+  createdMockExams       MockExam[]                @relation("CreatedMockExams")
 
   @@map("users")
 }
@@ -328,6 +348,7 @@ model Student {
   mockExams             StudentMockExam[]
   finalMockAccess       FinalMockAccess[]
   feedbacks             StudentFeedback[]
+  mockExamBookings      MockExamBooking[]
 
   @@map("students")
 }
@@ -615,6 +636,8 @@ model Exam {
   category      String     @default("modular") @map("category")
   totalMarks    Float      @map("total_marks")
   passMarks     Float      @map("pass_marks")
+  price         Decimal?   @map("price") @db.Decimal(10, 2)
+  currencyCode  String?    @default("LKR") @map("currency_code")
   durationMins  Int        @map("duration_mins")
   startAt       DateTime   @map("start_at")
   endAt         DateTime   @map("end_at")
@@ -1178,4 +1201,65 @@ model StudentFeedback {
   @@index([feedbackType])
   @@index([status])
   @@map("student_feedback")
+}
+
+/// A physical mock exam candidates book a seat for. Seats are numbered 1..totalSlots
+/// and handed out in payment order.
+model MockExam {
+  mockExamId     Int            @id @default(autoincrement()) @map("mock_exam_id")
+  title          String         @map("title")
+  description    String?        @map("description")
+  /// Date and start time of the exam (stored in UTC)
+  examDate       DateTime       @map("exam_date")
+  venue          String         @map("venue")
+  price          Decimal        @map("price") @db.Decimal(10, 2)
+  currencyCode   String         @default("LKR") @map("currency_code") @db.VarChar(3)
+  totalSlots     Int            @map("total_slots")
+  status         MockExamStatus @default(DRAFT) @map("status")
+  /// R2 object key of the poster; served through GET /api/public/mock-exams/:mockExamId/poster
+  posterImageKey String?        @map("poster_image_key")
+  createdBy      Int            @map("created_by")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  creator  User              @relation("CreatedMockExams", fields: [createdBy], references: [userId], onDelete: Restrict)
+  bookings MockExamBooking[]
+
+  @@index([status, examDate])
+  @@map("mock_exams")
+}
+
+/// One candidate's booking for a mock exam. It holds no seat until payment is
+/// verified: then it becomes PAID and receives the next slot number.
+model MockExamBooking {
+  bookingId    Int                   @id @default(autoincrement()) @map("booking_id")
+  /// Unguessable id handed to the candidate's browser; public endpoints look bookings up by it
+  reference    String                @unique @default(uuid()) @map("reference")
+  mockExamId   Int                   @map("mock_exam_id")
+  /// Set when the booking was made from the LMS student portal
+  studentId    Int?                  @map("student_id")
+  source       MockExamBookingSource @map("source")
+  firstName    String                @map("first_name")
+  lastName     String?               @map("last_name")
+  email        String                @map("email")
+  phone        String?               @map("phone")
+  /// Price at the time of booking, so a later price change never alters it
+  amount       Decimal               @map("amount") @db.Decimal(10, 2)
+  currencyCode String                @map("currency_code") @db.VarChar(3)
+  status       MockExamBookingStatus @default(PENDING) @map("status")
+  /// The latest payment gateway order started for this booking
+  orderId      String?               @unique @map("order_id")
+  slotNumber   Int?                  @map("slot_number")
+  paidAt       DateTime?             @map("paid_at")
+  emailSentAt  DateTime?             @map("email_sent_at")
+  createdAt    DateTime              @default(now()) @map("created_at")
+  updatedAt    DateTime              @updatedAt @map("updated_at")
+
+  mockExam MockExam @relation(fields: [mockExamId], references: [mockExamId], onDelete: Restrict)
+  student  Student? @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+
+  @@unique([mockExamId, slotNumber])
+  @@index([mockExamId, status])
+  @@index([studentId])
+  @@map("mock_exam_bookings")
 }
