@@ -117,6 +117,7 @@ jobs:
           npm run test:student-materials
           npm run test:courses
           npm run test:material-teams
+          npm run test:mock-exams
 
       # test:materials:db (real Cloudflare R2) and test:vimeo (live Vimeo API)
       # are intentionally not run here - they touch real third-party services
