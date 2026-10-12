@@ -185,7 +185,7 @@ class EmailService {
                 <tr>
                   <td>
                     <p style="margin: 0; color: #475569; font-size: 12px; line-height: 1.5;">
-                      <strong>Security Tip:</strong> Please keep these credentials confidential. You will be able to update your password in your student account settings at any time.
+                      <strong>First-Time Sign-In:</strong> When you click the sign-in button above, you will be prompted to set your own permanent private password before accessing your student dashboard.
                     </p>
                   </td>
                 </tr>
