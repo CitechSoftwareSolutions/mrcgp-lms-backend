@@ -17,6 +17,7 @@
     "test:materials:db": "node tests/materials.integration.test.js",
     "test:courses": "node tests/course_formats_free_cover.test.js",
     "test:public-courses": "node tests/public_course_catalogue.test.js",
+    "test:course-pricing": "node tests/course_pricing.test.js",
     "test:material-teams": "node tests/material_teams.test.js",
     "test:mock-exams": "node tests/mock_exam_bookings.test.js",
     "seed:admin": "node scripts/seed_admin.js",
