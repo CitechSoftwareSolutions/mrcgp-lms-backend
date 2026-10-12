@@ -1,10 +1,17 @@
 const express = require("express");
 const freeCourseController = require("../controllers/freeCourse.controller");
 const mockExamController = require("../controllers/mockExam.controller");
+const publicCourseController = require("../controllers/publicCourse.controller");
 
 // Routes reachable WITHOUT signing in. Everything here must return only data an
 // anonymous visitor may see.
 const router = express.Router();
+
+// GET /api/public/courses - every active course, paid and free (public catalogue)
+router.get("/courses", publicCourseController.listPublicCourses);
+
+// GET /api/public/courses/:courseId - one active course
+router.get("/courses/:courseId", publicCourseController.getPublicCourse);
 
 // GET /api/public/free-courses - every active free course
 router.get("/free-courses", freeCourseController.listPublicFreeCourses);

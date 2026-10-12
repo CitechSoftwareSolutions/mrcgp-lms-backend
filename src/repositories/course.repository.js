@@ -532,6 +532,52 @@ async function getPublicFreeCourses({ courseId } = {}) {
   });
 }
 
+/**
+ * Active courses, paid and free, as listed on the public course catalogue that
+ * partner sites read. Selects marketing fields only: no batches, sessions,
+ * live links, enrollments or payment records.
+ *
+ * @param {object} [options]
+ * @param {number} [options.courseId] limit to one course
+ * @returns {Promise<Array<object>>}
+ */
+async function getPublicCatalogueCourses({ courseId } = {}) {
+  return await prisma.course.findMany({
+    where: {
+      status: "ACTIVE",
+      ...(courseId !== undefined && { courseId: Number(courseId) }),
+    },
+    orderBy: { createdAt: "desc" },
+    select: {
+      courseId: true,
+      courseName: true,
+      description: true,
+      durationWeeks: true,
+      currencyCode: true,
+      isFree: true,
+      coverImageKey: true,
+      createdAt: true,
+      modules: {
+        where: { status: "ACTIVE" },
+        orderBy: { moduleOrder: "asc" },
+        select: {
+          moduleName: true,
+          moduleOrder: true,
+        },
+      },
+      deliveryOptions: {
+        where: { isActive: true },
+        orderBy: [{ format: "asc" }, { mode: "asc" }],
+        select: {
+          format: true,
+          mode: true,
+          price: true,
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   createCourse,
   createCourseWithRelations,
@@ -549,4 +595,5 @@ module.exports = {
   getCourseSharingInfo,
   setCourseCoverKey,
   getPublicFreeCourses,
+  getPublicCatalogueCourses,
 };
