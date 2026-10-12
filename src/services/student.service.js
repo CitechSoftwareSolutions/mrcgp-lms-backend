@@ -191,10 +191,16 @@ async function registerStudent(inputData, options = {}) {
     status: "ACTIVE",
   };
 
+  // Determine if this registration is manual admin creation or self-registration
+  const registrationSource =
+    inputData.registrationSource ||
+    (options.isAdmin ? "ADMIN_MANUAL" : "SELF_REGISTERED");
+
   const studentData = {
     studentCode: finalStudentCode,
     dob: parsedDob,
     address: normalizedAddress,
+    registrationSource,
   };
 
   let enrollmentData = null;
@@ -206,13 +212,20 @@ async function registerStudent(inputData, options = {}) {
       enrolledBatch = existingBatch;
     }
   } else if (courseId && Number(courseId) > 0) {
-    enrollmentData = {
-      courseId: Number(courseId),
-      startDate: startDate || null,
-      endDate: endDate || null,
-      enrollmentType: enrollmentType || "INDIVIDUAL",
-      team: normalizedTeam,
-    };
+    const existingCourse = await prisma.course.findUnique({
+      where: { courseId: Number(courseId) },
+    });
+    if (existingCourse) {
+      enrollmentData = {
+        courseId: Number(courseId),
+        startDate: startDate || null,
+        endDate: endDate || null,
+        enrollmentType: enrollmentType || "INDIVIDUAL",
+        team: normalizedTeam,
+      };
+    } else {
+      console.warn(`[StudentService] Course with ID ${courseId} not found in database. Creating student without course batch.`);
+    }
   }
 
   // 10b. The payment plan chosen on the form. It is checked here, before anything is
@@ -279,18 +292,22 @@ async function registerStudent(inputData, options = {}) {
   const accessToken = createToken(tokenPayload);
 
   // 13. Dispatch welcome onboarding email with login credentials
+  // For ADMIN_MANUAL additions, dispatch immediately.
+  // For SELF_REGISTERED candidates, the email is dispatched once payment is confirmed.
   let emailDelivery = { sent: false };
-  try {
-    emailDelivery = await emailService.sendStudentWelcomeEmail({
-      to: user.email,
-      fullName: user.fullName,
-      studentCode: student.studentCode,
-      initialPassword: password,
-      courseName: enrollment?.batch?.course?.courseName || undefined,
-      batchName: enrollment?.batch?.batchName || undefined,
-    });
-  } catch (emailErr) {
-    console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
+  if (registrationSource !== "SELF_REGISTERED") {
+    try {
+      emailDelivery = await emailService.sendStudentWelcomeEmail({
+        to: user.email,
+        fullName: user.fullName,
+        studentCode: student.studentCode,
+        initialPassword: password,
+        courseName: enrollment?.batch?.course?.courseName || undefined,
+        batchName: enrollment?.batch?.batchName || undefined,
+      });
+    } catch (emailErr) {
+      console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
+    }
   }
 
   // 14. Return sanitized response
@@ -309,6 +326,7 @@ async function registerStudent(inputData, options = {}) {
       studentCode: student.studentCode,
       dob: student.dob,
       address: student.address,
+      registrationSource: student.registrationSource,
     },
     accessToken,
     emailDelivery,
@@ -328,6 +346,7 @@ async function getStudents(queryParams = {}) {
     batchId,
     excludeBatchId,
     courseId,
+    registrationSource,
     page = 1,
     limit = 10,
     sortBy = "createdAt",
@@ -412,6 +431,11 @@ async function getStudents(queryParams = {}) {
         },
       },
     };
+  }
+
+  // Registration source filter (SELF_REGISTERED vs ADMIN_MANUAL)
+  if (registrationSource && typeof registrationSource === "string" && registrationSource.trim().length > 0) {
+    where.registrationSource = registrationSource.trim().toUpperCase();
   }
 
   // 3. Build sorting
@@ -1569,7 +1593,8 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
     });
   });
 
-  const remainingAmount = Math.max(0, totalCourseAmount - totalPaidAmount);
+  const isSelfRegistered = student.registrationSource === "SELF_REGISTERED";
+  const remainingAmount = isSelfRegistered ? 0 : Math.max(0, totalCourseAmount - totalPaidAmount);
 
   // Find next unpaid installment
   allInstallments.sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
@@ -1579,7 +1604,11 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
   let paymentAlert = null;
   let overallPaymentStatus = "PAID";
 
-  if (pendingInstallments.length > 0) {
+  if (isSelfRegistered) {
+    overallPaymentStatus = "PAID";
+    nextInstallment = null;
+    paymentAlert = null;
+  } else if (pendingInstallments.length > 0) {
     const nextInst = pendingInstallments[0];
     const dueDateObj = new Date(nextInst.dueDate);
     const isOverdue = nextInst.status === "OVERDUE" || dueDateObj < now;
@@ -1692,6 +1721,7 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
       address: student.address,
       dob: student.dob,
       status: student.user?.status || "ACTIVE",
+      registrationSource: student.registrationSource || "ADMIN_MANUAL",
     },
     summaryMetrics: {
       enrolledCoursesCount: courses.length,
@@ -1757,8 +1787,86 @@ async function markAllNotificationsRead(requestingUser) {
   return { success: true, message: "All notifications marked as read" };
 }
 
+/**
+ * Completes payment onboarding for a self-registered student:
+ * Sets/resets their temporary password, ensures their student profile is active,
+ * and dispatches their official student credentials onboarding email.
+ * @param {{ email: string, fullName?: string, courseName?: string, phone?: string, orderId?: string }} data
+ */
+async function completeSelfRegistrationPayment({ email, fullName, courseName, phone, orderId }) {
+  if (!email || !EMAIL_REGEX.test(email.trim())) {
+    const error = new Error("Valid email is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+
+  // Check if student ALREADY exists in the LMS database
+  const existingUser = await studentRepository.findUserByEmail(normalizedEmail);
+  if (existingUser) {
+    // If student already exists: DO NOT send any email, DO NOT alter their credentials.
+    // Inform that account already exists.
+    return {
+      success: true,
+      alreadyExists: true,
+      message: "An account with this email address already exists. No credentials email was sent.",
+      student: {
+        userId: existingUser.userId,
+        email: existingUser.email,
+        fullName: existingUser.fullName,
+      },
+    };
+  }
+
+  // Brand-new student: generate unique sequential Student ID and temporary password
+  const tempPassword = `Mrcgp@${Math.floor(1000 + Math.random() * 9000)}!`;
+  const passwordHash = await bcrypt.hash(tempPassword, BCRYPT_SALT_ROUNDS);
+  const studentCode = await generateStudentCode();
+
+  const created = await studentRepository.createStudentWithUser({
+    userData: {
+      fullName: fullName || "Student",
+      email: normalizedEmail,
+      phone: phone || null,
+      passwordHash,
+      role: "STUDENT",
+      status: "ACTIVE",
+    },
+    studentData: {
+      studentCode,
+      registrationSource: "SELF_REGISTERED",
+    },
+    enrollmentData: null,
+    paymentData: null,
+  });
+
+  // Dispatch official welcome onboarding email ONLY for the new student
+  let emailDelivery = { sent: false };
+  try {
+    emailDelivery = await emailService.sendStudentWelcomeEmail({
+      to: normalizedEmail,
+      fullName: created.user.fullName || fullName || "Student",
+      studentCode,
+      initialPassword: tempPassword,
+      courseName: courseName || "MRCGP Exam Preparation Course",
+    });
+  } catch (emailErr) {
+    console.error("[StudentService] Error triggering student credentials email:", emailErr.message);
+  }
+
+  return {
+    success: true,
+    alreadyExists: false,
+    email: normalizedEmail,
+    studentCode,
+    emailDelivery,
+  };
+}
+
 module.exports = {
   registerStudent,
+  completeSelfRegistrationPayment,
   generateStudentCode,
   getStudents,
   getStudentById,
