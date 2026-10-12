@@ -321,6 +321,7 @@ model User {
   reviewedSlips          PaymentSlip[]             @relation("SlipReviewer")
   reviewedFeedback       StudentFeedback[]         @relation("ReviewedFeedback")
   createdMockExams       MockExam[]                @relation("CreatedMockExams")
+  createdCourseOffers    CourseOffer[]             @relation("CreatedCourseOffers")
 
   @@map("users")
 }
@@ -380,6 +381,9 @@ model Course {
   /// Where the physical classes are held; only set while the course offers a PHYSICAL format.
   /// Changing it notifies the course's enrolled students.
   physicalVenue String?      @map("physical_venue")
+  /// Highlighted on the public website; featuredAt orders the highlighted courses (newest first)
+  isFeatured    Boolean      @default(false) @map("is_featured")
+  featuredAt    DateTime?    @map("featured_at")
   createdAt     DateTime     @default(now()) @map("created_at")
 
   batches             Batch[]
@@ -395,7 +399,9 @@ model Course {
   deliveryOptions     CourseDeliveryOption[]
   paymentOptions      CoursePaymentOption[]
   feedbacks           StudentFeedback[]
+  offers              CourseOffer[]
 
+  @@index([isFeatured, featuredAt])
   @@map("courses")
 }
 
@@ -448,8 +454,20 @@ model Enrollment {
   /// Enrollments made before teams existed were online group students, hence the default
   team         StudentTeam      @default(ONLINE_GROUP) @map("team")
 
+  /// Price snapshot taken at registration. Null on enrollments made before offers existed;
+  /// those keep billing from Course.price.
+  /// listPrice  - the course's main price for this team
+  /// offerPrice - the limited-time offer price, when an offer was running at registration
+  /// The offer price applies while the offer is still running, or for good once priceLockedAt
+  /// is set (the first payment was started before the offer ended). Otherwise listPrice applies.
+  listPrice     Decimal?  @map("list_price") @db.Decimal(10, 2)
+  offerPrice    Decimal?  @map("offer_price") @db.Decimal(10, 2)
+  courseOfferId Int?      @map("course_offer_id")
+  priceLockedAt DateTime? @map("price_locked_at")
+
   student             Student              @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
   batch               Batch                @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  courseOffer         CourseOffer?         @relation(fields: [courseOfferId], references: [offerId], onDelete: SetNull)
   payments            Payment[]
   paymentInstallments PaymentInstallment[]
 
@@ -1130,6 +1148,47 @@ model CourseDeliveryOption {
 
   @@unique([courseId, format, mode])
   @@map("course_delivery_options")
+}
+
+/// A limited-time offer on a course. It is running while not cancelled and
+/// startsAt <= now < endsAt, so nothing has to switch it on or off.
+/// A course has at most one offer running or scheduled at a time (checked in the service).
+/// Offers are kept after they end so enrollments can still point at the offer they used.
+model CourseOffer {
+  offerId     Int       @id @default(autoincrement()) @map("offer_id")
+  courseId    Int       @map("course_id")
+  /// Optional public name, e.g. "Early Bird"
+  label       String?   @map("label") @db.VarChar(60)
+  startsAt    DateTime  @map("starts_at")
+  endsAt      DateTime  @map("ends_at")
+  /// Set when an admin ends the offer early
+  cancelledAt DateTime? @map("cancelled_at")
+  createdBy   Int?      @map("created_by")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  course      Course             @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  creator     User?              @relation("CreatedCourseOffers", fields: [createdBy], references: [userId], onDelete: SetNull)
+  prices      CourseOfferPrice[]
+  enrollments Enrollment[]
+
+  @@index([courseId, startsAt, endsAt])
+  @@map("course_offers")
+}
+
+/// The offer price for one format x mode of the course. Keyed by format and mode rather
+/// than deliveryOptionId because a course update re-creates its delivery option rows.
+model CourseOfferPrice {
+  offerPriceId Int          @id @default(autoincrement()) @map("offer_price_id")
+  offerId      Int          @map("offer_id")
+  format       CourseFormat @map("format")
+  mode         DeliveryMode @map("mode")
+  offerPrice   Decimal      @map("offer_price") @db.Decimal(10, 2)
+
+  offer CourseOffer @relation(fields: [offerId], references: [offerId], onDelete: Cascade)
+
+  @@unique([offerId, format, mode])
+  @@map("course_offer_prices")
 }
 
 model CoursePaymentOption {
