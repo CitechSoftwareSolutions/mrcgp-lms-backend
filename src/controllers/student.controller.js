@@ -53,6 +53,60 @@ async function registerStudent(req, res, next) {
 }
 
 /**
+ * Controller to complete payment credentials onboarding for a self-registered student
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function completePaymentCredentials(req, res, next) {
+  try {
+    const data = await studentService.completeSelfRegistrationPayment(req.body);
+    return res.status(200).json({
+      success: true,
+      message: "Student payment credentials processed and email dispatched successfully",
+      data,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+    console.error("Error completing payment credentials:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while processing credentials",
+    });
+  }
+}
+
+/**
+ * Controller to check if a student email already exists
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ */
+async function checkStudentEmail(req, res, next) {
+  try {
+    const email = req.query.email || req.body?.email;
+    if (!email) {
+      return res.status(400).json({ success: false, message: "Email parameter is required" });
+    }
+    const studentRepository = require("../repositories/student.repository");
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const user = await studentRepository.findUserByEmail(normalizedEmail);
+    return res.status(200).json({
+      success: true,
+      exists: !!user,
+      message: user ? "An account with this email address already exists" : "Email is available",
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * Controller to fetch next sequential student registration code
  * @param {import("express").Request} req
  * @param {import("express").Response} res
@@ -782,6 +836,8 @@ async function getPaymentAccessStatus(req, res) {
 
 module.exports = {
   registerStudent,
+  completePaymentCredentials,
+  checkStudentEmail,
   getNextStudentCode,
   getStudents,
   getStudentById,
