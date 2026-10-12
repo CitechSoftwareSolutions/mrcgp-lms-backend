@@ -43,6 +43,16 @@ for (const name of REPO_METHODS) {
 }
 repo.enrollmentScope = (scope) => Object.getPrototypeOf(repo).enrollmentScope.call(repo, scope);
 
+// Limited-time offer pricing: these enrollments carry no offer snapshot, so nothing is
+// expired or locked (the offer rules have their own suites: test:course-pricing / test:course-offers)
+const coursePriceRepo = require("../src/repositories/coursePrice.repository");
+Object.assign(coursePriceRepo, {
+  findCoursePricing: async () => null,
+  findEnrollmentPricing: async () => null,
+  lockOfferPrice: async () => false,
+  expireOfferPrice: async () => false,
+});
+
 const calls = { createPending: 0, createPendingEnrollment: 0 };
 const db = { installments: new Map(), payments: new Map(), enrollments: new Map(), nextPaymentId: 1000 };
 

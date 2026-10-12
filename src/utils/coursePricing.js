@@ -39,14 +39,27 @@ function splitTeam(team) {
   return { format, mode };
 }
 
-/** An offer is running while it is not cancelled and startsAt <= at < endsAt */
+/** When the offer actually stops: its end date, or earlier if an admin ended it */
+function offerEffectiveEnd(offer) {
+  if (!offer) return null;
+  const ends = toTime(offer.endsAt);
+  const cancelled = toTime(offer.cancelledAt);
+  if (ends === null) return null;
+  return new Date(cancelled !== null && cancelled < ends ? cancelled : ends);
+}
+
+/**
+ * An offer is running at `at` when startsAt <= at < its effective end.
+ * An offer an admin ended early still counts as running for moments before it was ended,
+ * so a payment started just before that keeps the offer price.
+ */
 function isOfferRunning(offer, at = new Date()) {
-  if (!offer || offer.cancelledAt) return false;
+  if (!offer) return false;
   const now = toTime(at);
   const starts = toTime(offer.startsAt);
-  const ends = toTime(offer.endsAt);
-  if (now === null || starts === null || ends === null) return false;
-  return starts <= now && now < ends;
+  const end = offerEffectiveEnd(offer);
+  if (now === null || starts === null || end === null) return false;
+  return starts <= now && now < end.getTime();
 }
 
 /** The course's running offer at the given moment, if any */
@@ -101,7 +114,7 @@ function quoteCoursePrice({ course, offers, team, at = new Date() }) {
     offerPrice: appliesOffer ? offerPrice : null,
     courseOfferId: appliesOffer ? offer.offerId : null,
     price: appliesOffer ? offerPrice : listPrice,
-    offerEndsAt: appliesOffer ? new Date(offer.endsAt) : null,
+    offerEndsAt: appliesOffer ? offerEffectiveEnd(offer) : null,
   };
 }
 
@@ -125,7 +138,7 @@ function enrollmentPriceDue({ enrollment, coursePrice, at = new Date() }) {
 
   if (offerPrice !== null) {
     const offer = enrollment.courseOffer || null;
-    const offerEndsAt = offer ? new Date(offer.endsAt) : null;
+    const offerEndsAt = offerEffectiveEnd(offer);
     if (enrollment.priceLockedAt || isOfferRunning(offer, at)) {
       return { amount: round2(offerPrice), source: "OFFER", offerEndsAt, offerExpired: false };
     }
@@ -147,6 +160,7 @@ function shouldLockOfferPrice(enrollment, startedAt = new Date()) {
 
 module.exports = {
   splitTeam,
+  offerEffectiveEnd,
   isOfferRunning,
   findRunningOffer,
   offerPriceFor,

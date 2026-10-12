@@ -582,12 +582,14 @@ async function getPublicFreeCourses({ courseId } = {}) {
  * @returns {Promise<Array<object>>}
  */
 async function getPublicCatalogueCourses({ courseId } = {}) {
+  const now = new Date();
   return await prisma.course.findMany({
     where: {
       status: "ACTIVE",
       ...(courseId !== undefined && { courseId: Number(courseId) }),
     },
-    orderBy: { createdAt: "desc" },
+    // Featured courses first (most recently featured on top), then newest
+    orderBy: [{ isFeatured: "desc" }, { featuredAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
     select: {
       courseId: true,
       courseName: true,
@@ -595,8 +597,22 @@ async function getPublicCatalogueCourses({ courseId } = {}) {
       durationWeeks: true,
       currencyCode: true,
       isFree: true,
+      isFeatured: true,
       coverImageKey: true,
       createdAt: true,
+      // Only the offer running right now; scheduled ones stay private until they start
+      offers: {
+        where: { cancelledAt: null, startsAt: { lte: now }, endsAt: { gt: now } },
+        take: 1,
+        select: {
+          offerId: true,
+          label: true,
+          startsAt: true,
+          endsAt: true,
+          cancelledAt: true,
+          prices: { select: { format: true, mode: true, offerPrice: true } },
+        },
+      },
       modules: {
         where: { status: "ACTIVE" },
         orderBy: { moduleOrder: "asc" },

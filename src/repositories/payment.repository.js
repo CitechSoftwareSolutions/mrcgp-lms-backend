@@ -1,6 +1,7 @@
 const prisma = require("../config/db");
 const { ConflictError } = require("../utils/errors");
 const { PAYMENT_TRANSACTION_OPTIONS } = require("../config/paymentConstants");
+const coursePriceRepository = require("./coursePrice.repository");
 
 /** Interactive transaction with timeouts that suit a remote database */
 const runTransaction = (fn) => prisma.$transaction(fn, PAYMENT_TRANSACTION_OPTIONS);
@@ -71,6 +72,11 @@ class PaymentRepository {
           discountAmount: paymentData.discountAmount !== undefined && paymentData.discountAmount !== null ? parseFloat(paymentData.discountAmount) : null,
         },
       });
+
+      // A successful payment made while the offer ran keeps the offer price for good
+      if (payment.status === "SUCCESS") {
+        await coursePriceRepository.lockOfferPrice(payment.enrollmentId, payment.paidAt, tx);
+      }
 
       let updatedInstallments = [];
 
@@ -329,6 +335,10 @@ class PaymentRepository {
         enrollmentId: true,
         studentId: true,
         status: true,
+        listPrice: true,
+        offerPrice: true,
+        priceLockedAt: true,
+        courseOffer: { select: { startsAt: true, endsAt: true, cancelledAt: true } },
         batch: {
           select: {
             batchName: true,
@@ -395,6 +405,12 @@ class PaymentRepository {
    */
   async settlePendingPayment(paymentId, outcome, now = new Date()) {
     return runTransaction(async (tx) => {
+      // A pending payment's paidAt is still the moment the student started it
+      const started = await tx.payment.findUnique({
+        where: { paymentId },
+        select: { enrollmentId: true, paidAt: true },
+      });
+
       const claimed = await tx.payment.updateMany({
         where: { paymentId, status: "PENDING" },
         data: outcome === "SUCCESS" ? { status: "SUCCESS", paidAt: now } : { status: "FAILED" },
@@ -402,6 +418,8 @@ class PaymentRepository {
 
       if (claimed.count === 1) {
         if (outcome === "SUCCESS") {
+          // Started while the offer ran -> the offer price is kept, even if it ended since
+          await coursePriceRepository.lockOfferPrice(started.enrollmentId, started.paidAt, tx);
           await tx.paymentInstallment.updateMany({
             where: { paymentId, status: { not: "PAID" } },
             data: { status: "PAID" },

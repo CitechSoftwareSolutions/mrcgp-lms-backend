@@ -3,6 +3,7 @@ const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams"
 const prisma = require("../config/db");
 const studentRepository = require("../repositories/student.repository");
 const emailService = require("./email.service");
+const coursePriceService = require("./coursePrice.service");
 const { createToken } = require("../middleware/auth.middleware");
 const { buildRegistrationPlan } = require("../utils/registrationPaymentPlan");
 
@@ -228,6 +229,15 @@ async function registerStudent(inputData, options = {}) {
     }
   }
 
+  // 10a. What the course costs this student: the main price for their team, or the
+  // limited-time offer price while one is running. Saved on the enrollment as a snapshot.
+  let priceQuote = null;
+  if (enrollmentData) {
+    const enrolledCourseId = enrolledBatch ? enrolledBatch.courseId : enrollmentData.courseId;
+    priceQuote = await coursePriceService.quoteForEnrollment({ courseId: enrolledCourseId, team: normalizedTeam });
+    enrollmentData.priceSnapshot = priceQuote.fields;
+  }
+
   // 10b. The payment plan chosen on the form. It is checked here, before anything is
   // written, and saved together with the enrollment below.
   let paymentData = null;
@@ -240,6 +250,10 @@ async function registerStudent(inputData, options = {}) {
         where: { courseId: enrollmentData.courseId },
         select: { courseId: true, price: true },
       });
+    }
+    // Bill the team's price (or the running offer price) rather than the single legacy price
+    if (billedCourse && priceQuote && priceQuote.price !== null && priceQuote.price !== undefined) {
+      billedCourse = { ...billedCourse, price: priceQuote.price };
     }
 
     if (!billedCourse) {
@@ -865,13 +879,16 @@ async function assignStudentToBatch(idParam, payload, requestingUser) {
   // 5. Create enrollment
   const accessStatus = payload.accessStatus || "OPEN";
   const status = payload.status || "ACTIVE";
+  const team = payload.team || DEFAULT_STUDENT_TEAM;
+  const { fields: priceSnapshot } = await coursePriceService.quoteForEnrollment({ courseId: batch.courseId, team });
 
   const enrollment = await studentRepository.createEnrollment({
     studentId,
     batchId,
     accessStatus,
     status,
-    team: payload.team || DEFAULT_STUDENT_TEAM,
+    team,
+    priceSnapshot,
   });
 
   return enrollment;
@@ -972,12 +989,15 @@ async function bulkAssignStudentsToBatch(payload, requestingUser) {
   const status = payload.status || "ACTIVE";
 
   const team = payload.team || DEFAULT_STUDENT_TEAM;
+  // Every student joins the same team at the same moment, so one quote prices them all
+  const { fields: priceSnapshot } = await coursePriceService.quoteForEnrollment({ courseId: batch.courseId, team });
   const enrollmentsData = eligibleStudentIds.map((studentId) => ({
     studentId,
     batchId,
     accessStatus,
     status,
     team,
+    ...priceSnapshot,
   }));
 
   const createdEnrollments = await studentRepository.createBulkEnrollments({ enrollmentsData });
@@ -1571,8 +1591,8 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
   const allInstallments = [];
 
   (student.enrollments || []).forEach((enrollment) => {
-    const coursePrice = enrollment.batch?.course?.price ? Number(enrollment.batch.course.price) : 0;
-    totalCourseAmount += coursePrice;
+    // The student's agreed price (offer or team price); Course.price for older enrollments
+    totalCourseAmount += coursePriceService.priceDue(enrollment).amount;
 
     (enrollment.payments || []).forEach((p) => {
       if (p.status === "SUCCESS") {

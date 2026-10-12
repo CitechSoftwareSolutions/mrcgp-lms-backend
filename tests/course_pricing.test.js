@@ -5,6 +5,13 @@
  * Run: npm run test:course-pricing
  */
 const assert = require("assert");
+
+// Never let this suite reach a database: coursePrice.service is tested with a stubbed repository
+const dbModulePath = require.resolve("../src/config/db");
+require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: {} };
+const coursePriceRepository = require("../src/repositories/coursePrice.repository");
+const coursePriceService = require("../src/services/coursePrice.service");
+
 const {
   isOfferRunning,
   findRunningOffer,
@@ -164,10 +171,120 @@ test("a payment started after the offer ended does not lock", () => {
   assert.strictEqual(shouldLockOfferPrice(offerEnrollment, at(DAY)), false);
 });
 
+test("an offer ended early still counts for a payment started before it was ended", () => {
+  const endedEarly = { ...offerEnrollment, courseOffer: { ...runningOffer, cancelledAt: at(60 * 1000) } };
+  assert.strictEqual(shouldLockOfferPrice(endedEarly, NOW), true);
+  assert.strictEqual(shouldLockOfferPrice(endedEarly, at(2 * 60 * 1000)), false);
+});
+
+test("the offer end reported is the earlier of endsAt and cancelledAt", () => {
+  const endedEarly = { ...offerEnrollment, courseOffer: { ...runningOffer, cancelledAt: at(60 * 1000) } };
+  const due = enrollmentPriceDue({ enrollment: endedEarly, coursePrice: "100000", at: NOW });
+  assert.strictEqual(due.offerEndsAt.getTime(), at(60 * 1000).getTime());
+});
+
 test("an already locked or non-offer enrollment is not locked again", () => {
   assert.strictEqual(shouldLockOfferPrice({ ...offerEnrollment, priceLockedAt: NOW }, NOW), false);
   assert.strictEqual(shouldLockOfferPrice({ ...offerEnrollment, offerPrice: null }, NOW), false);
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+// ---- moving an unpaid enrollment to the main price (coursePrice.service) ----
+test("unpaid installments scale to the main price and the total stays exact", () => {
+  const scaled = coursePriceService.scaleInstallments(
+    [
+      { installmentId: 1, amountDue: "26666.67", status: "UNPAID" },
+      { installmentId: 2, amountDue: "26666.67", status: "UNPAID" },
+      { installmentId: 3, amountDue: "26666.66", status: "UNPAID" },
+    ],
+    100000 / 80000
+  );
+  const total = scaled.reduce((sum, i) => sum + i.amountDue, 0);
+  assert.strictEqual(Math.round(total * 100) / 100, 100000);
+  assert.deepStrictEqual(scaled.map((i) => i.installmentId), [1, 2, 3]);
+});
+
+test("paid installments are never rescaled", () => {
+  const scaled = coursePriceService.scaleInstallments(
+    [
+      { installmentId: 1, amountDue: "40000.00", status: "PAID" },
+      { installmentId: 2, amountDue: "40000.00", status: "UNPAID" },
+    ],
+    1.25
+  );
+  assert.deepStrictEqual(scaled, [{ installmentId: 2, amountDue: 50000 }]);
+});
+
+async function testAsync(name, fn) {
+  try {
+    await fn();
+    console.log(`  PASS  ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`  FAIL  ${name}\n        ${err.message}`);
+    failed++;
+  }
+}
+
+function stubEnrollment(enrollment) {
+  const calls = { expired: null };
+  coursePriceRepository.findEnrollmentPricing = async () => enrollment;
+  coursePriceRepository.expireOfferPrice = async (id, expected, amounts) => {
+    calls.expired = { id, expected, amounts };
+    return true;
+  };
+  return calls;
+}
+
+const endedOfferEnrollment = (overrides = {}) => ({
+  enrollmentId: 42,
+  listPrice: "100000.00",
+  offerPrice: "80000.00",
+  priceLockedAt: null,
+  courseOffer: { startsAt: at(-5 * DAY), endsAt: at(-DAY), cancelledAt: null },
+  batch: { course: { courseId: 1, price: "100000.00" } },
+  payments: [],
+  paymentInstallments: [
+    { installmentId: 1, installmentNo: 1, amountDue: "40000.00", status: "UNPAID" },
+    { installmentId: 2, installmentNo: 2, amountDue: "40000.00", status: "UNPAID" },
+  ],
+  ...overrides,
+});
+
+(async () => {
+  await testAsync("an unpaid enrollment whose offer ended moves to the main price", async () => {
+    const calls = stubEnrollment(endedOfferEnrollment());
+    assert.strictEqual(await coursePriceService.expireOfferIfUnpaid(42, NOW), true);
+    assert.strictEqual(calls.expired.expected, "80000.00");
+    assert.deepStrictEqual(calls.expired.amounts, [
+      { installmentId: 1, amountDue: 50000 },
+      { installmentId: 2, amountDue: 50000 },
+    ]);
+  });
+
+  await testAsync("a payment started before the offer ended and still pending holds the offer", async () => {
+    const pending = [{ paymentId: 7, status: "PENDING", paidAt: at(-DAY - 60 * 1000) }];
+    const calls = stubEnrollment(endedOfferEnrollment({ payments: pending }));
+    assert.strictEqual(await coursePriceService.expireOfferIfUnpaid(42, NOW), false);
+    assert.strictEqual(calls.expired, null);
+  });
+
+  await testAsync("a locked or still-running offer is left alone", async () => {
+    let calls = stubEnrollment(endedOfferEnrollment({ priceLockedAt: at(-2 * DAY) }));
+    assert.strictEqual(await coursePriceService.expireOfferIfUnpaid(42, NOW), false);
+    assert.strictEqual(calls.expired, null);
+
+    const running = { startsAt: at(-DAY), endsAt: at(DAY), cancelledAt: null };
+    calls = stubEnrollment(endedOfferEnrollment({ courseOffer: running }));
+    assert.strictEqual(await coursePriceService.expireOfferIfUnpaid(42, NOW), false);
+    assert.strictEqual(calls.expired, null);
+  });
+
+  await testAsync("an enrollment without an offer price is left alone", async () => {
+    const calls = stubEnrollment(endedOfferEnrollment({ offerPrice: null }));
+    assert.strictEqual(await coursePriceService.expireOfferIfUnpaid(42, NOW), false);
+    assert.strictEqual(calls.expired, null);
+  });
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exit(1);
+})();
