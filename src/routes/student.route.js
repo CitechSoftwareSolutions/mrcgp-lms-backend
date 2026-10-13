@@ -72,12 +72,6 @@ router.get("/settings/export-data", authenticateToken, studentSettingsController
 // POST /api/students/register - Public/Admin student registration
 router.post("/register", studentController.registerStudent);
 
-// POST /api/students/complete-payment-credentials - Complete payment and dispatch welcome credentials email
-router.post("/complete-payment-credentials", studentController.completePaymentCredentials);
-
-// GET /api/students/check-email - Check if student email already exists
-router.get("/check-email", studentController.checkStudentEmail);
-
 // POST /api/students - Admin student creation
 router.post("/", authenticateToken, requireAdmin, studentController.registerStudent);
 

@@ -1135,6 +1135,154 @@ MRCGP Fast Track
 
     return this._sendMockExamEmail({ to, subject, html, text, label: `Mock exam booking confirmation (slot ${slotNumber})` });
   }
+  /**
+   * Course registration received on the website: no place is held until it is
+   * paid, so the email carries a link back to the payment step.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.courseLabel - Course name with the chosen study option
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string} params.payUrl
+   * @returns {Promise<{ sent: boolean, error?: string }>}
+   */
+  async sendCourseRegistrationPaymentRequest({ to, fullName, courseLabel, amount, currencyCode, reference, payUrl }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
+    const subject = `Registration Received - ${courseLabel} (MRCGP Fast Track)`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Course Registration Received",
+      fullName,
+      introHtml: `Your registration for <strong>${escapeHtml(courseLabel)}</strong> was received. Please complete your payment to confirm your place; your LMS access is set up as soon as it is received.`,
+      boxTitle: "Your Registration",
+      rows: [
+        ["Course", escapeHtml(courseLabel)],
+        ["Amount due", escapeHtml(amountText), true],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      button: { label: "Pay Now", url: payUrl },
+      footerHtml: "If you have already paid, please ignore this message.",
+    });
+
+    const text = `Dear ${fullName},
+
+Your registration for ${courseLabel} was received. Please complete your payment to confirm your place; your LMS access is set up as soon as it is received.
+
+Course     : ${courseLabel}
+Amount due : ${amountText}
+Reference  : ${reference}
+
+Pay now: ${payUrl}
+
+If you have already paid, please ignore this message.
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Course registration payment request" });
+  }
+
+  /**
+   * Payment received from a candidate who already has an LMS account: the course
+   * was added to it, and they keep signing in as before.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.courseLabel
+   * @param {string|null} params.batchName
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string} params.loginUrl
+   */
+  async sendCourseRegistrationConfirmation({ to, fullName, courseLabel, batchName, amount, currencyCode, reference, loginUrl }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
+    const subject = `Payment Received - ${courseLabel} (MRCGP Fast Track)`;
+
+    const rows = [
+      ["Course", escapeHtml(courseLabel)],
+      ...(batchName ? [["Batch", escapeHtml(batchName)]] : []),
+      ["Amount paid", escapeHtml(amountText), true],
+      ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+    ];
+    const html = this._mockExamEmailHtml({
+      title: "Course Payment Confirmation",
+      fullName,
+      introHtml: `Thank you for your payment. <strong>${escapeHtml(courseLabel)}</strong> has been added to your existing LMS account. Sign in with your usual email and password.`,
+      boxTitle: "Your Enrollment",
+      rows,
+      button: { label: "Sign in to the LMS", url: loginUrl },
+      footerHtml: batchName
+        ? "Your course materials and schedule are available in the LMS."
+        : "Our team will assign you to a batch shortly; you will see the course in the LMS once that is done.",
+    });
+
+    const text = `Dear ${fullName},
+
+Thank you for your payment. ${courseLabel} has been added to your existing LMS account. Sign in with your usual email and password.
+
+Course      : ${courseLabel}${batchName ? `\nBatch       : ${batchName}` : ""}
+Amount paid : ${amountText}
+Reference   : ${reference}
+
+Sign in: ${loginUrl}
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Course payment confirmation" });
+  }
+
+  /**
+   * Tell the institute that a website course payment came in, and whether the
+   * student still needs to be placed in a batch by hand.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.candidate - Name and email
+   * @param {string} params.courseLabel
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string|null} params.studentCode
+   * @param {string|null} params.batchName
+   * @param {string|null} params.needsAttention
+   */
+  async sendCourseRegistrationAdminNotice({ to, candidate, courseLabel, amount, currencyCode, reference, studentCode, batchName, needsAttention }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
+    const subject = `${needsAttention ? "ACTION NEEDED - " : ""}Website payment received - ${courseLabel} (${amountText})`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Website Course Payment",
+      fullName: "Admin",
+      introHtml: needsAttention
+        ? `A course payment was received, but the student could not be enrolled automatically: <strong>${escapeHtml(needsAttention)}</strong>`
+        : "A course payment was received and the student was enrolled automatically.",
+      boxTitle: "Payment",
+      rows: [
+        ["Candidate", escapeHtml(candidate)],
+        ["Course", escapeHtml(courseLabel)],
+        ["Amount", escapeHtml(amountText), true],
+        ["Student code", escapeHtml(studentCode || "—")],
+        ["Batch", escapeHtml(batchName || "Not assigned")],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      footerHtml: "Website registrations are listed under GET /api/admin/course-registrations.",
+    });
+
+    const text = `${needsAttention ? `ACTION NEEDED: ${needsAttention}\n\n` : ""}Candidate    : ${candidate}
+Course       : ${courseLabel}
+Amount       : ${amountText}
+Student code : ${studentCode || "-"}
+Batch        : ${batchName || "Not assigned"}
+Reference    : ${reference}
+`;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Course payment admin notice" });
+  }
 }
 
 module.exports = new EmailService();

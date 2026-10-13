@@ -2,6 +2,7 @@ const express = require("express");
 const freeCourseController = require("../controllers/freeCourse.controller");
 const mockExamController = require("../controllers/mockExam.controller");
 const publicCourseController = require("../controllers/publicCourse.controller");
+const courseRegistrationController = require("../controllers/courseRegistration.controller");
 
 // Routes reachable WITHOUT signing in. Everything here must return only data an
 // anonymous visitor may see.
@@ -44,5 +45,20 @@ router.post("/mock-exam-bookings/:reference/checkout", mockExamController.startP
 
 // POST /api/public/mock-exam-bookings/:reference/verify - confirm payment after returning
 router.post("/mock-exam-bookings/:reference/verify", mockExamController.verifyPublicBooking);
+
+// Course registrations made on the public website. Like mock exam bookings, a
+// registration is reached only by its unguessable reference, and payment is
+// confirmed with the gateway before any LMS account or enrollment is created.
+// POST /api/public/course-registrations - the website's registration form
+router.post("/course-registrations", courseRegistrationController.createRegistration);
+
+// GET /api/public/course-registrations/:reference
+router.get("/course-registrations/:reference", courseRegistrationController.getRegistration);
+
+// POST /api/public/course-registrations/:reference/checkout - start payment ({ returnUrl })
+router.post("/course-registrations/:reference/checkout", courseRegistrationController.startCheckout);
+
+// POST /api/public/course-registrations/:reference/verify - confirm payment after returning
+router.post("/course-registrations/:reference/verify", courseRegistrationController.verifyRegistration);
 
 module.exports = router;
