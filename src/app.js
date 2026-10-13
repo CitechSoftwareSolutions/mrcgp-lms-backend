@@ -31,6 +31,7 @@ const publicRoutes = require("./routes/public.route");
 const mockExamRoutes = require("./routes/mockExam.routes");
 const studentMockExamBookingsRoutes = require("./routes/studentMockExamBookings.routes");
 const courseRegistrationRoutes = require("./routes/courseRegistration.routes");
+const websiteAccountRoutes = require("./routes/websiteAccount.routes");
 
 
 const app = express();
@@ -54,6 +55,7 @@ app.use("/api/admin/mock-exams", mockExamRoutes);
 app.use("/api/student-mock-exams", studentMockExamBookingsRoutes);
 app.use("/api/admin/course-registrations", courseRegistrationRoutes.adminRouter);
 app.use("/api/website/course-registrations", courseRegistrationRoutes.websiteRouter);
+app.use("/api/website/users", websiteAccountRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/courses", courseRoutes);
