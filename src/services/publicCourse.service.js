@@ -1,5 +1,6 @@
 const courseRepository = require("../repositories/course.repository");
 const { findRunningOffer, offerPriceFor, offerEffectiveEnd } = require("../utils/coursePricing");
+const { FRONTEND_URL } = require("../config/env");
 
 // The public course catalogue: every ACTIVE course, paid and free, in a shape
 // partner websites (e.g. the institute's marketing site) can render directly.
@@ -109,6 +110,8 @@ function toPublicCatalogueCourse(course, now = new Date()) {
     isFeatured: Boolean(course.isFeatured),
     currencyCode: course.currencyCode,
     coverImageKey: course.coverImageKey,
+    // Where a free course is joined: the LMS's public free-course page
+    joinUrl: course.isFree ? `${FRONTEND_URL.replace(/\/$/, "")}/free-courses/${course.courseId}` : null,
     createdAt: course.createdAt,
     modules: course.modules.map((m) => ({ moduleName: m.moduleName, moduleOrder: m.moduleOrder })),
     // The running limited-time offer, shown only when it lowers at least one price

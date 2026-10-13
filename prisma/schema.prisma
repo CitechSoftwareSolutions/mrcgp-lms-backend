@@ -280,6 +280,14 @@ enum MockExamBookingSource {
   LMS
 }
 
+// A course registration made on the public website. It holds no place in the
+// course until it is paid; payment creates (or links) the student's LMS account.
+enum CourseRegistrationStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
 enum FeedbackStatus {
   PENDING
   REVIEWED
@@ -350,6 +358,7 @@ model Student {
   finalMockAccess       FinalMockAccess[]
   feedbacks             StudentFeedback[]
   mockExamBookings      MockExamBooking[]
+  courseRegistrations   CourseRegistration[]
 
   @@map("students")
 }
@@ -400,6 +409,7 @@ model Course {
   paymentOptions      CoursePaymentOption[]
   feedbacks           StudentFeedback[]
   offers              CourseOffer[]
+  registrations       CourseRegistration[]
 
   @@index([isFeatured, featuredAt])
   @@map("courses")
@@ -470,6 +480,7 @@ model Enrollment {
   courseOffer         CourseOffer?         @relation(fields: [courseOfferId], references: [offerId], onDelete: SetNull)
   payments            Payment[]
   paymentInstallments PaymentInstallment[]
+  courseRegistrations CourseRegistration[]
 
   @@unique([studentId, batchId])
   @@map("enrollments")
@@ -949,6 +960,7 @@ model Payment {
   paymentInstallments PaymentInstallment[]
   discountOffer       DiscountOffer?       @relation(fields: [discountOfferId], references: [id], onDelete: SetNull)
   slip                PaymentSlip?
+  courseRegistration  CourseRegistration?
 
   @@map("payments")
 }
@@ -1321,4 +1333,60 @@ model MockExamBooking {
   @@index([mockExamId, status])
   @@index([studentId])
   @@map("mock_exam_bookings")
+}
+
+/// A course registration from the public website (mrcgpfasttrack.com).
+/// The website reaches it only through the backend's public API, by `reference`.
+/// Once paid, the candidate's LMS account is created (or their existing one linked),
+/// they are enrolled and the payment is recorded against the enrollment.
+model CourseRegistration {
+  registrationId Int                      @id @default(autoincrement()) @map("registration_id")
+  /// Unguessable id handed to the candidate's browser; public endpoints look registrations up by it
+  reference      String                   @unique @default(uuid()) @map("reference")
+  courseId       Int                      @map("course_id")
+  /// The delivery option chosen: together they are the student's team
+  format         CourseFormat             @map("format")
+  mode           DeliveryMode             @map("mode")
+  firstName      String                   @map("first_name")
+  lastName       String?                  @map("last_name")
+  email          String                   @map("email")
+  phone          String?                  @map("phone")
+  dob            DateTime?                @map("dob")
+  country        String?                  @map("country")
+  address        String?                  @map("address")
+  /// What the candidate pays; re-quoted before each payment attempt (an offer may end)
+  amount         Decimal                  @map("amount") @db.Decimal(10, 2)
+  currencyCode   String                   @map("currency_code") @db.VarChar(3)
+  /// Price snapshot copied to the enrollment when paid
+  listPrice      Decimal?                 @map("list_price") @db.Decimal(10, 2)
+  offerPrice     Decimal?                 @map("offer_price") @db.Decimal(10, 2)
+  courseOfferId  Int?                     @map("course_offer_id")
+  status         CourseRegistrationStatus @default(PENDING) @map("status")
+  /// The latest payment gateway order started for this registration
+  orderId        String?                  @unique @map("order_id")
+  /// When the latest payment attempt was started (keeps an offer price that ends mid-payment)
+  checkoutAt     DateTime?                @map("checkout_at")
+  paidAt         DateTime?                @map("paid_at")
+  /// The website login (NextAuth user id) that made the registration, if signed in
+  websiteUserId  String?                  @map("website_user_id")
+  /// Set once paid
+  studentId      Int?                     @map("student_id")
+  enrollmentId   Int?                     @map("enrollment_id")
+  paymentId      Int?                     @unique @map("payment_id")
+  /// True when payment created a brand-new LMS login (credentials were emailed)
+  newAccount     Boolean                  @default(false) @map("new_account")
+  /// Why a paid registration could not be enrolled automatically (an admin must act)
+  needsAttention String?                  @map("needs_attention")
+  createdAt      DateTime                 @default(now()) @map("created_at")
+  updatedAt      DateTime                 @updatedAt @map("updated_at")
+
+  course     Course      @relation(fields: [courseId], references: [courseId], onDelete: Restrict)
+  student    Student?    @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+  enrollment Enrollment? @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: SetNull)
+  payment    Payment?    @relation(fields: [paymentId], references: [paymentId], onDelete: SetNull)
+
+  @@index([courseId, status])
+  @@index([email])
+  @@index([websiteUserId, status])
+  @@map("course_registrations")
 }

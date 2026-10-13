@@ -4,7 +4,8 @@ const storageService = require("./storage.service");
 const mpgsService = require("./mpgs.service");
 const emailService = require("./email.service");
 const { detectSlipFileType } = require("../utils/fileSignature");
-const { MPGS, PAYMENT_RETURN_ORIGINS, FRONTEND_URL, WEBSITE_URL, NODE_ENV } = require("../config/env");
+const { MPGS, FRONTEND_URL, WEBSITE_URL } = require("../config/env");
+const { parseReturnUrl } = require("../utils/paymentReturn");
 const { BadRequestError, NotFoundError, ConflictError } = require("../utils/errors");
 
 /**
@@ -458,37 +459,13 @@ async function getBooking(reference, options) {
   return formatBooking(booking, await bookedSlotsFor(booking.mockExamId));
 }
 
-function allowedReturnOrigins() {
-  const origins = new Set(PAYMENT_RETURN_ORIGINS);
-  if (NODE_ENV !== "production") {
-    origins.add(new URL(FRONTEND_URL).origin);
-    origins.add("http://localhost:3000");
-    origins.add("http://localhost:3001");
-  }
-  return origins;
-}
-
-function parseReturnUrl(value, reference) {
-  let url;
-  try {
-    url = new URL(String(value || ""));
-  } catch {
-    throw new BadRequestError("A valid returnUrl is required");
-  }
-  if (!allowedReturnOrigins().has(url.origin)) {
-    throw new BadRequestError("returnUrl is not an allowed site");
-  }
-  url.searchParams.set("ref", reference);
-  return url;
-}
-
 /**
  * Start (or restart) payment for a booking.
  * @returns {Promise<{sessionId: string, checkoutScriptUrl: string, booking: object}>}
  */
 async function startCheckout(reference, body = {}, options) {
   let booking = await findBookingForCaller(reference, options);
-  const returnUrl = parseReturnUrl(body.returnUrl, booking.reference);
+  const returnUrl = parseReturnUrl(body.returnUrl, { ref: booking.reference });
 
   // A previous attempt may have been paid even though the candidate never came
   // back to the site; settle it before charging them again.

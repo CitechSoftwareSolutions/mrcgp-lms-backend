@@ -1807,86 +1807,8 @@ async function markAllNotificationsRead(requestingUser) {
   return { success: true, message: "All notifications marked as read" };
 }
 
-/**
- * Completes payment onboarding for a self-registered student:
- * Sets/resets their temporary password, ensures their student profile is active,
- * and dispatches their official student credentials onboarding email.
- * @param {{ email: string, fullName?: string, courseName?: string, phone?: string, orderId?: string }} data
- */
-async function completeSelfRegistrationPayment({ email, fullName, courseName, phone, orderId }) {
-  if (!email || !EMAIL_REGEX.test(email.trim())) {
-    const error = new Error("Valid email is required");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const normalizedEmail = email.trim().toLowerCase();
-
-  // Check if student ALREADY exists in the LMS database
-  const existingUser = await studentRepository.findUserByEmail(normalizedEmail);
-  if (existingUser) {
-    // If student already exists: DO NOT send any email, DO NOT alter their credentials.
-    // Inform that account already exists.
-    return {
-      success: true,
-      alreadyExists: true,
-      message: "An account with this email address already exists. No credentials email was sent.",
-      student: {
-        userId: existingUser.userId,
-        email: existingUser.email,
-        fullName: existingUser.fullName,
-      },
-    };
-  }
-
-  // Brand-new student: generate unique sequential Student ID and temporary password
-  const tempPassword = `Mrcgp@${Math.floor(1000 + Math.random() * 9000)}!`;
-  const passwordHash = await bcrypt.hash(tempPassword, BCRYPT_SALT_ROUNDS);
-  const studentCode = await generateStudentCode();
-
-  const created = await studentRepository.createStudentWithUser({
-    userData: {
-      fullName: fullName || "Student",
-      email: normalizedEmail,
-      phone: phone || null,
-      passwordHash,
-      role: "STUDENT",
-      status: "ACTIVE",
-    },
-    studentData: {
-      studentCode,
-      registrationSource: "SELF_REGISTERED",
-    },
-    enrollmentData: null,
-    paymentData: null,
-  });
-
-  // Dispatch official welcome onboarding email ONLY for the new student
-  let emailDelivery = { sent: false };
-  try {
-    emailDelivery = await emailService.sendStudentWelcomeEmail({
-      to: normalizedEmail,
-      fullName: created.user.fullName || fullName || "Student",
-      studentCode,
-      initialPassword: tempPassword,
-      courseName: courseName || "MRCGP Exam Preparation Course",
-    });
-  } catch (emailErr) {
-    console.error("[StudentService] Error triggering student credentials email:", emailErr.message);
-  }
-
-  return {
-    success: true,
-    alreadyExists: false,
-    email: normalizedEmail,
-    studentCode,
-    emailDelivery,
-  };
-}
-
 module.exports = {
   registerStudent,
-  completeSelfRegistrationPayment,
   generateStudentCode,
   getStudents,
   getStudentById,
