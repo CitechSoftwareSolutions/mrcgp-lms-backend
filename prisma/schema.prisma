@@ -1390,3 +1390,82 @@ model CourseRegistration {
   @@index([websiteUserId, status])
   @@map("course_registrations")
 }
+
+// ==========================================
+// PUBLIC WEBSITE (mrcgpfasttrack.com) ACCOUNTS
+// ==========================================
+// Website visitors' own logins, separate from LMS users. The website keeps no
+// database: it reaches these only through /api/website (WEBSITE_API_KEY).
+// Ids are strings so accounts copied from the website's former database keep
+// their ids, and with them existing sessions and course-registration links.
+
+model WebsiteUser {
+  id            String    @id @default(cuid()) @map("id")
+  name          String?   @map("name")
+  email         String    @unique @map("email")
+  emailVerified DateTime? @map("email_verified")
+  image         String?   @map("image")
+  /// Only set for email + password sign-ups; null for Google-only accounts
+  passwordHash  String?   @map("password_hash")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  accounts      WebsiteAccount[]
+  videoViews    WebsiteVideoView[]
+  registrations WebsiteLegacyRegistration[]
+
+  @@map("website_users")
+}
+
+/// A sign-in provider linked to a website account (e.g. Google)
+model WebsiteAccount {
+  id                String   @id @default(cuid()) @map("id")
+  userId            String   @map("user_id")
+  provider          String   @map("provider")
+  providerAccountId String   @map("provider_account_id")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  user WebsiteUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("website_accounts")
+}
+
+/// A free preview video a website account watched (starts its trial period)
+model WebsiteVideoView {
+  id       String   @id @default(cuid()) @map("id")
+  userId   String   @map("user_id")
+  courseId String   @map("course_id")
+  videoId  String   @map("video_id")
+  viewedAt DateTime @default(now()) @map("viewed_at")
+
+  user WebsiteUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, courseId, videoId])
+  @@map("website_video_views")
+}
+
+/// Course registrations made on the website before registration moved to the
+/// LMS backend (course_registrations). Kept read-only so earlier paid students
+/// keep access to their course content on the website.
+model WebsiteLegacyRegistration {
+  id        String    @id @map("id")
+  userId    String?   @map("user_id")
+  firstName String    @map("first_name")
+  lastName  String    @map("last_name")
+  email     String    @map("email")
+  phone     String    @map("phone")
+  course    String    @map("course")
+  courseId  String?   @map("course_id")
+  amount    Float     @map("amount")
+  status    String    @map("status")
+  orderId   String?   @map("order_id")
+  paidAt    DateTime? @map("paid_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user WebsiteUser? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@map("website_legacy_registrations")
+}

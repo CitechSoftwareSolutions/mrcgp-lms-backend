@@ -22,6 +22,8 @@
     "test:material-teams": "node tests/material_teams.test.js",
     "test:mock-exams": "node tests/mock_exam_bookings.test.js",
     "test:course-registrations": "node tests/course_registrations.test.js",
+    "test:website-accounts": "node tests/website_accounts.test.js",
+    "db:migrate-website": "node scripts/migrate_website_db.js",
     "seed:admin": "node scripts/seed_admin.js",
     "db:check": "node scripts/check_db.js",
     "db:migrate": "prisma migrate deploy",
