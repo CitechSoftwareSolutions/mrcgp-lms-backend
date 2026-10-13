@@ -116,10 +116,12 @@ const PUBLIC_KEYS = [
   "whoCanApply",
   "durationWeeks",
   "isFree",
+  "isFeatured",
   "currencyCode",
   "coverImageKey",
   "createdAt",
   "modules",
+  "offer",
   "deliveryOptions",
 ].sort();
 
@@ -174,11 +176,59 @@ async function run() {
     const [course] = await publicCourseService.listPublicCourses();
     assert.deepStrictEqual(Object.keys(course).sort(), PUBLIC_KEYS);
     assert.deepStrictEqual(course.deliveryOptions, [
-      { format: "ONLINE", mode: "GROUP", price: 35000 },
-      { format: "PHYSICAL", mode: "GROUP", price: 40000 },
+      { format: "ONLINE", mode: "GROUP", price: 35000, originalPrice: 35000, offerPrice: null },
+      { format: "PHYSICAL", mode: "GROUP", price: 40000, originalPrice: 40000, offerPrice: null },
     ]);
+    assert.strictEqual(course.offer, null);
+    assert.strictEqual(course.isFeatured, false);
     assert.deepStrictEqual(course.modules, PAID_COURSE.modules);
     assert.ok(!JSON.stringify(course).includes("METADATA"), "raw tag is not exposed");
+  });
+
+  // -------------------------------------------------------------------------
+  // Featured courses and limited-time offers
+  // -------------------------------------------------------------------------
+  const DAY = 24 * 60 * 60 * 1000;
+  const offerOf = (overrides = {}) => ({
+    offerId: 3,
+    label: "Early Bird",
+    startsAt: new Date(Date.now() - DAY),
+    endsAt: new Date(Date.now() + DAY),
+    cancelledAt: null,
+    prices: [{ format: "ONLINE", mode: "GROUP", offerPrice: decimal("28000.00") }],
+    ...overrides,
+  });
+
+  await test("6a. A running offer charges its price and still shows the original", async () => {
+    courseRepository.getPublicCatalogueCourses = async () => [{ ...PAID_COURSE, isFeatured: true, offers: [offerOf()] }];
+    const [course] = await publicCourseService.listPublicCourses();
+    assert.strictEqual(course.isFeatured, true);
+    assert.deepStrictEqual(course.deliveryOptions, [
+      { format: "ONLINE", mode: "GROUP", price: 28000, originalPrice: 35000, offerPrice: 28000 },
+      { format: "PHYSICAL", mode: "GROUP", price: 40000, originalPrice: 40000, offerPrice: null },
+    ]);
+    assert.strictEqual(course.offer.label, "Early Bird");
+    assert.ok(course.offer.endsAt instanceof Date);
+    assert.ok(!("offerId" in course.offer) && !("prices" in course.offer), "only public offer fields");
+  });
+
+  await test("6b. Scheduled and ended offers are not shown or charged", async () => {
+    const scheduled = offerOf({ startsAt: new Date(Date.now() + DAY), endsAt: new Date(Date.now() + 2 * DAY) });
+    const cancelled = offerOf({ cancelledAt: new Date(Date.now() - 1000) });
+    for (const offer of [scheduled, cancelled]) {
+      courseRepository.getPublicCatalogueCourses = async () => [{ ...PAID_COURSE, offers: [offer] }];
+      const [course] = await publicCourseService.listPublicCourses();
+      assert.strictEqual(course.offer, null);
+      assert.strictEqual(course.deliveryOptions[0].price, 35000);
+    }
+  });
+
+  await test("6c. An offer price that is not below the main price is ignored", async () => {
+    const notCheaper = offerOf({ prices: [{ format: "ONLINE", mode: "GROUP", offerPrice: decimal("36000.00") }] });
+    courseRepository.getPublicCatalogueCourses = async () => [{ ...PAID_COURSE, offers: [notCheaper] }];
+    const [course] = await publicCourseService.listPublicCourses();
+    assert.strictEqual(course.offer, null);
+    assert.strictEqual(course.deliveryOptions[0].price, 35000);
   });
 
   await test("7. Free courses never carry prices", async () => {

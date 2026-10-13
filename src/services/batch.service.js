@@ -1,5 +1,6 @@
 const batchRepository = require("../repositories/batch.repository");
-const { normalizeTeam } = require("../config/studentTeams");
+const coursePriceService = require("./coursePrice.service");
+const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams");
 
 const ALLOWED_ACCESS_STATUSES = ["OPEN", "CLOSED"];
 const ALLOWED_BATCH_STATUSES = ["ACTIVE", "INACTIVE", "COMPLETED"];
@@ -560,13 +561,20 @@ async function assignStudentToBatch(batchIdParam, inputData) {
     throw error;
   }
 
-  // 10. Create Enrollment record
+  // 10. Price snapshot for the student's team (main price, or the offer price while one runs)
+  const { fields: priceSnapshot } = await coursePriceService.quoteForEnrollment({
+    courseId: batch.courseId,
+    team: normalizedTeam || DEFAULT_STUDENT_TEAM,
+  });
+
+  // 11. Create Enrollment record
   return await batchRepository.createEnrollment({
     studentId: numericStudentId,
     batchId: numericBatchId,
     accessStatus: normalizedAccessStatus,
     status: normalizedStatus,
     ...(normalizedTeam && { team: normalizedTeam }),
+    ...priceSnapshot,
   });
 }
 

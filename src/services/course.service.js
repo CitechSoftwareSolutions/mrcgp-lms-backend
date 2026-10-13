@@ -1,6 +1,7 @@
 
 const courseRepository = require("../repositories/course.repository");
 const courseNotificationService = require("./courseNotification.service");
+const { parseOfferInput } = require("./courseOffer.service");
 
 const ALLOWED_COURSE_STATUSES = ["ACTIVE", "INACTIVE", "DRAFT"];
 const ALLOWED_SORT_FIELDS = ["createdAt", "courseName", "price", "durationWeeks"];
@@ -429,6 +430,28 @@ async function createCourse(inputData, userId = null) {
       }));
   }
 
+  // 10b. Featured on the website, and an optional limited-time offer to launch with.
+  // The offer is checked against the delivery prices above and saved in the same transaction.
+  let normalizedIsFeatured = false;
+  if (inputData.isFeatured !== undefined && inputData.isFeatured !== null) {
+    if (typeof inputData.isFeatured !== "boolean") {
+      const error = new Error("isFeatured must be a boolean");
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedIsFeatured = inputData.isFeatured;
+  }
+
+  let sanitizedOffer = null;
+  if (inputData.offer !== undefined && inputData.offer !== null) {
+    if (normalizedIsFree) {
+      const error = new Error("A free course cannot have a limited-time offer");
+      error.statusCode = 400;
+      throw error;
+    }
+    sanitizedOffer = { ...parseOfferInput(inputData.offer, sanitizedDeliveryOptions), createdBy: userId || null };
+  }
+
   // 11. Build sanitized payload for repository
   const coursePayload = {
     courseName: normalizedCourseName,
@@ -438,6 +461,8 @@ async function createCourse(inputData, userId = null) {
     status: normalizedStatus,
     currencyCode: normalizedCurrencyCode,
     isFree: normalizedIsFree,
+    isFeatured: normalizedIsFeatured,
+    featuredAt: normalizedIsFeatured ? new Date() : null,
     // A venue only means something while the course is offered physically
     physicalVenue: sanitizedDeliveryOptions.some((o) => o.format === "PHYSICAL")
       ? normalizeVenue(physicalVenue)
@@ -448,7 +473,8 @@ async function createCourse(inputData, userId = null) {
     sanitizedDeliveryOptions.length > 0 ||
     sanitizedPaymentOptions.length > 0 ||
     sanitizedBatchData !== null ||
-    sanitizedModules.length > 0
+    sanitizedModules.length > 0 ||
+    sanitizedOffer !== null
   ) {
     return await courseRepository.createCourseWithRelations(
       coursePayload,
@@ -457,7 +483,8 @@ async function createCourse(inputData, userId = null) {
       sanitizedBatchData,
       sanitizedSessions,
       sanitizedExams,
-      sanitizedModules
+      sanitizedModules,
+      sanitizedOffer
     );
   }
 

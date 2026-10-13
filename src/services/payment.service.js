@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const paymentRepository = require("../repositories/payment.repository");
+const coursePriceService = require("./coursePrice.service");
 const { getGateway } = require("./paymentGateway.service");
 const { ONLINE_PAYMENT_METHOD, PENDING_PAYMENT_TTL_MS } = require("../config/paymentConstants");
 const {
@@ -111,6 +112,10 @@ class PaymentService {
     if (!enrollment) {
       throw new NotFoundError(`Enrollment with ID ${enrollmentId} not found`);
     }
+
+    // An offer that ended before the student paid moves them to the main price first,
+    // so the installments allocated below carry the right amounts
+    await coursePriceService.expireOfferIfUnpaid(enrollment.enrollmentId);
 
     // 3. Verify transactionRef uniqueness
     const existingPayment = await paymentRepository.findPaymentByTransactionRef(transactionRef);
@@ -803,7 +808,7 @@ class PaymentService {
       throw new AppError("Access denied: you can only pay your own installments", 403);
     }
 
-    const installment = await paymentRepository.findInstallmentForPayment(targetInstallmentId);
+    let installment = await paymentRepository.findInstallmentForPayment(targetInstallmentId);
     // A missing installment and someone else's installment look identical on purpose
     if (!installment || installment.enrollment.studentId !== targetStudentId) {
       throw new NotFoundError("Installment not found");
@@ -840,6 +845,12 @@ class PaymentService {
         await paymentRepository.settlePendingPayment(attached.paymentId, "FAILED");
       }
       await paymentRepository.releaseInstallment(targetInstallmentId);
+    }
+
+    // The offer ended before the student started paying: installments move to the main price.
+    // Runs after abandoned attempts are closed, so an abandoned one cannot hold the offer price.
+    if (await coursePriceService.expireOfferIfUnpaid(installment.enrollmentId)) {
+      installment = await paymentRepository.findInstallmentForPayment(targetInstallmentId);
     }
 
     const amount = round2(toNumber(installment.amountDue));
@@ -888,7 +899,7 @@ class PaymentService {
       throw new AppError("Access denied: you can only pay for your own courses", 403);
     }
 
-    const enrollment = await paymentRepository.findEnrollmentForPayment(targetEnrollmentId);
+    let enrollment = await paymentRepository.findEnrollmentForPayment(targetEnrollmentId);
     // A missing enrollment and someone else's enrollment look identical on purpose
     if (!enrollment || enrollment.studentId !== targetStudentId) {
       throw new NotFoundError("Enrollment not found");
@@ -897,7 +908,13 @@ class PaymentService {
       throw new ConflictError("This course has an installment plan. Please pay it one installment at a time.");
     }
 
-    const price = round2(toNumber(enrollment.batch?.course?.price));
+    // The offer ended before the student started paying: the main price applies from now on
+    if (await coursePriceService.expireOfferIfUnpaid(targetEnrollmentId)) {
+      enrollment = await paymentRepository.findEnrollmentForPayment(targetEnrollmentId);
+    }
+
+    // The student's agreed price (offer or main price for their team); Course.price for older enrollments
+    const price = round2(coursePriceService.priceDue(enrollment).amount);
     if (!(price > 0)) {
       throw new BadRequestError("This course has no fee to pay");
     }

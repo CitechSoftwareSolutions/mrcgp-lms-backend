@@ -1,4 +1,5 @@
 const courseRepository = require("../repositories/course.repository");
+const { findRunningOffer, offerPriceFor, offerEffectiveEnd } = require("../utils/coursePricing");
 
 // The public course catalogue: every ACTIVE course, paid and free, in a shape
 // partner websites (e.g. the institute's marketing site) can render directly.
@@ -72,8 +73,32 @@ function parseCourseOverview(description) {
   return overview;
 }
 
-function toPublicCatalogueCourse(course) {
+/**
+ * Prices of one delivery option.
+ *   price         - what a student registering now pays (the offer price while it runs)
+ *   originalPrice - the course's main price
+ *   offerPrice    - the offer price, or null when this option has no offer running
+ * `price` has always meant "what to charge", so sites that only read it charge correctly.
+ */
+function toPublicOption(option, offer) {
+  const originalPrice = Number(option.price);
+  const offerPrice = offer ? offerPriceFor(offer, option.format, option.mode) : null;
+  const applies = offerPrice !== null && offerPrice > 0 && offerPrice < originalPrice;
+  return {
+    format: option.format,
+    mode: option.mode,
+    price: applies ? offerPrice : originalPrice,
+    originalPrice,
+    offerPrice: applies ? offerPrice : null,
+  };
+}
+
+function toPublicCatalogueCourse(course, now = new Date()) {
   const overview = parseCourseOverview(course.description);
+  const offer = course.isFree ? null : findRunningOffer(course.offers, now);
+  // Free courses carry no prices, so a stale option row can never price one
+  const deliveryOptions = course.isFree ? [] : course.deliveryOptions.map((o) => toPublicOption(o, offer));
+  const offerApplies = deliveryOptions.some((o) => o.offerPrice !== null);
 
   return {
     courseId: course.courseId,
@@ -81,14 +106,14 @@ function toPublicCatalogueCourse(course) {
     ...overview,
     durationWeeks: course.durationWeeks,
     isFree: course.isFree,
+    isFeatured: Boolean(course.isFeatured),
     currencyCode: course.currencyCode,
     coverImageKey: course.coverImageKey,
     createdAt: course.createdAt,
     modules: course.modules.map((m) => ({ moduleName: m.moduleName, moduleOrder: m.moduleOrder })),
-    // Free courses carry no prices, so a stale option row can never price one
-    deliveryOptions: course.isFree
-      ? []
-      : course.deliveryOptions.map((o) => ({ format: o.format, mode: o.mode, price: Number(o.price) })),
+    // The running limited-time offer, shown only when it lowers at least one price
+    offer: offerApplies ? { label: offer.label, startsAt: offer.startsAt, endsAt: offerEffectiveEnd(offer) } : null,
+    deliveryOptions,
   };
 }
 
@@ -98,7 +123,8 @@ function toPublicCatalogueCourse(course) {
  */
 async function listPublicCourses() {
   const courses = await courseRepository.getPublicCatalogueCourses();
-  return courses.map(toPublicCatalogueCourse);
+  const now = new Date();
+  return courses.map((course) => toPublicCatalogueCourse(course, now));
 }
 
 /**
