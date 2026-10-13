@@ -12,6 +12,7 @@ const crypto = require("crypto");
 const paymentRepository = require("../repositories/payment.repository");
 const slipRepository = require("../repositories/paymentSlip.repository");
 const slipStorage = require("./slipStorage.service");
+const coursePriceService = require("./coursePrice.service");
 const { detectSlipFileType } = require("../utils/fileSignature");
 const {
   ONLINE_PAYMENT_METHOD,
@@ -261,7 +262,7 @@ class PaymentSlipService {
    * @private
    */
   async resolveInstallmentTarget(studentId, installmentId) {
-    const installment = await paymentRepository.findInstallmentForPayment(installmentId);
+    let installment = await paymentRepository.findInstallmentForPayment(installmentId);
     // A missing installment and someone else's installment look identical on purpose
     if (!installment || installment.enrollment.studentId !== studentId) {
       throw new NotFoundError("Installment not found");
@@ -290,6 +291,11 @@ class PaymentSlipService {
       await paymentRepository.releaseInstallment(installmentId);
     }
 
+    // The offer ended before the student started paying: installments move to the main price
+    if (await coursePriceService.expireOfferIfUnpaid(installment.enrollmentId)) {
+      installment = await paymentRepository.findInstallmentForPayment(installmentId);
+    }
+
     const amount = round2(toNumber(installment.amountDue));
     if (!(amount > 0)) throw new BadRequestError("This installment has no amount to pay");
 
@@ -310,7 +316,9 @@ class PaymentSlipService {
       throw new ConflictError("This course has an installment plan. Please pay it one installment at a time.");
     }
 
-    const price = round2(toNumber(enrollment.batch?.course?.price));
+    // The student's agreed price (offer or main price for their team); Course.price for older enrollments.
+    // After an unpaid offer ended this is already the main price.
+    const price = round2(coursePriceService.priceDue(enrollment).amount);
     if (!(price > 0)) throw new BadRequestError("This course has no fee to pay");
     const paid = round2(
       enrollment.payments.filter((p) => p.status === "SUCCESS").reduce((sum, p) => sum + toNumber(p.amount), 0)

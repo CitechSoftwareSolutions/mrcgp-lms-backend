@@ -2,6 +2,7 @@ const express = require("express");
 const multer = require("multer");
 const courseController = require("../controllers/course.controller");
 const freeCourseController = require("../controllers/freeCourse.controller");
+const courseOfferController = require("../controllers/courseOffer.controller");
 const { MAX_COVER_SIZE_MB } = require("../services/courseCover.service");
 const { authenticateToken, requireAdmin } = require("../middleware/auth.middleware");
 const env = require("../config/env");
@@ -88,6 +89,18 @@ router.get("/:courseId/free-share", authenticateToken, requireAdmin, freeCourseC
 
 // POST /api/courses/:courseId/free-share/notify - Announce a free course to every active student
 router.post("/:courseId/free-share/notify", authenticateToken, requireAdmin, freeCourseController.notifyStudents);
+
+// PATCH /api/courses/:courseId/featured - Feature / unfeature the course on the website ({ isFeatured })
+router.patch("/:courseId/featured", authenticateToken, requireAdmin, courseOfferController.setFeatured);
+
+// Limited-time offers of a course
+router.get("/:courseId/offers", authenticateToken, requireAdmin, courseOfferController.listOffers);
+router.post("/:courseId/offers", authenticateToken, requireAdmin, courseOfferController.createOffer);
+router.patch("/:courseId/offers/:offerId", authenticateToken, requireAdmin, courseOfferController.updateOffer);
+// POST /api/courses/:courseId/offers/:offerId/end - Stop the offer now (kept as history)
+router.post("/:courseId/offers/:offerId/end", authenticateToken, requireAdmin, courseOfferController.endOffer);
+// DELETE /api/courses/:courseId/offers/:offerId - Only an offer that has not started
+router.delete("/:courseId/offers/:offerId", authenticateToken, requireAdmin, courseOfferController.deleteOffer);
 
 // GET /api/courses/:courseId - Authenticated users
 router.get("/:courseId", authenticateToken, courseController.getCourseById);

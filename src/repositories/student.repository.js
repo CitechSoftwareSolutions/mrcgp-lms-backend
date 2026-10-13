@@ -75,6 +75,7 @@ async function createStudentWithUser({ userData, studentData, enrollmentData, pa
             accessStatus: enrollmentData?.accessStatus || "OPEN",
             status: enrollmentData?.status || "ACTIVE",
             ...(enrollmentData?.team && { team: enrollmentData.team }),
+            ...(enrollmentData?.priceSnapshot || {}),
           },
           include: {
             batch: {
@@ -638,7 +639,7 @@ async function findEnrollment(studentId, batchId) {
  * @param {string} [params.status]
  * @returns {Promise<object>}
  */
-async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE", team }) {
+async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE", team, priceSnapshot }) {
   return await prisma.enrollment.create({
     data: {
       studentId,
@@ -646,6 +647,7 @@ async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", sta
       accessStatus,
       status,
       ...(team && { team }),
+      ...(priceSnapshot || {}),
     },
     include: {
       student: {
@@ -977,6 +979,8 @@ async function getStudentDashboardData(studentId, userId) {
             },
             orderBy: { installmentNo: "asc" },
           },
+          // Offer window, to work out what the student owes (see coursePrice.service)
+          courseOffer: { select: { startsAt: true, endsAt: true, cancelledAt: true } },
         },
         orderBy: { enrolledAt: "desc" },
       },

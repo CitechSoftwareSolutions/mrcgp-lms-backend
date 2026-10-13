@@ -1,6 +1,7 @@
 const prisma = require("../config/db");
 const { ConflictError } = require("../utils/errors");
 const { PAYMENT_TRANSACTION_OPTIONS } = require("../config/paymentConstants");
+const coursePriceRepository = require("./coursePrice.repository");
 
 /** Interactive transaction with timeouts that suit a remote database */
 const runTransaction = (fn) => prisma.$transaction(fn, PAYMENT_TRANSACTION_OPTIONS);
@@ -196,7 +197,13 @@ class PaymentSlipRepository {
     return runTransaction(async (tx) => {
       const slip = await tx.paymentSlip.findUnique({
         where: { slipId },
-        select: { slipId: true, paymentId: true, installmentId: true, payment: { select: { status: true } } },
+        select: {
+          slipId: true,
+          paymentId: true,
+          installmentId: true,
+          uploadedAt: true,
+          payment: { select: { status: true, enrollmentId: true } },
+        },
       });
       if (!slip) return { outcome: "NOT_FOUND" };
 
@@ -226,6 +233,8 @@ class PaymentSlipRepository {
       }
 
       if (decision === "APPROVE") {
+        // Uploaded while the offer ran -> the offer price is kept, however long the review took
+        await coursePriceRepository.lockOfferPrice(slip.payment.enrollmentId, slip.uploadedAt, tx);
         if (slip.installmentId) {
           await tx.paymentInstallment.updateMany({
             where: { installmentId: slip.installmentId, status: { not: "PAID" } },
