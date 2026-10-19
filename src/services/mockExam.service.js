@@ -86,6 +86,13 @@ function parseExamInput(body = {}, { partial = false } = {}) {
     data.totalSlots = slots;
   }
 
+  if (has("keepPublicAfterDate")) {
+    if (typeof body.keepPublicAfterDate !== "boolean") {
+      throw new BadRequestError("keepPublicAfterDate must be true or false");
+    }
+    data.keepPublicAfterDate = body.keepPublicAfterDate;
+  }
+
   if (has("status")) {
     const status = String(body.status).toUpperCase();
     if (!STATUSES.includes(status)) throw new BadRequestError(`Status must be one of ${STATUSES.join(", ")}`);
@@ -114,8 +121,13 @@ function posterPath(exam) {
   return `/api/public/mock-exams/${exam.mockExamId}/poster?v=${version}`;
 }
 
+/** Past its date and not kept public by an admin */
+function hasEnded(exam) {
+  return !exam.keepPublicAfterDate && new Date(exam.examDate) <= new Date();
+}
+
 function isBookable(exam, bookedSlots) {
-  return exam.status === "PUBLISHED" && new Date(exam.examDate) > new Date() && bookedSlots < exam.totalSlots;
+  return exam.status === "PUBLISHED" && !hasEnded(exam) && bookedSlots < exam.totalSlots;
 }
 
 /** What anyone may see about an exam */
@@ -140,6 +152,7 @@ function formatAdminExam(exam, bookedSlots) {
   return {
     ...formatPublicExam(exam, bookedSlots),
     status: exam.status,
+    keepPublicAfterDate: exam.keepPublicAfterDate,
     posterImageKey: exam.posterImageKey,
     createdBy: exam.createdBy,
     createdAt: exam.createdAt,
@@ -391,7 +404,7 @@ async function listStudentExams(studentId) {
 
 function assertBookable(exam, bookedSlots) {
   if (exam.status !== "PUBLISHED") throw new ConflictError("Bookings for this exam are closed");
-  if (new Date(exam.examDate) <= new Date()) throw new ConflictError("This exam has already taken place");
+  if (hasEnded(exam)) throw new ConflictError("This exam has already taken place");
   if (bookedSlots >= exam.totalSlots) throw new ConflictError("Sorry, this exam is fully booked");
 }
 

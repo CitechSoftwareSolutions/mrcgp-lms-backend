@@ -182,6 +182,31 @@ async function run() {
     await expectStatus(mockExamService.createBooking(7, FORM), 409, "fully booked");
   });
 
+  await test("an admin can keep a past exam public and bookable", async () => {
+    const past = new Date(Date.now() - 1000);
+    stubExam(makeExam({ examDate: past, keepPublicAfterDate: true }));
+    assert.strictEqual((await mockExamService.getPublicExam(7)).isBookable, true);
+    let saved;
+    mockExamRepository.createBooking = async (data) => (saved = makeBooking({ ...data }));
+    await mockExamService.createBooking(7, FORM);
+    assert.ok(saved, "a booking is taken for a past exam that is kept public");
+    // Full or unpublished exams stay unbookable even when kept public
+    stubExam(makeExam({ examDate: past, keepPublicAfterDate: true, totalSlots: 3 }), 3);
+    await expectStatus(mockExamService.createBooking(7, FORM), 409, "fully booked");
+    stubExam(makeExam({ examDate: past, keepPublicAfterDate: true, status: "CLOSED" }));
+    await expectStatus(mockExamService.createBooking(7, FORM), 409, "closed");
+  });
+
+  await test("updateExam accepts keepPublicAfterDate only as a boolean", async () => {
+    stubExam(makeExam());
+    let saved;
+    mockExamRepository.updateExam = async (id, data) => (saved = makeExam(data));
+    await expectStatus(mockExamService.updateExam(7, { keepPublicAfterDate: "yes" }), 400, "true or false");
+    const updated = await mockExamService.updateExam(7, { keepPublicAfterDate: true });
+    assert.strictEqual(saved.keepPublicAfterDate, true);
+    assert.strictEqual(updated.keepPublicAfterDate, true);
+  });
+
   await test("createBooking refuses an email that already holds a seat", async () => {
     stubExam(makeExam());
     mockExamRepository.findPaidBookingByEmail = async () => ({ bookingId: 1 });
