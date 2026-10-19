@@ -1277,21 +1277,23 @@ model StudentFeedback {
 /// A physical mock exam candidates book a seat for. Seats are numbered 1..totalSlots
 /// and handed out in payment order.
 model MockExam {
-  mockExamId     Int            @id @default(autoincrement()) @map("mock_exam_id")
-  title          String         @map("title")
-  description    String?        @map("description")
+  mockExamId          Int            @id @default(autoincrement()) @map("mock_exam_id")
+  title               String         @map("title")
+  description         String?        @map("description")
   /// Date and start time of the exam (stored in UTC)
-  examDate       DateTime       @map("exam_date")
-  venue          String         @map("venue")
-  price          Decimal        @map("price") @db.Decimal(10, 2)
-  currencyCode   String         @default("LKR") @map("currency_code") @db.VarChar(3)
-  totalSlots     Int            @map("total_slots")
-  status         MockExamStatus @default(DRAFT) @map("status")
+  examDate            DateTime       @map("exam_date")
+  venue               String         @map("venue")
+  price               Decimal        @map("price") @db.Decimal(10, 2)
+  currencyCode        String         @default("LKR") @map("currency_code") @db.VarChar(3)
+  totalSlots          Int            @map("total_slots")
+  status              MockExamStatus @default(DRAFT) @map("status")
+  /// Admin override: keep a PUBLISHED exam listed and bookable after its date has passed
+  keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
   /// R2 object key of the poster; served through GET /api/public/mock-exams/:mockExamId/poster
-  posterImageKey String?        @map("poster_image_key")
-  createdBy      Int            @map("created_by")
-  createdAt      DateTime       @default(now()) @map("created_at")
-  updatedAt      DateTime       @updatedAt @map("updated_at")
+  posterImageKey      String?        @map("poster_image_key")
+  createdBy           Int            @map("created_by")
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
 
   creator  User              @relation("CreatedMockExams", fields: [createdBy], references: [userId], onDelete: Restrict)
   bookings MockExamBooking[]
