@@ -20,7 +20,8 @@ async function countPaidBookings(mockExamIds) {
 async function listExams({ status, upcomingOnly = false } = {}) {
   const where = {};
   if (status) where.status = status;
-  if (upcomingOnly) where.examDate = { gte: new Date() };
+  // An admin can keep an exam public after its date (keepPublicAfterDate)
+  if (upcomingOnly) where.OR = [{ examDate: { gte: new Date() } }, { keepPublicAfterDate: true }];
   return prisma.mockExam.findMany({
     where,
     orderBy: upcomingOnly ? { examDate: "asc" } : { examDate: "desc" },
@@ -159,7 +160,7 @@ async function listStudentPaidBookings(studentId) {
 /** A student's unpaid registrations for exams that have not happened yet, newest first */
 async function listStudentOpenBookings(studentId) {
   return prisma.mockExamBooking.findMany({
-    where: { studentId, status: { in: ["PENDING", "FAILED"] }, mockExam: { examDate: { gte: new Date() } } },
+    where: { studentId, status: { in: ["PENDING", "FAILED"] }, mockExam: { OR: [{ examDate: { gte: new Date() } }, { keepPublicAfterDate: true }] } },
     orderBy: { createdAt: "desc" },
     include: { mockExam: true },
   });
