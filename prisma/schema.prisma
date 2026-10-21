@@ -569,14 +569,15 @@ model QuestionBank {
   status       QuestionStatus @map("status")
   explanation  String?        @map("explanation")
 
-  course           Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  module           Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
-  creator          User                      @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
-  options          QuestionOption[]
-  examQuestions    ExamQuestion[]
-  studentAnswers   StudentAnswer[]
-  practiceProgress StudentPracticeProgress[]
-  mockExamAnswers  StudentMockExamAnswer[]
+  course            Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module            Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
+  creator           User                      @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
+  options           QuestionOption[]
+  examQuestions     ExamQuestion[]
+  studentAnswers    StudentAnswer[]
+  practiceProgress  StudentPracticeProgress[]
+  mockExamAnswers   StudentMockExamAnswer[]
+  mockExamQuestions StudentMockExamQuestion[]
 
   @@map("question_bank")
 }
@@ -1074,10 +1075,11 @@ model StudentMockExam {
   durationMins   Int      @map("duration_mins")
   createdAt      DateTime @default(now()) @map("created_at")
 
-  student  Student                  @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  course   Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  module   Module?                  @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
-  attempts StudentMockExamAttempt[]
+  student   Student                   @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  course    Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module    Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
+  attempts  StudentMockExamAttempt[]
+  questions StudentMockExamQuestion[]
 
   @@map("student_mock_exams")
 }
@@ -1568,4 +1570,20 @@ model WorkshopBooking {
   @@index([workshopId, status])
   @@index([studentId])
   @@map("workshop_bookings")
+}
+
+/// The questions a student's mock exam was made of, in the order they were shown, so a
+/// review can list every question (including ones the student skipped).
+model StudentMockExamQuestion {
+  id            Int @id @default(autoincrement())
+  mockExamId    Int @map("mock_exam_id")
+  questionId    Int @map("question_id")
+  questionOrder Int @map("question_order")
+
+  mockExam StudentMockExam @relation(fields: [mockExamId], references: [id], onDelete: Cascade)
+  question QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+
+  @@unique([mockExamId, questionId])
+  @@index([mockExamId, questionOrder])
+  @@map("student_mock_exam_questions")
 }
