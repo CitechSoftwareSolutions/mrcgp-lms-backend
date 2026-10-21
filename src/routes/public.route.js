@@ -4,6 +4,7 @@ const mockExamController = require("../controllers/mockExam.controller");
 const publicCourseController = require("../controllers/publicCourse.controller");
 const courseRegistrationController = require("../controllers/courseRegistration.controller");
 const workshopController = require("../controllers/workshop.controller");
+const eventPassController = require("../controllers/eventPass.controller");
 
 // Routes reachable WITHOUT signing in. Everything here must return only data an
 // anonymous visitor may see.
@@ -44,6 +45,9 @@ router.get("/mock-exam-bookings/:reference", mockExamController.getPublicBooking
 // POST /api/public/mock-exam-bookings/:reference/checkout - start payment ({ returnUrl })
 router.post("/mock-exam-bookings/:reference/checkout", mockExamController.startPublicCheckout);
 
+// POST /api/public/mock-exam-bookings/:reference/resend-pass - email the guest their session link again
+router.post("/mock-exam-bookings/:reference/resend-pass", mockExamController.resendPublicPass);
+
 // POST /api/public/mock-exam-bookings/:reference/verify - confirm payment after returning
 router.post("/mock-exam-bookings/:reference/verify", mockExamController.verifyPublicBooking);
 
@@ -66,8 +70,16 @@ router.get("/workshop-bookings/:reference", workshopController.getPublicBooking)
 // POST /api/public/workshop-bookings/:reference/checkout - start payment ({ returnUrl })
 router.post("/workshop-bookings/:reference/checkout", workshopController.startPublicCheckout);
 
+// POST /api/public/workshop-bookings/:reference/resend-pass - email the guest their session link again
+router.post("/workshop-bookings/:reference/resend-pass", workshopController.resendPublicPass);
+
 // POST /api/public/workshop-bookings/:reference/verify - confirm payment after returning
 router.post("/workshop-bookings/:reference/verify", workshopController.verifyPublicBooking);
+
+// A guest's personal link to one online session (workshop or mock exam). The token is the
+// guest's identity for that session only: it opens nothing else and stops after the session.
+// GET /api/public/event-pass/:token
+router.get("/event-pass/:token", eventPassController.getPublicPass);
 
 // Course registrations made on the public website. Like mock exam bookings, a
 // registration is reached only by its unguessable reference, and payment is

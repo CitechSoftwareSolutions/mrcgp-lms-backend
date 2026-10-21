@@ -57,6 +57,10 @@ router.post("/:mockExamId/bookings/:bookingId/resend-confirmation", mockExamCont
 // POST /api/admin/mock-exams/:mockExamId/bookings/:bookingId/send-payment-link - email an unpaid booking its "pay now" link
 router.post("/:mockExamId/bookings/:bookingId/send-payment-link", mockExamController.sendPaymentLink);
 
+// POST .../deactivate-pass | reactivate-pass - switch a guest's personal session link off or on (kept either way)
+router.post("/:mockExamId/bookings/:bookingId/deactivate-pass", mockExamController.deactivatePass);
+router.post("/:mockExamId/bookings/:bookingId/reactivate-pass", mockExamController.reactivatePass);
+
 // PUT /api/admin/mock-exams/:mockExamId/poster - upload or replace the poster (multipart field "poster")
 router.put("/:mockExamId/poster", handlePosterUpload, mockExamController.uploadPoster);
 

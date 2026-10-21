@@ -3,6 +3,7 @@ const workshopRepository = require("../repositories/workshop.repository");
 const storageService = require("./storage.service");
 const mpgsService = require("./mpgs.service");
 const emailService = require("./email.service");
+const eventPassService = require("./eventPass.service");
 const { detectSlipFileType } = require("../utils/fileSignature");
 const { MPGS, FRONTEND_URL, WEBSITE_URL } = require("../config/env");
 const { parseReturnUrl } = require("../utils/paymentReturn");
@@ -109,6 +110,8 @@ function parseWorkshopInput(body = {}, { partial = false } = {}) {
     data.isFeatured = body.isFeatured;
   }
 
+  if (has("endsAt")) data.endsAt = eventPassService.parseEndsAt(body.endsAt);
+
   if (has("keepPublicAfterDate")) {
     if (typeof body.keepPublicAfterDate !== "boolean") {
       throw new BadRequestError("keepPublicAfterDate must be true or false");
@@ -168,6 +171,9 @@ function formatPublicWorkshop(workshop, bookedSlots) {
     availableSlots: Math.max(workshop.totalSlots - bookedSlots, 0),
     isBookable: isBookable(workshop, bookedSlots),
     isFeatured: workshop.isFeatured,
+    /** Online sessions are joined through a personal link, never a public one */
+    isOnline: eventPassService.isOnline(workshop),
+    endsAt: workshop.endsAt ?? null,
     posterUrl: posterPath(workshop),
   };
 }
@@ -200,13 +206,15 @@ function formatBooking(booking, bookedSlots) {
     slotNumber: booking.slotNumber,
     paidAt: booking.paidAt,
     createdAt: booking.createdAt,
-    // The join link is a perk of a confirmed seat: unpaid bookings never see it
-    joinUrl: booking.status === "PAID" ? booking.workshop?.joinUrl ?? null : null,
+    // The raw join link is only for an LMS student (signed in). A guest from the website joins through the
+    // personal session link in their email, which is limited to this session and switches itself off afterwards.
+    joinUrl: booking.status === "PAID" && booking.source === "LMS" ? booking.workshop?.joinUrl ?? null : null,
+    hasPass: Boolean(booking.passTokenHash),
     workshop: booking.workshop ? formatPublicWorkshop(booking.workshop, bookedSlots) : undefined,
   };
 }
 
-function formatAdminBooking(booking) {
+function formatAdminBooking(booking, event) {
   return {
     bookingId: booking.bookingId,
     reference: booking.reference,
@@ -225,6 +233,8 @@ function formatAdminBooking(booking) {
     paidAt: booking.paidAt,
     emailSentAt: booking.emailSentAt,
     createdAt: booking.createdAt,
+    /** State of the guest's personal session link (never the link itself) */
+    pass: eventPassService.adminPassView("workshop", booking, event),
   };
 }
 
@@ -262,6 +272,7 @@ async function getWorkshop(workshopIdParam) {
 
 async function createWorkshop(body, createdBy) {
   const data = parseWorkshopInput(body);
+  eventPassService.assertEndsAfterStart(data.startsAt, data.endsAt);
   const workshop = await workshopRepository.createWorkshop({
     ...data,
     currencyCode: MPGS.CURRENCY,
@@ -273,9 +284,13 @@ async function createWorkshop(body, createdBy) {
 
 async function updateWorkshop(workshopIdParam, body) {
   const workshopId = parseId(workshopIdParam, "workshop ID");
-  await findWorkshopOrThrow(workshopId);
+  const existing = await findWorkshopOrThrow(workshopId);
   const data = parseWorkshopInput(body, { partial: true });
   if (Object.keys(data).length === 0) throw new BadRequestError("No changes were sent");
+  eventPassService.assertEndsAfterStart(
+    data.startsAt ?? existing.startsAt,
+    data.endsAt !== undefined ? data.endsAt : existing.endsAt
+  );
 
   const bookedSlots = await bookedSlotsFor(workshopId);
   if (data.totalSlots !== undefined && data.totalSlots < bookedSlots) {
@@ -302,14 +317,14 @@ async function deleteWorkshop(workshopIdParam) {
 
 async function listBookings(workshopIdParam, query = {}) {
   const workshopId = parseId(workshopIdParam, "workshop ID");
-  await findWorkshopOrThrow(workshopId);
+  const event = await findWorkshopOrThrow(workshopId);
   const status = query.status ? String(query.status).toUpperCase() : undefined;
   if (status && !BOOKING_STATUSES.includes(status)) {
     throw new BadRequestError(`Status must be one of ${BOOKING_STATUSES.join(", ")}`);
   }
   const search = query.search ? String(query.search).trim().slice(0, 100) : undefined;
   const bookings = await workshopRepository.listBookings(workshopId, { status, search });
-  return bookings.map(formatAdminBooking);
+  return bookings.map((b) => formatAdminBooking(b, event));
 }
 
 async function uploadPoster(workshopIdParam, file) {
@@ -359,7 +374,8 @@ async function resendConfirmation(workshopIdParam, bookingIdParam) {
 
   const result = await sendConfirmationEmail(booking);
   if (!result.sent) throw new ConflictError(`The email could not be sent: ${result.error || "unknown error"}`);
-  return formatAdminBooking(await workshopRepository.findBookingById(bookingId));
+  const fresh = await workshopRepository.findBookingById(bookingId);
+  return formatAdminBooking(fresh, fresh.workshop);
 }
 
 /** Email an unpaid booking its "pay now" link again */
@@ -373,7 +389,7 @@ async function sendPaymentLink(workshopIdParam, bookingIdParam) {
 
   const result = await sendPaymentRequestEmail(booking);
   if (!result.sent) throw new ConflictError(`The email could not be sent: ${result.error || "unknown error"}`);
-  return formatAdminBooking(booking);
+  return formatAdminBooking(booking, booking.workshop);
 }
 
 // ── Public / student ────────────────────────────────────────────────────────
@@ -606,22 +622,78 @@ async function sendPaymentRequestEmail(booking) {
 }
 
 async function sendConfirmationEmail(booking) {
+  const event = booking.workshop;
+
+  // A guest from the website has no LMS login: an online session is joined through a personal link
+  // in this email. Issuing it here means a re-sent confirmation always carries a working link
+  // (the old one stops working, so a link that leaked can be replaced).
+  let passUrl = null;
+  if (eventPassService.isPassEligible(booking, event)) {
+    ({ url: passUrl } = await eventPassService.issuePass("workshop", booking.bookingId));
+  }
+
   const result = await emailService.sendWorkshopBookingConfirmation({
     to: booking.email,
     fullName: [booking.firstName, booking.lastName].filter(Boolean).join(" "),
-    workshopTitle: booking.workshop.title,
+    workshopTitle: event.title,
     slotNumber: booking.slotNumber,
-    startsAt: booking.workshop.startsAt,
-    venue: booking.workshop.venue,
+    startsAt: event.startsAt,
+    venue: event.venue,
     amount: Number(booking.amount),
     currencyCode: booking.currencyCode,
     reference: booking.reference,
-    joinUrl: booking.workshop.joinUrl,
+    // An LMS student joins through the portal; a website guest through their personal session link
+    joinUrl: booking.source === "LMS" ? event.joinUrl : null,
+    passUrl,
   });
   if (result.sent) {
     await workshopRepository.updateBooking(booking.bookingId, { emailSentAt: new Date() });
   }
   return result;
+}
+
+/** Switch a guest's personal session link off or on (admin). The link is kept either way. */
+async function setPassRevoked(workshopIdParam, bookingIdParam, revoked) {
+  const workshopId = parseId(workshopIdParam, "workshop ID");
+  const bookingId = parseId(bookingIdParam, "booking ID");
+  const booking = await workshopRepository.findBookingById(bookingId);
+  if (!booking || booking.workshopId !== workshopId) throw new NotFoundError("Booking not found");
+  if (!booking.passTokenHash) {
+    throw new ConflictError("This booking has no session link yet. Send the confirmation to issue one.");
+  }
+  await eventPassService.setRevoked("workshop", bookingId, revoked);
+  const fresh = await workshopRepository.findBookingById(bookingId);
+  return formatAdminBooking(fresh, fresh.workshop);
+}
+
+const deactivatePass = (a, b) => setPassRevoked(a, b, true);
+const reactivatePass = (a, b) => setPassRevoked(a, b, false);
+
+/**
+ * A guest who lost their email asks for their session link again. The new link goes only to
+ * the email on the booking, so knowing the booking reference reveals nothing.
+ */
+async function resendPassByReference(reference) {
+  if (typeof reference !== "string" || !/^[0-9a-f-]{36}$/i.test(reference)) throw new NotFoundError("Booking not found");
+  const booking = await workshopRepository.findBookingByReference(reference);
+  if (!booking) throw new NotFoundError("Booking not found");
+  const event = booking.workshop;
+  if (!eventPassService.isPassEligible(booking, event)) {
+    throw new ConflictError("This booking does not have an online session link");
+  }
+  if (booking.passRevokedAt) throw new ConflictError("This session link has been switched off. Please contact us.");
+  if (new Date() > eventPassService.eventWindow("workshop", event).expiresAt) {
+    throw new ConflictError("This session has ended, so its link is no longer active");
+  }
+  if (eventPassService.resendTooSoon(booking)) {
+    throw new eventPassService.AppError(
+      "We just sent your link. Please wait a couple of minutes, then check your inbox and spam folder.",
+      429
+    );
+  }
+  const result = await sendConfirmationEmail(booking);
+  if (!result.sent) throw new eventPassService.AppError("We could not send the email. Please try again shortly.", 503);
+  return { sent: true };
 }
 
 module.exports = {
@@ -636,6 +708,9 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  deactivatePass,
+  reactivatePass,
+  resendPassByReference,
   listPublicWorkshops,
   getPublicWorkshop,
   getPosterUrl,

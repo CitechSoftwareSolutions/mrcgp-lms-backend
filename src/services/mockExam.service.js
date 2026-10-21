@@ -3,6 +3,7 @@ const mockExamRepository = require("../repositories/mockExam.repository");
 const storageService = require("./storage.service");
 const mpgsService = require("./mpgs.service");
 const emailService = require("./email.service");
+const eventPassService = require("./eventPass.service");
 const { detectSlipFileType } = require("../utils/fileSignature");
 const { MPGS, FRONTEND_URL, WEBSITE_URL } = require("../config/env");
 const { parseReturnUrl } = require("../utils/paymentReturn");
@@ -91,6 +92,9 @@ function parseExamInput(body = {}, { partial = false } = {}) {
     data.isFeatured = body.isFeatured;
   }
 
+  if (!partial || has("joinUrl")) data.joinUrl = eventPassService.parseJoinUrl(body.joinUrl);
+  if (has("endsAt")) data.endsAt = eventPassService.parseEndsAt(body.endsAt);
+
   if (has("keepPublicAfterDate")) {
     if (typeof body.keepPublicAfterDate !== "boolean") {
       throw new BadRequestError("keepPublicAfterDate must be true or false");
@@ -150,6 +154,9 @@ function formatPublicExam(exam, bookedSlots) {
     availableSlots: Math.max(exam.totalSlots - bookedSlots, 0),
     isBookable: isBookable(exam, bookedSlots),
     isFeatured: exam.isFeatured,
+    /** Online sessions are joined through a personal link, never a public one */
+    isOnline: eventPassService.isOnline(exam),
+    endsAt: exam.endsAt ?? null,
     posterUrl: posterPath(exam),
   };
 }
@@ -159,6 +166,7 @@ function formatAdminExam(exam, bookedSlots) {
     ...formatPublicExam(exam, bookedSlots),
     status: exam.status,
     keepPublicAfterDate: exam.keepPublicAfterDate,
+    joinUrl: exam.joinUrl,
     posterImageKey: exam.posterImageKey,
     createdBy: exam.createdBy,
     createdAt: exam.createdAt,
@@ -181,11 +189,13 @@ function formatBooking(booking, bookedSlots) {
     slotNumber: booking.slotNumber,
     paidAt: booking.paidAt,
     createdAt: booking.createdAt,
+    joinUrl: booking.status === "PAID" && booking.source === "LMS" ? booking.mockExam?.joinUrl ?? null : null,
+    hasPass: Boolean(booking.passTokenHash),
     exam: booking.mockExam ? formatPublicExam(booking.mockExam, bookedSlots) : undefined,
   };
 }
 
-function formatAdminBooking(booking) {
+function formatAdminBooking(booking, event) {
   return {
     bookingId: booking.bookingId,
     reference: booking.reference,
@@ -204,6 +214,8 @@ function formatAdminBooking(booking) {
     paidAt: booking.paidAt,
     emailSentAt: booking.emailSentAt,
     createdAt: booking.createdAt,
+    /** State of the guest's personal session link (never the link itself) */
+    pass: eventPassService.adminPassView("mock_exam", booking, event),
   };
 }
 
@@ -241,6 +253,7 @@ async function getExam(mockExamIdParam) {
 
 async function createExam(body, createdBy) {
   const data = parseExamInput(body);
+  eventPassService.assertEndsAfterStart(data.examDate, data.endsAt);
   const exam = await mockExamRepository.createExam({
     ...data,
     currencyCode: MPGS.CURRENCY,
@@ -252,9 +265,13 @@ async function createExam(body, createdBy) {
 
 async function updateExam(mockExamIdParam, body) {
   const mockExamId = parseId(mockExamIdParam, "mock exam ID");
-  await findExamOrThrow(mockExamId);
+  const existing = await findExamOrThrow(mockExamId);
   const data = parseExamInput(body, { partial: true });
   if (Object.keys(data).length === 0) throw new BadRequestError("No changes were sent");
+  eventPassService.assertEndsAfterStart(
+    data.examDate ?? existing.examDate,
+    data.endsAt !== undefined ? data.endsAt : existing.endsAt
+  );
 
   const bookedSlots = await bookedSlotsFor(mockExamId);
   if (data.totalSlots !== undefined && data.totalSlots < bookedSlots) {
@@ -281,14 +298,14 @@ async function deleteExam(mockExamIdParam) {
 
 async function listBookings(mockExamIdParam, query = {}) {
   const mockExamId = parseId(mockExamIdParam, "mock exam ID");
-  await findExamOrThrow(mockExamId);
+  const event = await findExamOrThrow(mockExamId);
   const status = query.status ? String(query.status).toUpperCase() : undefined;
   if (status && !BOOKING_STATUSES.includes(status)) {
     throw new BadRequestError(`Status must be one of ${BOOKING_STATUSES.join(", ")}`);
   }
   const search = query.search ? String(query.search).trim().slice(0, 100) : undefined;
   const bookings = await mockExamRepository.listBookings(mockExamId, { status, search });
-  return bookings.map(formatAdminBooking);
+  return bookings.map((b) => formatAdminBooking(b, event));
 }
 
 async function uploadPoster(mockExamIdParam, file) {
@@ -338,7 +355,8 @@ async function resendConfirmation(mockExamIdParam, bookingIdParam) {
 
   const result = await sendConfirmationEmail(booking);
   if (!result.sent) throw new ConflictError(`The email could not be sent: ${result.error || "unknown error"}`);
-  return formatAdminBooking(await mockExamRepository.findBookingById(bookingId));
+  const fresh = await mockExamRepository.findBookingById(bookingId);
+  return formatAdminBooking(fresh, fresh.mockExam);
 }
 
 /** Email an unpaid booking its "pay now" link again */
@@ -352,7 +370,7 @@ async function sendPaymentLink(mockExamIdParam, bookingIdParam) {
 
   const result = await sendPaymentRequestEmail(booking);
   if (!result.sent) throw new ConflictError(`The email could not be sent: ${result.error || "unknown error"}`);
-  return formatAdminBooking(booking);
+  return formatAdminBooking(booking, booking.mockExam);
 }
 
 // ── Public / student ────────────────────────────────────────────────────────
@@ -585,21 +603,77 @@ async function sendPaymentRequestEmail(booking) {
 }
 
 async function sendConfirmationEmail(booking) {
+  const event = booking.mockExam;
+
+  // A guest from the website has no LMS login: an online session is joined through a personal link
+  // in this email. Issuing it here means a re-sent confirmation always carries a working link
+  // (the old one stops working, so a link that leaked can be replaced).
+  let passUrl = null;
+  if (eventPassService.isPassEligible(booking, event)) {
+    ({ url: passUrl } = await eventPassService.issuePass("mock_exam", booking.bookingId));
+  }
+
   const result = await emailService.sendMockExamBookingConfirmation({
     to: booking.email,
     fullName: [booking.firstName, booking.lastName].filter(Boolean).join(" "),
-    examTitle: booking.mockExam.title,
+    examTitle: event.title,
     slotNumber: booking.slotNumber,
-    examDate: booking.mockExam.examDate,
-    venue: booking.mockExam.venue,
+    examDate: event.examDate,
+    venue: event.venue,
     amount: Number(booking.amount),
     currencyCode: booking.currencyCode,
     reference: booking.reference,
+    joinUrl: booking.source === "LMS" ? event.joinUrl : null,
+    passUrl,
   });
   if (result.sent) {
     await mockExamRepository.updateBooking(booking.bookingId, { emailSentAt: new Date() });
   }
   return result;
+}
+
+/** Switch a guest's personal session link off or on (admin). The link is kept either way. */
+async function setPassRevoked(mockExamIdParam, bookingIdParam, revoked) {
+  const mockExamId = parseId(mockExamIdParam, "mock exam ID");
+  const bookingId = parseId(bookingIdParam, "booking ID");
+  const booking = await mockExamRepository.findBookingById(bookingId);
+  if (!booking || booking.mockExamId !== mockExamId) throw new NotFoundError("Booking not found");
+  if (!booking.passTokenHash) {
+    throw new ConflictError("This booking has no session link yet. Send the confirmation to issue one.");
+  }
+  await eventPassService.setRevoked("mock_exam", bookingId, revoked);
+  const fresh = await mockExamRepository.findBookingById(bookingId);
+  return formatAdminBooking(fresh, fresh.mockExam);
+}
+
+const deactivatePass = (a, b) => setPassRevoked(a, b, true);
+const reactivatePass = (a, b) => setPassRevoked(a, b, false);
+
+/**
+ * A guest who lost their email asks for their session link again. The new link goes only to
+ * the email on the booking, so knowing the booking reference reveals nothing.
+ */
+async function resendPassByReference(reference) {
+  if (typeof reference !== "string" || !/^[0-9a-f-]{36}$/i.test(reference)) throw new NotFoundError("Booking not found");
+  const booking = await mockExamRepository.findBookingByReference(reference);
+  if (!booking) throw new NotFoundError("Booking not found");
+  const event = booking.mockExam;
+  if (!eventPassService.isPassEligible(booking, event)) {
+    throw new ConflictError("This booking does not have an online session link");
+  }
+  if (booking.passRevokedAt) throw new ConflictError("This session link has been switched off. Please contact us.");
+  if (new Date() > eventPassService.eventWindow("mock_exam", event).expiresAt) {
+    throw new ConflictError("This session has ended, so its link is no longer active");
+  }
+  if (eventPassService.resendTooSoon(booking)) {
+    throw new eventPassService.AppError(
+      "We just sent your link. Please wait a couple of minutes, then check your inbox and spam folder.",
+      429
+    );
+  }
+  const result = await sendConfirmationEmail(booking);
+  if (!result.sent) throw new eventPassService.AppError("We could not send the email. Please try again shortly.", 503);
+  return { sent: true };
 }
 
 module.exports = {
@@ -614,6 +688,9 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  deactivatePass,
+  reactivatePass,
+  resendPassByReference,
   listPublicExams,
   getPublicExam,
   getPosterUrl,

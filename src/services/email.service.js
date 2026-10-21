@@ -1096,7 +1096,7 @@ MRCGP Fast Track
    * @param {string} params.reference
    * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
    */
-  async sendMockExamBookingConfirmation({ to, fullName, examTitle, slotNumber, examDate, venue, amount, currencyCode, reference }) {
+  async sendMockExamBookingConfirmation({ to, fullName, examTitle, slotNumber, examDate, venue, amount, currencyCode, reference, joinUrl, passUrl }) {
     const { dateText, timeText, amountText } = this._mockExamFacts({ examDate, amount, currencyCode });
     const subject = `Mock Exam Booking Confirmed - Slot ${slotNumber} - ${examTitle}`;
 
@@ -1113,7 +1113,17 @@ MRCGP Fast Track
         ["Amount paid", escapeHtml(amountText)],
         ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
       ],
-      footerHtml: "Please arrive at the venue a little before the start time and keep this email for your records.",
+      // A website guest taking an online mock exam gets a personal, time-limited session page
+      button: passUrl
+        ? { label: "Open My Session Page", url: passUrl }
+        : joinUrl
+          ? { label: "Join the Mock Exam", url: joinUrl }
+          : undefined,
+      footerHtml: passUrl
+        ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again."
+        : joinUrl
+          ? "Please keep this email: it holds your slot number and your link to join the mock exam. Do not share the link."
+          : "Please arrive at the venue a little before the start time and keep this email for your records.",
     });
 
     const text = `Dear ${fullName},
@@ -1127,7 +1137,7 @@ Venue       : ${venue}
 Amount paid : ${amountText}
 Reference   : ${reference}
 
-Please arrive at the venue a little before the start time and keep this email for your records.
+${passUrl ? `Open your session page: ${passUrl}\n\n` : joinUrl ? `Join the mock exam: ${joinUrl}\n\n` : ""}${passUrl ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again." : joinUrl ? "Please keep this email: it holds your slot number and your link to join the mock exam. Do not share the link." : "Please arrive at the venue a little before the start time and keep this email for your records."}
 
 Regards,
 MRCGP Fast Track
@@ -1210,7 +1220,7 @@ MRCGP Fast Track
    * @param {string|null} [params.joinUrl]
    * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
    */
-  async sendWorkshopBookingConfirmation({ to, fullName, workshopTitle, slotNumber, startsAt, venue, amount, currencyCode, reference, joinUrl }) {
+  async sendWorkshopBookingConfirmation({ to, fullName, workshopTitle, slotNumber, startsAt, venue, amount, currencyCode, reference, joinUrl, passUrl }) {
     const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, currencyCode });
     const subject = `Workshop Booking Confirmed - Seat ${slotNumber} - ${workshopTitle}`;
 
@@ -1227,10 +1237,17 @@ MRCGP Fast Track
         ["Amount paid", escapeHtml(amountText)],
         ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
       ],
-      button: joinUrl ? { label: "Join the Workshop", url: joinUrl } : undefined,
-      footerHtml: joinUrl
-        ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link."
-        : "Please arrive a little before the start time and keep this email for your records.",
+      // A website guest gets a personal, time-limited session page; an LMS student joins directly
+      button: passUrl
+        ? { label: "Open My Session Page", url: passUrl }
+        : joinUrl
+          ? { label: "Join the Workshop", url: joinUrl }
+          : undefined,
+      footerHtml: passUrl
+        ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again."
+        : joinUrl
+          ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link."
+          : "Please arrive a little before the start time and keep this email for your records.",
     });
 
     const text = `Dear ${fullName},
@@ -1243,8 +1260,8 @@ Time        : ${timeText}
 Venue       : ${venue}
 Amount paid : ${amountText}
 Reference   : ${reference}
-${joinUrl ? `\nJoin the workshop: ${joinUrl}\n` : ""}
-${joinUrl ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link." : "Please arrive a little before the start time and keep this email for your records."}
+${passUrl ? `\nOpen your session page: ${passUrl}\n` : joinUrl ? `\nJoin the workshop: ${joinUrl}\n` : ""}
+${passUrl ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again." : joinUrl ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link." : "Please arrive a little before the start time and keep this email for your records."}
 
 Regards,
 MRCGP Fast Track

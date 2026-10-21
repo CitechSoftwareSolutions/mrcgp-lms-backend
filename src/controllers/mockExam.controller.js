@@ -64,6 +64,16 @@ const sendPaymentLink = handle(async (req, res) => {
   res.status(200).json({ success: true, message: "Payment link sent", data });
 });
 
+const deactivatePass = handle(async (req, res) => {
+  const data = await mockExamService.deactivatePass(req.params.mockExamId, req.params.bookingId);
+  res.status(200).json({ success: true, message: "Session link switched off", data });
+});
+
+const reactivatePass = handle(async (req, res) => {
+  const data = await mockExamService.reactivatePass(req.params.mockExamId, req.params.bookingId);
+  res.status(200).json({ success: true, message: "Session link switched on", data });
+});
+
 // ── Public: /api/public/mock-exams, /api/public/mock-exam-bookings ──────────
 
 const listPublicExams = handle(async (req, res) => {
@@ -104,6 +114,11 @@ const verifyPublicBooking = handle(async (req, res) => {
   res.status(200).json({ success: true, message: "Booking status checked", data });
 });
 
+const resendPublicPass = handle(async (req, res) => {
+  const data = await mockExamService.resendPassByReference(req.params.reference);
+  res.status(200).json({ success: true, message: "Session link sent", data });
+});
+
 // ── LMS student: /api/student-mock-exams ────────────────────────────────────
 
 const listStudentExams = handle(async (req, res) => {
@@ -142,6 +157,9 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  deactivatePass,
+  reactivatePass,
+  resendPublicPass,
   listPublicExams,
   getPublicExam,
   redirectToPoster,

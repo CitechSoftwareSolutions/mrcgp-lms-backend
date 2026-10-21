@@ -1293,6 +1293,10 @@ model MockExam {
   keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
   /// Shown first on the public lists and in the website's home slideshow
   isFeatured          Boolean        @default(false) @map("is_featured")
+  /// Link to join an online mock exam; only ever given through a booking's personal session link
+  joinUrl             String?        @map("join_url")
+  /// When it ends (stored in UTC); a session link stops working shortly after. Empty: 3 hours after the start
+  endsAt              DateTime?      @map("ends_at")
   /// R2 object key of the poster; served through GET /api/public/mock-exams/:mockExamId/poster
   posterImageKey      String?        @map("poster_image_key")
   createdBy           Int            @map("created_by")
@@ -1309,28 +1313,34 @@ model MockExam {
 /// One candidate's booking for a mock exam. It holds no seat until payment is
 /// verified: then it becomes PAID and receives the next slot number.
 model MockExamBooking {
-  bookingId    Int                   @id @default(autoincrement()) @map("booking_id")
+  bookingId        Int                   @id @default(autoincrement()) @map("booking_id")
   /// Unguessable id handed to the candidate's browser; public endpoints look bookings up by it
-  reference    String                @unique @default(uuid()) @map("reference")
-  mockExamId   Int                   @map("mock_exam_id")
+  reference        String                @unique @default(uuid()) @map("reference")
+  mockExamId       Int                   @map("mock_exam_id")
   /// Set when the booking was made from the LMS student portal
-  studentId    Int?                  @map("student_id")
-  source       MockExamBookingSource @map("source")
-  firstName    String                @map("first_name")
-  lastName     String?               @map("last_name")
-  email        String                @map("email")
-  phone        String?               @map("phone")
+  studentId        Int?                  @map("student_id")
+  source           MockExamBookingSource @map("source")
+  firstName        String                @map("first_name")
+  lastName         String?               @map("last_name")
+  email            String                @map("email")
+  phone            String?               @map("phone")
   /// Price at the time of booking, so a later price change never alters it
-  amount       Decimal               @map("amount") @db.Decimal(10, 2)
-  currencyCode String                @map("currency_code") @db.VarChar(3)
-  status       MockExamBookingStatus @default(PENDING) @map("status")
+  amount           Decimal               @map("amount") @db.Decimal(10, 2)
+  currencyCode     String                @map("currency_code") @db.VarChar(3)
+  status           MockExamBookingStatus @default(PENDING) @map("status")
   /// The latest payment gateway order started for this booking
-  orderId      String?               @unique @map("order_id")
-  slotNumber   Int?                  @map("slot_number")
-  paidAt       DateTime?             @map("paid_at")
-  emailSentAt  DateTime?             @map("email_sent_at")
-  createdAt    DateTime              @default(now()) @map("created_at")
-  updatedAt    DateTime              @updatedAt @map("updated_at")
+  orderId          String?               @unique @map("order_id")
+  slotNumber       Int?                  @map("slot_number")
+  paidAt           DateTime?             @map("paid_at")
+  emailSentAt      DateTime?             @map("email_sent_at")
+  /// Personal session link (see eventPass.service): only a hash of its secret is kept, never the secret
+  passTokenHash    String?               @unique @map("pass_token_hash")
+  passIssuedAt     DateTime?             @map("pass_issued_at")
+  /// Set by an admin to switch the link off; the row is kept, and clearing it switches the link back on
+  passRevokedAt    DateTime?             @map("pass_revoked_at")
+  passLastOpenedAt DateTime?             @map("pass_last_opened_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
 
   mockExam MockExam @relation(fields: [mockExamId], references: [mockExamId], onDelete: Restrict)
   student  Student? @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
@@ -1515,6 +1525,8 @@ model Workshop {
   keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
   /// Shown first on the public lists and in the website's home slideshow
   isFeatured          Boolean        @default(false) @map("is_featured")
+  /// When it ends (stored in UTC); a session link stops working shortly after. Empty: 3 hours after the start
+  endsAt              DateTime?      @map("ends_at")
   /// R2 object key of the poster; served through GET /api/public/workshops/:workshopId/poster
   posterImageKey      String?        @map("poster_image_key")
   createdBy           Int            @map("created_by")
@@ -1531,28 +1543,34 @@ model Workshop {
 /// One candidate's booking for a workshop. It holds no seat until payment is
 /// verified: then it becomes PAID and receives the next slot number.
 model WorkshopBooking {
-  bookingId    Int                   @id @default(autoincrement()) @map("booking_id")
+  bookingId        Int                   @id @default(autoincrement()) @map("booking_id")
   /// Unguessable id handed to the candidate's browser; public endpoints look bookings up by it
-  reference    String                @unique @default(uuid()) @map("reference")
-  workshopId   Int                   @map("workshop_id")
+  reference        String                @unique @default(uuid()) @map("reference")
+  workshopId       Int                   @map("workshop_id")
   /// Set when the booking was made from the LMS student portal
-  studentId    Int?                  @map("student_id")
-  source       WorkshopBookingSource @map("source")
-  firstName    String                @map("first_name")
-  lastName     String?               @map("last_name")
-  email        String                @map("email")
-  phone        String?               @map("phone")
+  studentId        Int?                  @map("student_id")
+  source           WorkshopBookingSource @map("source")
+  firstName        String                @map("first_name")
+  lastName         String?               @map("last_name")
+  email            String                @map("email")
+  phone            String?               @map("phone")
   /// Price at the time of booking, so a later price change never alters it
-  amount       Decimal               @map("amount") @db.Decimal(10, 2)
-  currencyCode String                @map("currency_code") @db.VarChar(3)
-  status       WorkshopBookingStatus @default(PENDING) @map("status")
+  amount           Decimal               @map("amount") @db.Decimal(10, 2)
+  currencyCode     String                @map("currency_code") @db.VarChar(3)
+  status           WorkshopBookingStatus @default(PENDING) @map("status")
   /// The latest payment gateway order started for this booking
-  orderId      String?               @unique @map("order_id")
-  slotNumber   Int?                  @map("slot_number")
-  paidAt       DateTime?             @map("paid_at")
-  emailSentAt  DateTime?             @map("email_sent_at")
-  createdAt    DateTime              @default(now()) @map("created_at")
-  updatedAt    DateTime              @updatedAt @map("updated_at")
+  orderId          String?               @unique @map("order_id")
+  slotNumber       Int?                  @map("slot_number")
+  paidAt           DateTime?             @map("paid_at")
+  emailSentAt      DateTime?             @map("email_sent_at")
+  /// Personal session link (see eventPass.service): only a hash of its secret is kept, never the secret
+  passTokenHash    String?               @unique @map("pass_token_hash")
+  passIssuedAt     DateTime?             @map("pass_issued_at")
+  /// Set by an admin to switch the link off; the row is kept, and clearing it switches the link back on
+  passRevokedAt    DateTime?             @map("pass_revoked_at")
+  passLastOpenedAt DateTime?             @map("pass_last_opened_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
 
   workshop Workshop @relation(fields: [workshopId], references: [workshopId], onDelete: Restrict)
   student  Student? @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
