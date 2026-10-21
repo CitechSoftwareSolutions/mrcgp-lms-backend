@@ -459,7 +459,7 @@ async function createBooking(mockExamIdParam, body, { studentId = null } = {}) {
 /** Where a candidate pays for their booking: the site they registered on */
 function paymentLink(booking) {
   return booking.source === "LMS"
-    ? `${FRONTEND_URL.replace(/\/$/, "")}/student/exam-bookings?pay=${booking.reference}`
+    ? `${FRONTEND_URL.replace(/\/$/, "")}/student/mock-exams?pay=${booking.reference}`
     : `${WEBSITE_URL}/exams/booking?ref=${booking.reference}`;
 }
 

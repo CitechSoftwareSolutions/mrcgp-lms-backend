@@ -246,7 +246,7 @@ async function run() {
     await mockExamService.createBooking(7, FORM, { studentId: 12 });
     await mockExamService.createBooking(7, FORM);
     assert.strictEqual(paymentEmails.length, 2);
-    assert.ok(paymentEmails[0].payUrl.endsWith(`/student/exam-bookings?pay=${REF}`), paymentEmails[0].payUrl);
+    assert.ok(paymentEmails[0].payUrl.endsWith(`/student/mock-exams?pay=${REF}`), paymentEmails[0].payUrl);
     assert.ok(paymentEmails[1].payUrl.endsWith(`/exams/booking?ref=${REF}`), paymentEmails[1].payUrl);
     assert.strictEqual(paymentEmails[0].amount, 30000);
     assert.strictEqual(paymentEmails[0].venue, "Colombo");
@@ -360,7 +360,7 @@ async function run() {
       return { sessionId: "X" };
     };
     await expectStatus(
-      mockExamService.startCheckout(REF, { returnUrl: "https://lms.mrcgpfasttrack.com/student/exam-bookings/result" }),
+      mockExamService.startCheckout(REF, { returnUrl: "https://lms.mrcgpfasttrack.com/student/mock-exams/result" }),
       409,
       "already paid"
     );
