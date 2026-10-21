@@ -1291,6 +1291,8 @@ model MockExam {
   status              MockExamStatus @default(DRAFT) @map("status")
   /// Admin override: keep a PUBLISHED exam listed and bookable after its date has passed
   keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
+  /// Shown first on the public lists and in the website's home slideshow
+  isFeatured          Boolean        @default(false) @map("is_featured")
   /// R2 object key of the poster; served through GET /api/public/mock-exams/:mockExamId/poster
   posterImageKey      String?        @map("poster_image_key")
   createdBy           Int            @map("created_by")
@@ -1511,6 +1513,8 @@ model Workshop {
   status              WorkshopStatus @default(DRAFT) @map("status")
   /// Admin override: keep a PUBLISHED workshop listed and bookable after its date has passed
   keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
+  /// Shown first on the public lists and in the website's home slideshow
+  isFeatured          Boolean        @default(false) @map("is_featured")
   /// R2 object key of the poster; served through GET /api/public/workshops/:workshopId/poster
   posterImageKey      String?        @map("poster_image_key")
   createdBy           Int            @map("created_by")

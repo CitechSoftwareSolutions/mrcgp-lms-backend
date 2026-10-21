@@ -207,6 +207,18 @@ async function run() {
     assert.strictEqual(updated.keepPublicAfterDate, true);
   });
 
+  await test("an admin can feature a mock exam; it shows as featured publicly", async () => {
+    stubExam(makeExam());
+    let saved;
+    mockExamRepository.updateExam = async (id, data) => (saved = makeExam(data));
+    await expectStatus(mockExamService.updateExam(7, { isFeatured: "yes" }), 400, "true or false");
+    const updated = await mockExamService.updateExam(7, { isFeatured: true });
+    assert.strictEqual(saved.isFeatured, true);
+    assert.strictEqual(updated.isFeatured, true);
+    stubExam(makeExam({ isFeatured: true }));
+    assert.strictEqual((await mockExamService.getPublicExam(7)).isFeatured, true);
+  });
+
   await test("createBooking refuses an email that already holds a seat", async () => {
     stubExam(makeExam());
     mockExamRepository.findPaidBookingByEmail = async () => ({ bookingId: 1 });

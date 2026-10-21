@@ -295,6 +295,18 @@ async function run() {
     assert.strictEqual(sentEmails[0].venue, "Colombo");
   });
 
+  await test("an admin can feature a workshop; it shows as featured publicly", async () => {
+    stubWorkshop(makeWorkshop());
+    let saved;
+    workshopRepository.updateWorkshop = async (id, data) => (saved = makeWorkshop(data));
+    await expectStatus(workshopService.updateWorkshop(7, { isFeatured: "yes" }), 400, "true or false");
+    const updated = await workshopService.updateWorkshop(7, { isFeatured: true });
+    assert.strictEqual(saved.isFeatured, true);
+    assert.strictEqual(updated.isFeatured, true);
+    stubWorkshop(makeWorkshop({ isFeatured: true }));
+    assert.strictEqual((await workshopService.getPublicWorkshop(7)).isFeatured, true);
+  });
+
   // ── Join link ─────────────────────────────────────────────────────────────
   await test("createWorkshop accepts an optional http(s) join link only", async () => {
     let saved;

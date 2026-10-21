@@ -104,6 +104,11 @@ function parseWorkshopInput(body = {}, { partial = false } = {}) {
     data.totalSlots = slots;
   }
 
+  if (has("isFeatured")) {
+    if (typeof body.isFeatured !== "boolean") throw new BadRequestError("isFeatured must be true or false");
+    data.isFeatured = body.isFeatured;
+  }
+
   if (has("keepPublicAfterDate")) {
     if (typeof body.keepPublicAfterDate !== "boolean") {
       throw new BadRequestError("keepPublicAfterDate must be true or false");
@@ -162,6 +167,7 @@ function formatPublicWorkshop(workshop, bookedSlots) {
     bookedSlots,
     availableSlots: Math.max(workshop.totalSlots - bookedSlots, 0),
     isBookable: isBookable(workshop, bookedSlots),
+    isFeatured: workshop.isFeatured,
     posterUrl: posterPath(workshop),
   };
 }

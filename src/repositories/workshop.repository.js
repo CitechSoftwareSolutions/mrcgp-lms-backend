@@ -24,7 +24,7 @@ async function listWorkshops({ status, upcomingOnly = false } = {}) {
   if (upcomingOnly) where.OR = [{ startsAt: { gte: new Date() } }, { keepPublicAfterDate: true }];
   return prisma.workshop.findMany({
     where,
-    orderBy: upcomingOnly ? { startsAt: "asc" } : { startsAt: "desc" },
+    orderBy: upcomingOnly ? [{ isFeatured: "desc" }, { startsAt: "asc" }] : { startsAt: "desc" },
   });
 }
 
