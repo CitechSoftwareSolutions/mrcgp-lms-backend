@@ -1,5 +1,15 @@
 const prisma = require("../config/db");
 const { selectRandomQuestions } = require("../services/questionSelector.service");
+const attemptReviewService = require("../services/attemptReview.service");
+
+/** Send a ReviewError as the standard JSON failure; anything else is a 500 */
+function sendReviewError(res, err, fallbackMessage) {
+  if (err instanceof attemptReviewService.ReviewError) {
+    return res.status(err.statusCode).json({ success: false, data: null, message: err.message });
+  }
+  console.error(fallbackMessage, err);
+  return res.status(500).json({ success: false, data: null, message: fallbackMessage });
+}
 
 /**
  * Helper to safely resolve a valid student entity from studentId, userId, or token
@@ -133,6 +143,14 @@ async function createMockExam(req, res) {
         durationMins,
       },
     });
+
+    // Remember the questions (in order) so the review can show skipped ones too.
+    // A failure here must not stop the student from taking the exam.
+    try {
+      await attemptReviewService.saveAttemptQuestions(mockExam.id, selectedQuestions);
+    } catch (err) {
+      console.error("Could not store the exam's questions for review:", err.message);
+    }
 
     // 5. Count existing attempts for this student+course+exam_source
     const existingAttemptsCount = await prisma.studentMockExamAttempt.count({
@@ -435,17 +453,44 @@ async function getMockExamAttempt(req, res) {
       });
     }
 
+    // Only the student it belongs to (or an admin) may read an attempt and its answers
+    await attemptReviewService.assertCanView(req.user, attempt.mockExam.studentId);
+
     return res.json({
       success: true,
       data: attempt,
     });
   } catch (err) {
-    console.error("getMockExamAttempt error:", err);
-    return res.status(500).json({
-      success: false,
-      data: null,
-      message: "Failed to fetch attempt",
+    return sendReviewError(res, err, "Failed to fetch attempt");
+  }
+}
+
+/**
+ * GET /api/mock-exams/attempts/:attempt_id/review
+ * Every question of a submitted attempt with the student's answer, the correct
+ * answer and the explanations. Owner or admin only.
+ */
+async function getMockExamAttemptReview(req, res) {
+  try {
+    const data = await attemptReviewService.getReview(Number(req.params.attempt_id), req.user);
+    return res.json({ success: true, data });
+  } catch (err) {
+    return sendReviewError(res, err, "Failed to load the review");
+  }
+}
+
+/**
+ * GET /api/students/:student_id/mock-exam-attempts?limit=
+ * A student's submitted attempts, newest first. Owner or admin only.
+ */
+async function listStudentAttempts(req, res) {
+  try {
+    const data = await attemptReviewService.listAttempts(Number(req.params.student_id), req.user, {
+      limit: req.query.limit,
     });
+    return res.json({ success: true, data });
+  } catch (err) {
+    return sendReviewError(res, err, "Failed to load attempts");
   }
 }
 
@@ -653,6 +698,8 @@ module.exports = {
   createMockExam,
   submitMockExamAttempt,
   getMockExamAttempt,
+  getMockExamAttemptReview,
+  listStudentAttempts,
   getFinalMockStatus,
   resetFinalMockAccess,
   setFinalExamCutoff,
