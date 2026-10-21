@@ -24,7 +24,7 @@ async function listExams({ status, upcomingOnly = false } = {}) {
   if (upcomingOnly) where.OR = [{ examDate: { gte: new Date() } }, { keepPublicAfterDate: true }];
   return prisma.mockExam.findMany({
     where,
-    orderBy: upcomingOnly ? { examDate: "asc" } : { examDate: "desc" },
+    orderBy: upcomingOnly ? [{ isFeatured: "desc" }, { examDate: "asc" }] : { examDate: "desc" },
   });
 }
 

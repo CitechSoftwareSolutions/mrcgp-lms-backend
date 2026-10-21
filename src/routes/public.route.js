@@ -3,6 +3,7 @@ const freeCourseController = require("../controllers/freeCourse.controller");
 const mockExamController = require("../controllers/mockExam.controller");
 const publicCourseController = require("../controllers/publicCourse.controller");
 const courseRegistrationController = require("../controllers/courseRegistration.controller");
+const workshopController = require("../controllers/workshop.controller");
 
 // Routes reachable WITHOUT signing in. Everything here must return only data an
 // anonymous visitor may see.
@@ -45,6 +46,28 @@ router.post("/mock-exam-bookings/:reference/checkout", mockExamController.startP
 
 // POST /api/public/mock-exam-bookings/:reference/verify - confirm payment after returning
 router.post("/mock-exam-bookings/:reference/verify", mockExamController.verifyPublicBooking);
+
+// Workshops. Same flow as the mock exams: list, register, pay, confirm.
+// GET /api/public/workshops - published upcoming workshops with available seats
+router.get("/workshops", workshopController.listPublicWorkshops);
+
+// GET /api/public/workshops/:workshopId - one published workshop
+router.get("/workshops/:workshopId", workshopController.getPublicWorkshop);
+
+// GET /api/public/workshops/:workshopId/poster - redirects to the workshop's poster image
+router.get("/workshops/:workshopId/poster", workshopController.redirectToPoster);
+
+// POST /api/public/workshops/:workshopId/bookings - the website's registration form
+router.post("/workshops/:workshopId/bookings", workshopController.createPublicBooking);
+
+// GET /api/public/workshop-bookings/:reference
+router.get("/workshop-bookings/:reference", workshopController.getPublicBooking);
+
+// POST /api/public/workshop-bookings/:reference/checkout - start payment ({ returnUrl })
+router.post("/workshop-bookings/:reference/checkout", workshopController.startPublicCheckout);
+
+// POST /api/public/workshop-bookings/:reference/verify - confirm payment after returning
+router.post("/workshop-bookings/:reference/verify", workshopController.verifyPublicBooking);
 
 // Course registrations made on the public website. Like mock exam bookings, a
 // registration is reached only by its unguessable reference, and payment is
