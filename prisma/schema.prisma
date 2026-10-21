@@ -1008,14 +1008,21 @@ model PaymentPlan {
 }
 
 model PaymentInstallment {
-  installmentId Int               @id @default(autoincrement()) @map("installment_id")
-  enrollmentId  Int               @map("enrollment_id")
-  planId        Int               @map("plan_id")
-  installmentNo Int               @map("installment_no")
-  dueDate       DateTime          @map("due_date")
-  amountDue     Decimal           @map("amount_due") @db.Decimal(10, 2)
-  status        InstallmentStatus @map("status")
-  paymentId     Int?              @map("payment_id")
+  installmentId   Int               @id @default(autoincrement()) @map("installment_id")
+  enrollmentId    Int               @map("enrollment_id")
+  planId          Int               @map("plan_id")
+  installmentNo   Int               @map("installment_no")
+  dueDate         DateTime          @map("due_date")
+  amountDue       Decimal           @map("amount_due") @db.Decimal(10, 2)
+  status          InstallmentStatus @map("status")
+  paymentId       Int?              @map("payment_id")
+  /// Set when an admin extends the deadline: the due date it had before the first extension
+  originalDueDate DateTime?         @map("original_due_date")
+  extendedAt      DateTime?         @map("extended_at")
+  /// userId of the admin who extended it
+  extendedBy      Int?              @map("extended_by")
+  /// Internal note (e.g. "agreed by phone"); never shown to the student
+  extensionNote   String?           @map("extension_note")
 
   enrollment Enrollment    @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   plan       PaymentPlan   @relation(fields: [planId], references: [planId], onDelete: Cascade)

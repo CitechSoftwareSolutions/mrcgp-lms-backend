@@ -149,6 +149,32 @@ class PaymentController {
     }
   }
 
+  async extendInstallment(req, res, next) {
+    try {
+      const result = await paymentService.extendInstallment(req.params.installmentId, req.body, req.user.userId);
+      return res.status(200).json({
+        status: "success",
+        message: "Payment deadline extended",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async extendStudentOverdue(req, res, next) {
+    try {
+      const result = await paymentService.extendStudentOverdue(req.params.studentId, req.body, req.user.userId);
+      return res.status(200).json({
+        status: "success",
+        message: "LMS access reopened with an extended payment deadline",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async setupInstallmentPlan(req, res, next) {
     try {
       const { enrollmentId } = req.params;

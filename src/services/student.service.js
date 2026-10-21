@@ -517,6 +517,17 @@ async function getStudentById(idParam, requestingUser) {
     throw error;
   }
 
+  // The note on a payment extension is for admins only
+  if (requestingUser && requestingUser.role === "STUDENT") {
+    return {
+      ...student,
+      enrollments: (student.enrollments || []).map((enrollment) => ({
+        ...enrollment,
+        paymentInstallments: (enrollment.paymentInstallments || []).map(({ extensionNote, ...rest }) => rest),
+      })),
+    };
+  }
+
   return student;
 }
 

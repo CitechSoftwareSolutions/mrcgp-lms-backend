@@ -198,7 +198,28 @@ function checkMaterialAccess(material, accessEval) {
   return { isAccessible: true, lockReason: null };
 }
 
+/**
+ * Unpaid installments whose deadline an admin has extended and that are still within
+ * the extended deadline, so the student can be told when they now have to pay by.
+ * The admin's note is internal and never included.
+ * @param {number} studentId
+ * @returns {Promise<Array<{installmentId: number, installmentNo: number, courseName: string|null, dueDate: string, originalDueDate: string|null}>>}
+ */
+async function listActiveExtensions(studentId) {
+  if (!studentId || isNaN(Number(studentId))) return [];
+  const paymentRepository = require("../repositories/payment.repository");
+  const rows = await paymentRepository.findActiveExtensionsForStudent(Number(studentId));
+  return rows.map((row) => ({
+    installmentId: row.installmentId,
+    installmentNo: row.installmentNo,
+    courseName: row.enrollment?.batch?.course?.courseName ?? null,
+    dueDate: row.dueDate.toISOString(),
+    originalDueDate: row.originalDueDate ? row.originalDueDate.toISOString() : null,
+  }));
+}
+
 module.exports = {
   evaluateStudentAccess,
   checkMaterialAccess,
+  listActiveExtensions,
 };
