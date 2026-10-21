@@ -1136,6 +1136,124 @@ MRCGP Fast Track
     return this._sendMockExamEmail({ to, subject, html, text, label: `Mock exam booking confirmation (slot ${slotNumber})` });
   }
   /**
+   * Registration received for a paid workshop. No seat is held until payment,
+   * so the email carries a link back to the payment step.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.workshopTitle
+   * @param {Date|string} params.startsAt
+   * @param {string} params.venue
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string} params.payUrl
+   * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
+   */
+  async sendWorkshopPaymentRequest({ to, fullName, workshopTitle, startsAt, venue, amount, currencyCode, reference, payUrl }) {
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, currencyCode });
+    const subject = `Registration received - complete your payment - ${workshopTitle}`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Workshop Registration Received",
+      fullName,
+      introHtml: `Your registration for <strong>${escapeHtml(workshopTitle)}</strong> was successful. Seats are limited and are given in the order payments are received, so please complete your payment to secure your seat.`,
+      boxTitle: "Your Registration",
+      rows: [
+        ["Workshop", escapeHtml(workshopTitle)],
+        ["Date", escapeHtml(dateText)],
+        ["Time", escapeHtml(timeText)],
+        ["Venue", escapeHtml(venue)],
+        ["Amount due", escapeHtml(amountText), true],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      button: { label: "Pay Now", url: payUrl },
+      footerHtml:
+        "Once your payment is confirmed you will receive a second email with your seat number. If you have already paid, please ignore this message.",
+    });
+
+    const text = `Dear ${fullName},
+
+Your registration for ${workshopTitle} was successful. Seats are limited and are given in the order payments are received, so please complete your payment to secure your seat.
+
+Workshop   : ${workshopTitle}
+Date       : ${dateText}
+Time       : ${timeText}
+Venue      : ${venue}
+Amount due : ${amountText}
+Reference  : ${reference}
+
+Pay now: ${payUrl}
+
+Once your payment is confirmed you will receive a second email with your seat number. If you have already paid, please ignore this message.
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Workshop payment request" });
+  }
+
+  /**
+   * Confirm a paid workshop booking: the seat number, date, venue and, for an
+   * online workshop, the link to join it.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.workshopTitle
+   * @param {number} params.slotNumber
+   * @param {Date|string} params.startsAt
+   * @param {string} params.venue
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string|null} [params.joinUrl]
+   * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
+   */
+  async sendWorkshopBookingConfirmation({ to, fullName, workshopTitle, slotNumber, startsAt, venue, amount, currencyCode, reference, joinUrl }) {
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, currencyCode });
+    const subject = `Workshop Booking Confirmed - Seat ${slotNumber} - ${workshopTitle}`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Workshop Booking Confirmation",
+      fullName,
+      introHtml: `Thank you for your payment. Your seat for <strong>${escapeHtml(workshopTitle)}</strong> is confirmed.`,
+      boxTitle: "Your Booking",
+      rows: [
+        ["Seat number", `#${slotNumber}`, true],
+        ["Date", escapeHtml(dateText)],
+        ["Time", escapeHtml(timeText)],
+        ["Venue", escapeHtml(venue)],
+        ["Amount paid", escapeHtml(amountText)],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      button: joinUrl ? { label: "Join the Workshop", url: joinUrl } : undefined,
+      footerHtml: joinUrl
+        ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link."
+        : "Please arrive a little before the start time and keep this email for your records.",
+    });
+
+    const text = `Dear ${fullName},
+
+Thank you for your payment. Your seat for ${workshopTitle} is confirmed.
+
+Seat number : #${slotNumber}
+Date        : ${dateText}
+Time        : ${timeText}
+Venue       : ${venue}
+Amount paid : ${amountText}
+Reference   : ${reference}
+${joinUrl ? `\nJoin the workshop: ${joinUrl}\n` : ""}
+${joinUrl ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link." : "Please arrive a little before the start time and keep this email for your records."}
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: `Workshop booking confirmation (seat ${slotNumber})` });
+  }
+
+  /**
    * Course registration received on the website: no place is held until it is
    * paid, so the email carries a link back to the payment step.
    * @param {Object} params

@@ -329,6 +329,7 @@ model User {
   reviewedSlips          PaymentSlip[]             @relation("SlipReviewer")
   reviewedFeedback       StudentFeedback[]         @relation("ReviewedFeedback")
   createdMockExams       MockExam[]                @relation("CreatedMockExams")
+  createdWorkshops       Workshop[]                @relation("CreatedWorkshops")
   createdCourseOffers    CourseOffer[]             @relation("CreatedCourseOffers")
 
   @@map("users")
@@ -358,6 +359,7 @@ model Student {
   finalMockAccess       FinalMockAccess[]
   feedbacks             StudentFeedback[]
   mockExamBookings      MockExamBooking[]
+  workshopBookings      WorkshopBooking[]
   courseRegistrations   CourseRegistration[]
 
   @@map("students")
@@ -1470,4 +1472,89 @@ model WebsiteLegacyRegistration {
 
   @@index([userId, status])
   @@map("website_legacy_registrations")
+}
+
+// Workshops (online or in person) that candidates book a seat for, from the public
+// website or the LMS. Same booking flow as the physical mock exams.
+enum WorkshopStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+enum WorkshopBookingStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+enum WorkshopBookingSource {
+  WEBSITE
+  LMS
+}
+
+/// A workshop candidates book a seat for. Seats are numbered 1..totalSlots
+/// and handed out in payment order.
+model Workshop {
+  workshopId          Int            @id @default(autoincrement()) @map("workshop_id")
+  title               String         @map("title")
+  description         String?        @map("description")
+  /// Date and start time of the workshop (stored in UTC)
+  startsAt            DateTime       @map("starts_at")
+  /// Where it is held, e.g. a hall address or "Online (Zoom)"
+  venue               String         @map("venue")
+  /// Link to join an online workshop; shown only to candidates with a confirmed seat
+  joinUrl             String?        @map("join_url")
+  price               Decimal        @map("price") @db.Decimal(10, 2)
+  currencyCode        String         @default("LKR") @map("currency_code") @db.VarChar(3)
+  totalSlots          Int            @map("total_slots")
+  status              WorkshopStatus @default(DRAFT) @map("status")
+  /// Admin override: keep a PUBLISHED workshop listed and bookable after its date has passed
+  keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
+  /// R2 object key of the poster; served through GET /api/public/workshops/:workshopId/poster
+  posterImageKey      String?        @map("poster_image_key")
+  createdBy           Int            @map("created_by")
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  creator  User              @relation("CreatedWorkshops", fields: [createdBy], references: [userId], onDelete: Restrict)
+  bookings WorkshopBooking[]
+
+  @@index([status, startsAt])
+  @@map("workshops")
+}
+
+/// One candidate's booking for a workshop. It holds no seat until payment is
+/// verified: then it becomes PAID and receives the next slot number.
+model WorkshopBooking {
+  bookingId    Int                   @id @default(autoincrement()) @map("booking_id")
+  /// Unguessable id handed to the candidate's browser; public endpoints look bookings up by it
+  reference    String                @unique @default(uuid()) @map("reference")
+  workshopId   Int                   @map("workshop_id")
+  /// Set when the booking was made from the LMS student portal
+  studentId    Int?                  @map("student_id")
+  source       WorkshopBookingSource @map("source")
+  firstName    String                @map("first_name")
+  lastName     String?               @map("last_name")
+  email        String                @map("email")
+  phone        String?               @map("phone")
+  /// Price at the time of booking, so a later price change never alters it
+  amount       Decimal               @map("amount") @db.Decimal(10, 2)
+  currencyCode String                @map("currency_code") @db.VarChar(3)
+  status       WorkshopBookingStatus @default(PENDING) @map("status")
+  /// The latest payment gateway order started for this booking
+  orderId      String?               @unique @map("order_id")
+  slotNumber   Int?                  @map("slot_number")
+  paidAt       DateTime?             @map("paid_at")
+  emailSentAt  DateTime?             @map("email_sent_at")
+  createdAt    DateTime              @default(now()) @map("created_at")
+  updatedAt    DateTime              @updatedAt @map("updated_at")
+
+  workshop Workshop @relation(fields: [workshopId], references: [workshopId], onDelete: Restrict)
+  student  Student? @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+
+  @@unique([workshopId, slotNumber])
+  @@index([workshopId, status])
+  @@index([studentId])
+  @@map("workshop_bookings")
 }
