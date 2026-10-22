@@ -112,12 +112,15 @@ function resendTooSoon(booking, now = new Date()) {
   return Boolean(booking.passIssuedAt) && now.getTime() - new Date(booking.passIssuedAt).getTime() < RESEND_MIN_INTERVAL_MS;
 }
 
-/** Only an online session (one with a join link) needs a pass */
-const isOnline = (event) => Boolean(event && event.joinUrl);
+/** An online session has a join link; an online exam is answered in the system. Both need a pass. */
+const isOnline = (event) => Boolean(event && (event.joinUrl || event.onlineExam));
 
-/** Guests who booked from the website get a pass; LMS students use their own login */
+/**
+ * Guests who booked from the website get a pass; LMS students use their own login to join a
+ * session. An online exam is taken through the pass, so every paid booking gets one.
+ */
 function isPassEligible(booking, event) {
-  return booking.status === "PAID" && booking.source === "WEBSITE" && isOnline(event);
+  return booking.status === "PAID" && isOnline(event) && (booking.source === "WEBSITE" || Boolean(event.onlineExam));
 }
 
 /** What an admin sees about a booking's pass (never the token) */
@@ -206,10 +209,10 @@ function buildPublicView(kind, booking, event, now = new Date()) {
 }
 
 /**
- * Open a pass by its token. Returns null for anything that is not a valid token,
- * so the page cannot tell a made-up link from an unknown one.
+ * Find the booking and event behind a token, without side effects. Null for anything that is
+ * not a valid, paid pass, so a made-up and an unknown link look the same.
  */
-async function resolvePass(token, db = prisma, now = new Date()) {
+async function loadPass(token, db = prisma, now = new Date()) {
   const match = TOKEN_PATTERN.exec(String(token || ""));
   if (!match) return null;
   const kind = match[1] === "w" ? "workshop" : "mock_exam";
@@ -222,16 +225,29 @@ async function resolvePass(token, db = prisma, now = new Date()) {
   const event = booking && booking[relation];
   if (!booking || !event || booking.status !== "PAID") return null;
 
-  const view = buildPublicView(kind, booking, event, now);
+  return { kind, booking, event, window: eventWindow(kind, event), state: buildPublicView(kind, booking, event, now).state };
+}
 
+/** Note that the guest opened their link (at most every few minutes, and never for a switched-off link) */
+function recordVisit(loaded, db = prisma, now = new Date()) {
+  const { kind, booking, state } = loaded;
   const lastOpened = booking.passLastOpenedAt ? new Date(booking.passLastOpenedAt).getTime() : 0;
-  if (view.state !== "DEACTIVATED" && now.getTime() - lastOpened > OPENED_WRITE_INTERVAL_MS) {
-    // Telling the admin the guest opened their link is a courtesy: never fail the page over it
-    db[delegate]
-      .update({ where: { bookingId: booking.bookingId }, data: { passLastOpenedAt: now } })
-      .catch((err) => console.error("[event-pass] could not record the visit:", err.message));
-  }
-  return view;
+  if (state === "DEACTIVATED" || now.getTime() - lastOpened <= OPENED_WRITE_INTERVAL_MS) return;
+  // Telling the admin the guest opened their link is a courtesy: never fail the page over it
+  db[kindConfig(kind).delegate]
+    .update({ where: { bookingId: booking.bookingId }, data: { passLastOpenedAt: now } })
+    .catch((err) => console.error("[event-pass] could not record the visit:", err.message));
+}
+
+/**
+ * Open a pass by its token: what the guest page may know. Returns null for anything that
+ * is not a valid link.
+ */
+async function resolvePass(token, db = prisma, now = new Date()) {
+  const loaded = await loadPass(token, db, now);
+  if (!loaded) return null;
+  recordVisit(loaded, db, now);
+  return buildPublicView(loaded.kind, loaded.booking, loaded.event, now);
 }
 
 module.exports = {
@@ -255,5 +271,7 @@ module.exports = {
   issuePass,
   setRevoked,
   buildPublicView,
+  loadPass,
+  recordVisit,
   resolvePass,
 };

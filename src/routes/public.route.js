@@ -81,6 +81,12 @@ router.post("/workshop-bookings/:reference/verify", workshopController.verifyPub
 // GET /api/public/event-pass/:token
 router.get("/event-pass/:token", eventPassController.getPublicPass);
 
+// An online mock exam, taken through the same link: start (or resume), save an answer, hand in, result
+router.post("/event-pass/:token/exam/start", eventPassController.startExam);
+router.post("/event-pass/:token/exam/answer", eventPassController.saveAnswer);
+router.post("/event-pass/:token/exam/submit", eventPassController.submitExam);
+router.get("/event-pass/:token/exam/result", eventPassController.getExamResult);
+
 // Course registrations made on the public website. Like mock exam bookings, a
 // registration is reached only by its unguessable reference, and payment is
 // confirmed with the gateway before any LMS account or enrollment is created.

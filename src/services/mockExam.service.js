@@ -95,6 +95,35 @@ function parseExamInput(body = {}, { partial = false } = {}) {
   if (!partial || has("joinUrl")) data.joinUrl = eventPassService.parseJoinUrl(body.joinUrl);
   if (has("endsAt")) data.endsAt = eventPassService.parseEndsAt(body.endsAt);
 
+  if (has("onlineExam")) {
+    if (typeof body.onlineExam !== "boolean") throw new BadRequestError("onlineExam must be true or false");
+    data.onlineExam = body.onlineExam;
+  }
+  if (has("examDurationMins")) {
+    if (body.examDurationMins === null || body.examDurationMins === "") {
+      data.examDurationMins = null;
+    } else {
+      const mins = Number(body.examDurationMins);
+      if (!Number.isInteger(mins) || mins < 5 || mins > 600) {
+        throw new BadRequestError("Time allowed must be a whole number of minutes between 5 and 600");
+      }
+      data.examDurationMins = mins;
+    }
+  }
+  if (has("passMarkPercent")) {
+    if (body.passMarkPercent === null || body.passMarkPercent === "") {
+      data.passMarkPercent = null;
+    } else {
+      const pct = Number(body.passMarkPercent);
+      if (!Number.isInteger(pct) || pct < 1 || pct > 100) throw new BadRequestError("Pass mark must be a whole number between 1 and 100");
+      data.passMarkPercent = pct;
+    }
+  }
+  if (has("showAnswersAfter")) {
+    if (typeof body.showAnswersAfter !== "boolean") throw new BadRequestError("showAnswersAfter must be true or false");
+    data.showAnswersAfter = body.showAnswersAfter;
+  }
+
   if (has("keepPublicAfterDate")) {
     if (typeof body.keepPublicAfterDate !== "boolean") {
       throw new BadRequestError("keepPublicAfterDate must be true or false");
@@ -156,6 +185,8 @@ function formatPublicExam(exam, bookedSlots) {
     isFeatured: exam.isFeatured,
     /** Online sessions are joined through a personal link, never a public one */
     isOnline: eventPassService.isOnline(exam),
+    /** Taken in the system: the candidate answers the exam's questions through their session link */
+    onlineExam: exam.onlineExam,
     endsAt: exam.endsAt ?? null,
     posterUrl: posterPath(exam),
   };
@@ -167,6 +198,10 @@ function formatAdminExam(exam, bookedSlots) {
     status: exam.status,
     keepPublicAfterDate: exam.keepPublicAfterDate,
     joinUrl: exam.joinUrl,
+    examDurationMins: exam.examDurationMins ?? null,
+    passMarkPercent: exam.passMarkPercent ?? null,
+    showAnswersAfter: exam.showAnswersAfter,
+    paperQuestionCount: exam._count?.paperQuestions ?? 0,
     posterImageKey: exam.posterImageKey,
     createdBy: exam.createdBy,
     createdAt: exam.createdAt,
@@ -254,6 +289,9 @@ async function getExam(mockExamIdParam) {
 async function createExam(body, createdBy) {
   const data = parseExamInput(body);
   eventPassService.assertEndsAfterStart(data.examDate, data.endsAt);
+  if (data.onlineExam && data.status === "PUBLISHED") {
+    throw new ConflictError("An online exam needs a question paper before it can be published. Save it as a draft, add the questions, then publish.");
+  }
   const exam = await mockExamRepository.createExam({
     ...data,
     currencyCode: MPGS.CURRENCY,
@@ -276,6 +314,13 @@ async function updateExam(mockExamIdParam, body) {
   const bookedSlots = await bookedSlotsFor(mockExamId);
   if (data.totalSlots !== undefined && data.totalSlots < bookedSlots) {
     throw new ConflictError(`${bookedSlots} slots are already booked; total slots cannot be lower than that`);
+  }
+
+  // An online exam cannot go live with nothing to answer
+  const willBeOnline = data.onlineExam ?? existing.onlineExam;
+  const willBePublished = (data.status ?? existing.status) === "PUBLISHED";
+  if (willBeOnline && willBePublished && (existing._count?.paperQuestions ?? 0) === 0) {
+    throw new ConflictError("Add a question paper to this online exam before publishing it");
   }
 
   const exam = await mockExamRepository.updateExam(mockExamId, data);
@@ -625,6 +670,8 @@ async function sendConfirmationEmail(booking) {
     reference: booking.reference,
     joinUrl: booking.source === "LMS" ? event.joinUrl : null,
     passUrl,
+    onlineExam: event.onlineExam,
+    examDurationMins: event.examDurationMins ?? null,
   });
   if (result.sent) {
     await mockExamRepository.updateBooking(booking.bookingId, { emailSentAt: new Date() });
