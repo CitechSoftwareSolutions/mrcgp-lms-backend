@@ -57,6 +57,10 @@ router.post("/:workshopId/bookings/:bookingId/resend-confirmation", workshopCont
 // POST /api/admin/workshops/:workshopId/bookings/:bookingId/send-payment-link - email an unpaid booking its "pay now" link
 router.post("/:workshopId/bookings/:bookingId/send-payment-link", workshopController.sendPaymentLink);
 
+// POST .../deactivate-pass | reactivate-pass - switch a guest's personal session link off or on (kept either way)
+router.post("/:workshopId/bookings/:bookingId/deactivate-pass", workshopController.deactivatePass);
+router.post("/:workshopId/bookings/:bookingId/reactivate-pass", workshopController.reactivatePass);
+
 // PUT /api/admin/workshops/:workshopId/poster - upload or replace the poster (multipart field "poster")
 router.put("/:workshopId/poster", handlePosterUpload, workshopController.uploadPoster);
 

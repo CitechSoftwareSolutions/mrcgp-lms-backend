@@ -321,23 +321,27 @@ async function run() {
     assert.strictEqual(saved.joinUrl, null);
   });
 
-  await test("the join link is shown to a paid booking only, and goes into the confirmation email", async () => {
+  await test("the raw join link is for a paid LMS student only; a website guest uses their personal link", async () => {
     workshopRepository.countPaidBookings = async () => new Map();
     const join = "https://zoom.us/j/123";
-    workshopRepository.findBookingByReference = async () => makeBooking({ workshop: makeWorkshop({ joinUrl: join }) });
-    assert.strictEqual((await workshopService.getBooking(REF)).joinUrl, null);
-    workshopRepository.findBookingByReference = async () =>
-      makeBooking({ status: "PAID", slotNumber: 2, workshop: makeWorkshop({ joinUrl: join }) });
-    assert.strictEqual((await workshopService.getBooking(REF)).joinUrl, join);
+    const shown = async (overrides) => {
+      workshopRepository.findBookingByReference = async () => makeBooking({ workshop: makeWorkshop({ joinUrl: join }), ...overrides });
+      return (await workshopService.getBooking(REF)).joinUrl;
+    };
+    assert.strictEqual(await shown({ source: "LMS" }), null, "unpaid: never");
+    assert.strictEqual(await shown({ status: "PAID", slotNumber: 2, source: "LMS" }), join);
+    assert.strictEqual(await shown({ status: "PAID", slotNumber: 2, source: "WEBSITE" }), null);
 
+    // An LMS student's confirmation email carries the direct join link
     stubWorkshop(makeWorkshop({ price: 0, joinUrl: join }));
-    const paid = makeBooking({ amount: 0, status: "PAID", slotNumber: 4, workshop: makeWorkshop({ price: 0, joinUrl: join }) });
+    const paid = makeBooking({ amount: 0, status: "PAID", source: "LMS", slotNumber: 4, workshop: makeWorkshop({ price: 0, joinUrl: join }) });
     workshopRepository.createBooking = async (data) => makeBooking({ ...data, amount: 0 });
     workshopRepository.confirmBookingPaid = async () => ({ booking: paid, newlyPaid: true });
     workshopRepository.updateBooking = async () => paid;
     workshopRepository.findBookingById = async () => paid;
-    await workshopService.createBooking(7, FORM);
+    await workshopService.createBooking(7, FORM, { studentId: 12 });
     assert.strictEqual(sentEmails[0].joinUrl, join);
+    assert.strictEqual(sentEmails[0].passUrl, null);
   });
 
   // ── Booking lookup ────────────────────────────────────────────────────────

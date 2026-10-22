@@ -22,6 +22,8 @@
     "test:course-pricing": "node tests/course_pricing.test.js",
     "test:course-offers": "node tests/course_offers.test.js",
     "test:material-teams": "node tests/material_teams.test.js",
+    "test:event-pass": "node tests/event_pass.test.js",
+    "test:online-exam": "node tests/online_exam.test.js",
     "test:mock-exams": "node tests/mock_exam_bookings.test.js",
     "test:course-registrations": "node tests/course_registrations.test.js",
     "test:website-accounts": "node tests/website_accounts.test.js",
