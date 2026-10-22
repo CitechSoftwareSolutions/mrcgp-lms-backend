@@ -205,6 +205,8 @@ function buildPublicView(kind, booking, event, now = new Date()) {
     /** When the join link appears (30 minutes before the start) */
     opensAt: window.opensAt,
     joinUrl: state === "LIVE" ? event.joinUrl : null,
+    /** Whether the session has a link to join at all (the link itself is only given while it is open) */
+    hasJoinLink: Boolean(event.joinUrl),
   };
 }
 
