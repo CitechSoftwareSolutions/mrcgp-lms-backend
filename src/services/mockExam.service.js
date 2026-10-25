@@ -4,6 +4,8 @@ const storageService = require("./storage.service");
 const mpgsService = require("./mpgs.service");
 const emailService = require("./email.service");
 const eventPassService = require("./eventPass.service");
+const groupInviteService = require("./groupInvite.service");
+const { parseWhatsappGroupUrl } = require("../utils/whatsappGroupUrl");
 const { detectSlipFileType } = require("../utils/fileSignature");
 const { MPGS, FRONTEND_URL, WEBSITE_URL } = require("../config/env");
 const { parseReturnUrl } = require("../utils/paymentReturn");
@@ -93,6 +95,7 @@ function parseExamInput(body = {}, { partial = false } = {}) {
   }
 
   if (!partial || has("joinUrl")) data.joinUrl = eventPassService.parseJoinUrl(body.joinUrl);
+  if (!partial || has("whatsappGroupUrl")) data.whatsappGroupUrl = parseWhatsappGroupUrl(body.whatsappGroupUrl);
   if (has("endsAt")) data.endsAt = eventPassService.parseEndsAt(body.endsAt);
 
   if (has("onlineExam")) {
@@ -198,6 +201,7 @@ function formatAdminExam(exam, bookedSlots) {
     status: exam.status,
     keepPublicAfterDate: exam.keepPublicAfterDate,
     joinUrl: exam.joinUrl,
+    whatsappGroupUrl: exam.whatsappGroupUrl ?? null,
     examDurationMins: exam.examDurationMins ?? null,
     passMarkPercent: exam.passMarkPercent ?? null,
     showAnswersAfter: exam.showAnswersAfter,
@@ -402,6 +406,18 @@ async function resendConfirmation(mockExamIdParam, bookingIdParam) {
   if (!result.sent) throw new ConflictError(`The email could not be sent: ${result.error || "unknown error"}`);
   const fresh = await mockExamRepository.findBookingById(bookingId);
   return formatAdminBooking(fresh, fresh.mockExam);
+}
+
+/** Email the WhatsApp group link to everyone holding a confirmed seat */
+async function sendGroupLink(mockExamIdParam) {
+  const mockExamId = parseId(mockExamIdParam, "mock exam ID");
+  const exam = await findExamOrThrow(mockExamId);
+  if (!exam.whatsappGroupUrl) throw new ConflictError("This mock exam has no WhatsApp group link yet");
+  const bookings = await mockExamRepository.listBookings(mockExamId, { status: "PAID" });
+  return groupInviteService.sendInvites(
+    bookings.map((b) => ({ email: b.email, fullName: [b.firstName, b.lastName].filter(Boolean).join(" ") })),
+    { groupLabel: exam.title, whatsappUrl: exam.whatsappGroupUrl }
+  );
 }
 
 /** Email an unpaid booking its "pay now" link again */
@@ -672,6 +688,7 @@ async function sendConfirmationEmail(booking) {
     passUrl,
     onlineExam: event.onlineExam,
     examDurationMins: event.examDurationMins ?? null,
+    whatsappUrl: event.whatsappGroupUrl || undefined,
   });
   if (result.sent) {
     await mockExamRepository.updateBooking(booking.bookingId, { emailSentAt: new Date() });
@@ -735,6 +752,7 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  sendGroupLink,
   deactivatePass,
   reactivatePass,
   resendPassByReference,

@@ -4,6 +4,8 @@ const storageService = require("./storage.service");
 const mpgsService = require("./mpgs.service");
 const emailService = require("./email.service");
 const eventPassService = require("./eventPass.service");
+const groupInviteService = require("./groupInvite.service");
+const { parseWhatsappGroupUrl } = require("../utils/whatsappGroupUrl");
 const { detectSlipFileType } = require("../utils/fileSignature");
 const { MPGS, FRONTEND_URL, WEBSITE_URL } = require("../config/env");
 const { parseReturnUrl } = require("../utils/paymentReturn");
@@ -80,6 +82,7 @@ function parseWorkshopInput(body = {}, { partial = false } = {}) {
   if (!partial || has("venue")) data.venue = cleanText(body.venue, { label: "Venue", required: true, max: 300 });
 
   if (!partial || has("joinUrl")) data.joinUrl = parseJoinUrl(body.joinUrl);
+  if (!partial || has("whatsappGroupUrl")) data.whatsappGroupUrl = parseWhatsappGroupUrl(body.whatsappGroupUrl);
 
   if (!partial || has("startsAt")) {
     const date = new Date(body.startsAt);
@@ -184,6 +187,7 @@ function formatAdminWorkshop(workshop, bookedSlots) {
     status: workshop.status,
     keepPublicAfterDate: workshop.keepPublicAfterDate,
     joinUrl: workshop.joinUrl,
+    whatsappGroupUrl: workshop.whatsappGroupUrl ?? null,
     posterImageKey: workshop.posterImageKey,
     createdBy: workshop.createdBy,
     createdAt: workshop.createdAt,
@@ -376,6 +380,18 @@ async function resendConfirmation(workshopIdParam, bookingIdParam) {
   if (!result.sent) throw new ConflictError(`The email could not be sent: ${result.error || "unknown error"}`);
   const fresh = await workshopRepository.findBookingById(bookingId);
   return formatAdminBooking(fresh, fresh.workshop);
+}
+
+/** Email the WhatsApp group link to everyone holding a confirmed seat */
+async function sendGroupLink(workshopIdParam) {
+  const workshopId = parseId(workshopIdParam, "workshop ID");
+  const workshop = await findWorkshopOrThrow(workshopId);
+  if (!workshop.whatsappGroupUrl) throw new ConflictError("This workshop has no WhatsApp group link yet");
+  const bookings = await workshopRepository.listBookings(workshopId, { status: "PAID" });
+  return groupInviteService.sendInvites(
+    bookings.map((b) => ({ email: b.email, fullName: [b.firstName, b.lastName].filter(Boolean).join(" ") })),
+    { groupLabel: workshop.title, whatsappUrl: workshop.whatsappGroupUrl }
+  );
 }
 
 /** Email an unpaid booking its "pay now" link again */
@@ -645,6 +661,7 @@ async function sendConfirmationEmail(booking) {
     // An LMS student joins through the portal; a website guest through their personal session link
     joinUrl: booking.source === "LMS" ? event.joinUrl : null,
     passUrl,
+    whatsappUrl: event.whatsappGroupUrl || undefined,
   });
   if (result.sent) {
     await workshopRepository.updateBooking(booking.bookingId, { emailSentAt: new Date() });
@@ -708,6 +725,7 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  sendGroupLink,
   deactivatePass,
   reactivatePass,
   resendPassByReference,

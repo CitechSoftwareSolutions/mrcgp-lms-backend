@@ -418,16 +418,18 @@ model Course {
 }
 
 model Batch {
-  batchId      Int          @id @default(autoincrement()) @map("batch_id")
-  courseId     Int          @map("course_id")
-  batchName    String       @map("batch_name")
-  batchType    BatchType?   @map("batch_type")
-  startDate    DateTime?    @map("start_date")
-  endDate      DateTime?    @map("end_date")
-  capacity     Int          @map("capacity")
-  accessStatus AccessStatus @map("access_status")
-  status       BatchStatus  @map("status")
-  createdAt    DateTime     @default(now()) @map("created_at")
+  batchId          Int          @id @default(autoincrement()) @map("batch_id")
+  courseId         Int          @map("course_id")
+  batchName        String       @map("batch_name")
+  batchType        BatchType?   @map("batch_type")
+  startDate        DateTime?    @map("start_date")
+  endDate          DateTime?    @map("end_date")
+  capacity         Int          @map("capacity")
+  accessStatus     AccessStatus @map("access_status")
+  status           BatchStatus  @map("status")
+  /// Invite link of the batch's WhatsApp group; emailed to every student registered in the batch
+  whatsappGroupUrl String?      @map("whatsapp_group_url")
+  createdAt        DateTime     @default(now()) @map("created_at")
 
   course              Course               @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
   lecturerAssignments LecturerAssignment[]
@@ -884,14 +886,20 @@ model MaterialProgress {
 }
 
 model Notification {
-  notificationId Int              @id @default(autoincrement()) @map("notification_id")
-  title          String           @map("title")
-  message        String           @map("message")
-  notifType      NotificationType @map("notif_type")
-  targetType     String           @map("target_type")
-  targetId       Int?             @map("target_id")
-  createdBy      Int              @map("created_by")
-  createdAt      DateTime         @default(now()) @map("created_at")
+  notificationId   Int              @id @default(autoincrement()) @map("notification_id")
+  title            String           @map("title")
+  message          String           @map("message")
+  notifType        NotificationType @map("notif_type")
+  targetType       String           @map("target_type")
+  targetId         Int?             @map("target_id")
+  createdBy        Int              @map("created_by")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  /// The admin also asked for this announcement to be emailed to its recipients
+  emailRequested   Boolean          @default(false) @map("email_requested")
+  emailSentCount   Int              @default(0) @map("email_sent_count")
+  emailFailedCount Int              @default(0) @map("email_failed_count")
+  /// Set once every email has been tried; null while sending (or when none was requested)
+  emailFinishedAt  DateTime?        @map("email_finished_at")
 
   creator     User                     @relation("CreatedNotifications", fields: [createdBy], references: [userId], onDelete: Restrict)
   recipients  NotificationRecipient[]
@@ -1303,6 +1311,8 @@ model MockExam {
   status              MockExamStatus @default(DRAFT) @map("status")
   /// Admin override: keep a PUBLISHED exam listed and bookable after its date has passed
   keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
+  /// Invite link of the exam's WhatsApp group; emailed to everyone with a confirmed seat
+  whatsappGroupUrl    String?        @map("whatsapp_group_url")
   /// Shown first on the public lists and in the website's home slideshow
   isFeatured          Boolean        @default(false) @map("is_featured")
   /// Link to join an online mock exam; only ever given through a booking's personal session link
@@ -1538,6 +1548,8 @@ model Workshop {
   venue               String         @map("venue")
   /// Link to join an online workshop; shown only to candidates with a confirmed seat
   joinUrl             String?        @map("join_url")
+  /// Invite link of the workshop's WhatsApp group; emailed to everyone with a confirmed seat
+  whatsappGroupUrl    String?        @map("whatsapp_group_url")
   price               Decimal        @map("price") @db.Decimal(10, 2)
   currencyCode        String         @default("LKR") @map("currency_code") @db.VarChar(3)
   totalSlots          Int            @map("total_slots")

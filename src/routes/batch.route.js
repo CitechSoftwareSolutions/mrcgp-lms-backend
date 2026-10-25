@@ -38,6 +38,22 @@ router.post(
   batchController.assignStudentToBatch
 );
 
+// PATCH /api/batches/:batchId/whatsapp-group - set or clear the batch's WhatsApp group link (ADMIN)
+router.patch(
+  "/:batchId/whatsapp-group",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  batchController.updateBatchGroupLink
+);
+
+// POST /api/batches/:batchId/send-group-link - email the group link to the batch's students (ADMIN)
+router.post(
+  "/:batchId/send-group-link",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  batchController.sendBatchGroupLink
+);
+
 // DELETE /api/batches/:batchId - Authenticated, ADMIN-only (LMS-BATCH-04)
 router.delete(
   "/:batchId",

@@ -97,6 +97,11 @@ const listResults = handle(async (req, res) => {
   res.status(200).json({ success: true, message: "Results retrieved", data });
 });
 
+const sendGroupLink = handle(async (req, res) => {
+  const data = await mockExamService.sendGroupLink(req.params.mockExamId);
+  res.status(200).json({ success: true, message: `WhatsApp group link sent to ${data.sent} of ${data.total} people`, data });
+});
+
 const deactivatePass = handle(async (req, res) => {
   const data = await mockExamService.deactivatePass(req.params.mockExamId, req.params.bookingId);
   res.status(200).json({ success: true, message: "Session link switched off", data });
@@ -190,6 +195,7 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  sendGroupLink,
   getPaper,
   generatePaper,
   removePaperQuestion,

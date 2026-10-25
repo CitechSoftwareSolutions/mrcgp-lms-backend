@@ -345,7 +345,7 @@ async function completePaidRegistration(registrationId) {
     studentCode: await studentService.generateStudentCode(),
   };
 
-  const { registration, newlyPaid, account, batchName } = await courseRegistrationRepository.completePaid(
+  const { registration, newlyPaid, account, batchName, whatsappUrl } = await courseRegistrationRepository.completePaid(
     registrationId,
     { newAccount, lockOfferPrice: coursePriceService.lockOfferPrice }
   );
@@ -363,6 +363,7 @@ async function completePaidRegistration(registrationId) {
       initialPassword: account.password,
       courseName: registration.course?.courseName,
       batchName: batchName || undefined,
+      whatsappUrl: whatsappUrl || undefined,
     }));
   } else if (account) {
     deliverInBackground("confirmation", () => emailService.sendCourseRegistrationConfirmation({
@@ -374,6 +375,7 @@ async function completePaidRegistration(registrationId) {
       currencyCode: registration.currencyCode,
       reference: registration.reference,
       loginUrl,
+      whatsappUrl: whatsappUrl || undefined,
     }));
   }
 

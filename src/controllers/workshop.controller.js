@@ -64,6 +64,11 @@ const sendPaymentLink = handle(async (req, res) => {
   res.status(200).json({ success: true, message: "Payment link sent", data });
 });
 
+const sendGroupLink = handle(async (req, res) => {
+  const data = await workshopService.sendGroupLink(req.params.workshopId);
+  res.status(200).json({ success: true, message: `WhatsApp group link sent to ${data.sent} of ${data.total} people`, data });
+});
+
 const deactivatePass = handle(async (req, res) => {
   const data = await workshopService.deactivatePass(req.params.workshopId, req.params.bookingId);
   res.status(200).json({ success: true, message: "Session link switched off", data });
@@ -157,6 +162,7 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  sendGroupLink,
   deactivatePass,
   reactivatePass,
   resendPublicPass,

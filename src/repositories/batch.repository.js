@@ -165,6 +165,29 @@ async function createEnrollment(enrollmentData) {
 }
 
 /**
+ * Set the fields of a batch that can be edited after creation
+ * @param {number} batchId
+ * @param {object} data
+ * @returns {Promise<object>}
+ */
+async function updateBatch(batchId, data) {
+  return await prisma.batch.update({ where: { batchId }, data });
+}
+
+/**
+ * Students registered in a batch (any enrolment that is not suspended), with the email to reach them on
+ * @param {number} batchId
+ * @returns {Promise<Array<{email: string, fullName: string}>>}
+ */
+async function listBatchContacts(batchId) {
+  const enrollments = await prisma.enrollment.findMany({
+    where: { batchId, status: { in: ["ACTIVE", "COMPLETED"] }, student: { user: { status: "ACTIVE" } } },
+    select: { student: { select: { user: { select: { email: true, fullName: true } } } } },
+  });
+  return enrollments.map((e) => e.student.user);
+}
+
+/**
  * Delete a batch by ID
  * @param {number} batchId
  * @returns {Promise<object>}
@@ -212,6 +235,8 @@ module.exports = {
   getBatchEnrollment,
   countBatchActiveEnrollments,
   createEnrollment,
+  updateBatch,
+  listBatchContacts,
   deleteBatch,
   getBatchWithDependencyCounts,
 };

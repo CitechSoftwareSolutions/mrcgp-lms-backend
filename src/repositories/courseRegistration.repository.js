@@ -135,7 +135,7 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice }) {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT registration_id FROM course_registrations WHERE registration_id = ${registrationId} FOR UPDATE`;
     const reg = await tx.courseRegistration.findUnique({ where: { registrationId }, include: withCourse });
-    if (reg.status === PAID) return { registration: reg, newlyPaid: false, account: null, batchName: null };
+    if (reg.status === PAID) return { registration: reg, newlyPaid: false, account: null, batchName: null, whatsappUrl: null };
 
     const now = new Date();
     const team = `${reg.format}_${reg.mode}`;
@@ -179,10 +179,11 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice }) {
     // 2. The enrollment
     let enrollment = null;
     let batchName = null;
+    let whatsappUrl = null;
     if (student) {
       enrollment = await tx.enrollment.findFirst({
         where: { studentId: student.studentId, batch: { courseId: reg.courseId } },
-        include: { batch: { select: { batchName: true } } },
+        include: { batch: { select: { batchName: true, whatsappGroupUrl: true } } },
         orderBy: { enrolledAt: "desc" },
       });
 
@@ -218,11 +219,12 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice }) {
               offerPrice: reg.offerPrice,
               courseOfferId: reg.courseOfferId,
             },
-            include: { batch: { select: { batchName: true } } },
+            include: { batch: { select: { batchName: true, whatsappGroupUrl: true } } },
           });
         }
       }
       batchName = enrollment?.batch?.batchName || null;
+      whatsappUrl = enrollment?.batch?.whatsappGroupUrl || null;
     }
 
     // 3. The payment
@@ -257,7 +259,7 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice }) {
       include: withCourse,
     });
 
-    return { registration, newlyPaid: true, account, batchName };
+    return { registration, newlyPaid: true, account, batchName, whatsappUrl };
   });
 }
 

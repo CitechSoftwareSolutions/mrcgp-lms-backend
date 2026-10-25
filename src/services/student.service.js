@@ -318,6 +318,7 @@ async function registerStudent(inputData, options = {}) {
         initialPassword: password,
         courseName: enrollment?.batch?.course?.courseName || undefined,
         batchName: enrollment?.batch?.batchName || undefined,
+        whatsappUrl: enrollment?.batch?.whatsappGroupUrl || undefined,
       });
     } catch (emailErr) {
       console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
