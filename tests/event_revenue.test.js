@@ -10,16 +10,22 @@ const assert = require("assert");
 
 const day = (d) => new Date(Date.UTC(2026, 9, d, 10, 0, 0));
 const workshopRows = [
-  { bookingId: 1, workshopId: 1, amount: "5000.00", paidAt: day(10), createdAt: day(9), reference: "w1", firstName: "Ann", lastName: "A", email: "a@x.com", workshop: { title: "OSCE Skills" } },
-  { bookingId: 2, workshopId: 1, amount: "5000.00", paidAt: day(20), createdAt: day(19), reference: "w2", firstName: "Ben", lastName: "B", email: "b@x.com", workshop: { title: "OSCE Skills" } },
+  { bookingId: 1, workshopId: 1, amount: "5000.00", currencyCode: "LKR", paidAt: day(10), createdAt: day(9), reference: "w1", orderId: "WS1T1", slotNumber: 1, source: "WEBSITE", firstName: "Ann", lastName: "A", email: "a@x.com", workshop: { title: "OSCE Skills", startsAt: day(30), venue: "Hall A" } },
+  { bookingId: 2, workshopId: 1, amount: "5000.00", currencyCode: "LKR", paidAt: day(20), createdAt: day(19), reference: "w2", orderId: null, slotNumber: 2, source: "LMS", firstName: "Ben", lastName: "B", email: "b@x.com", workshop: { title: "OSCE Skills", startsAt: day(30), venue: "Hall A" } },
+  // A complimentary seat: PAID but no money, so never revenue
+  { bookingId: 3, workshopId: 1, amount: "0.00", currencyCode: "LKR", paidAt: day(21), createdAt: day(21), reference: "w3", orderId: null, slotNumber: 3, source: "LMS", firstName: "Dee", lastName: "D", email: "d@x.com", workshop: { title: "OSCE Skills", startsAt: day(30), venue: "Hall A" } },
 ];
 const mockRows = [
-  { bookingId: 1, mockExamId: 7, amount: "3000.00", paidAt: null, createdAt: day(12), reference: "m1", firstName: "Cy", lastName: "C", email: "c@x.com", mockExam: { title: "AKT Mock" } },
+  { bookingId: 1, mockExamId: 7, amount: "3000.00", currencyCode: "LKR", paidAt: null, createdAt: day(12), reference: "m1", orderId: "MX1T1", slotNumber: 1, source: "WEBSITE", firstName: "Cy", lastName: "C", email: "c@x.com", mockExam: { title: "AKT Mock", examDate: day(31), venue: "Hall B" } },
 ];
 
+/** The service asks the database to drop non-revenue rows; the fake honours that filter */
+const matchesWhere = (rows, where) =>
+  rows.filter((r) => (where.amount?.gt == null ? true : Number(r.amount) > where.amount.gt));
+
 const fakeDb = {
-  workshopBooking: { findMany: async ({ where }) => { assert.strictEqual(where.status, "PAID"); return workshopRows; } },
-  mockExamBooking: { findMany: async ({ where }) => { assert.strictEqual(where.status, "PAID"); return mockRows; } },
+  workshopBooking: { findMany: async ({ where }) => { assert.strictEqual(where.status, "PAID"); return matchesWhere(workshopRows, where); } },
+  mockExamBooking: { findMany: async ({ where }) => { assert.strictEqual(where.status, "PAID"); return matchesWhere(mockRows, where); } },
 };
 const dbModulePath = require.resolve("../src/config/db");
 require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: fakeDb };
@@ -72,7 +78,48 @@ async function run() {
     await assert.rejects(() => eventRevenue.getEventRevenue({ startDate: "nope" }), (e) => e.statusCode === 400);
   });
 
-  await test("5. the dashboard adds event takings to the course payments", async () => {
+  await test("5. every paid booking is also returned as a finance payment row", async () => {
+    const { payments } = await eventRevenue.getEventRevenue({});
+    assert.strictEqual(payments.length, 3);
+    const workshop = payments.find((p) => p.id === "WORKSHOP-1");
+    assert.strictEqual(workshop.source, "WORKSHOP");
+    assert.strictEqual(workshop.paymentId, null);
+    assert.strictEqual(workshop.status, "SUCCESS");
+    assert.strictEqual(workshop.paymentMethod, "Online");
+    assert.strictEqual(workshop.amount, 5000);
+    assert.strictEqual(workshop.currencyCode, "LKR");
+    assert.strictEqual(workshop.transactionRef, "WS1T1");
+    assert.strictEqual(workshop.enrollment.enrollmentId, null);
+    assert.strictEqual(workshop.enrollment.courseName, "OSCE Skills");
+    assert.strictEqual(workshop.enrollment.batchName, "Workshop");
+    assert.strictEqual(workshop.enrollment.studentName, "Ann A");
+    assert.strictEqual(workshop.event.venue, "Hall A");
+    assert.strictEqual(workshop.booking.slotNumber, 1);
+
+    const exam = payments.find((p) => p.id === "MOCK_EXAM-1");
+    assert.strictEqual(exam.enrollment.batchName, "Mock exam");
+    assert.strictEqual(exam.event.title, "AKT Mock");
+
+    // A booking without an order id falls back to its own reference
+    const noOrder = payments.find((p) => p.id === "WORKSHOP-2");
+    assert.strictEqual(noOrder.transactionRef, "w2");
+  });
+
+  await test("6. a zero-value booking is not a payment", async () => {
+    const { payments } = await eventRevenue.getEventRevenue({});
+    assert.ok(!payments.some((p) => p.id === "WORKSHOP-3"));
+    assert.ok(!payments.some((p) => p.amount === 0));
+  });
+
+  await test("7. the payments array follows the chosen date range", async () => {
+    const { payments } = await eventRevenue.getEventRevenue({
+      startDate: day(11).toISOString(),
+      endDate: day(15).toISOString(),
+    });
+    assert.deepStrictEqual(payments.map((p) => p.id), ["MOCK_EXAM-1"]);
+  });
+
+  await test("8. the dashboard adds event takings to the course payments", async () => {
     const real = new Date();
     const today = new Date(Date.UTC(real.getUTCFullYear(), real.getUTCMonth(), real.getUTCDate(), 6, 0, 0));
     workshopRows[0].paidAt = today; // paid inside "this month"
