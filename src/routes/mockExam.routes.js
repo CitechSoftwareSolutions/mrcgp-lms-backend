@@ -57,6 +57,19 @@ router.post("/:mockExamId/bookings/:bookingId/resend-confirmation", mockExamCont
 // POST /api/admin/mock-exams/:mockExamId/bookings/:bookingId/send-payment-link - email an unpaid booking its "pay now" link
 router.post("/:mockExamId/bookings/:bookingId/send-payment-link", mockExamController.sendPaymentLink);
 
+// The online exam: GET/POST .../paper (build it), DELETE .../paper/questions/:id, GET .../results
+router.get("/:mockExamId/paper", mockExamController.getPaper);
+router.post("/:mockExamId/paper/generate", mockExamController.generatePaper);
+router.delete("/:mockExamId/paper/questions/:questionId", mockExamController.removePaperQuestion);
+router.get("/:mockExamId/results", mockExamController.listResults);
+
+// POST /api/admin/mock-exams/:mockExamId/send-group-link - email the WhatsApp group link to everyone with a confirmed seat
+router.post("/:mockExamId/send-group-link", mockExamController.sendGroupLink);
+
+// POST .../deactivate-pass | reactivate-pass - switch a guest's personal session link off or on (kept either way)
+router.post("/:mockExamId/bookings/:bookingId/deactivate-pass", mockExamController.deactivatePass);
+router.post("/:mockExamId/bookings/:bookingId/reactivate-pass", mockExamController.reactivatePass);
+
 // PUT /api/admin/mock-exams/:mockExamId/poster - upload or replace the poster (multipart field "poster")
 router.put("/:mockExamId/poster", handlePosterUpload, mockExamController.uploadPoster);
 

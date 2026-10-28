@@ -220,6 +220,8 @@ async function findStudents({ where = {}, skip = 0, take = 10, orderBy = { user:
               amountDue: true,
               status: true,
               paymentId: true,
+              originalDueDate: true,
+              extendedAt: true,
               plan: {
                 select: {
                   planId: true,
@@ -320,6 +322,9 @@ async function findStudentById(studentId) {
               amountDue: true,
               status: true,
               paymentId: true,
+              originalDueDate: true,
+              extendedAt: true,
+              extensionNote: true,
               plan: {
                 select: {
                   planId: true,

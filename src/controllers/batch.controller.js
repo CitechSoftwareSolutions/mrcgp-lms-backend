@@ -202,7 +202,36 @@ async function deleteBatch(req, res, next) {
   }
 }
 
+/** Shared tail of the handlers below: the service's own status codes, else a 500 */
+function sendError(res, error, label) {
+  if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+  console.error(label, error);
+  return res.status(500).json({ success: false, message: "Internal server error" });
+}
+
+/** PATCH /api/batches/:batchId/whatsapp-group - set or clear the batch's WhatsApp group link */
+async function updateBatchGroupLink(req, res) {
+  try {
+    const batch = await batchService.updateBatchGroupLink(req.params.batchId, req.body);
+    return res.status(200).json({ success: true, message: "WhatsApp group link saved", data: batch });
+  } catch (error) {
+    return sendError(res, error, "Error saving batch WhatsApp group link:");
+  }
+}
+
+/** POST /api/batches/:batchId/send-group-link - email the link to every student in the batch */
+async function sendBatchGroupLink(req, res) {
+  try {
+    const data = await batchService.sendBatchGroupLink(req.params.batchId);
+    return res.status(200).json({ success: true, message: `WhatsApp group link sent to ${data.sent} of ${data.total} students`, data });
+  } catch (error) {
+    return sendError(res, error, "Error sending batch WhatsApp group link:");
+  }
+}
+
 module.exports = {
+  updateBatchGroupLink,
+  sendBatchGroupLink,
   createBatch,
   getBatches,
   getBatchById,

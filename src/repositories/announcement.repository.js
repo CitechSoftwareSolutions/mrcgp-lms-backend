@@ -114,6 +114,7 @@ async function createAnnouncementWithRecipients({
   audiences = [],
   attachments = [],
   recipientUserIds = [],
+  emailRequested = false,
 }) {
   return await prisma.$transaction(async (tx) => {
     const notification = await tx.notification.create({
@@ -123,6 +124,7 @@ async function createAnnouncementWithRecipients({
         notifType: "ANNOUNCEMENT",
         targetType,
         createdBy,
+        emailRequested,
       },
     });
 
@@ -313,7 +315,34 @@ async function deleteAnnouncement(notificationId) {
   return await prisma.notification.delete({ where: { notificationId } });
 }
 
+/**
+ * Name and email of the given users, for emailing an announcement. Deactivated accounts are left out.
+ * @param {number[]} userIds
+ * @returns {Promise<Array<{userId: number, fullName: string, email: string}>>}
+ */
+async function findEmailTargets(userIds) {
+  if (!Array.isArray(userIds) || userIds.length === 0) return [];
+  return prisma.user.findMany({
+    where: { userId: { in: userIds }, status: "ACTIVE" },
+    select: { userId: true, fullName: true, email: true },
+  });
+}
+
+/**
+ * Record how an announcement's email run ended
+ * @param {number} notificationId
+ * @param {{sent: number, failed: number}} counts
+ */
+async function recordEmailResult(notificationId, { sent, failed }) {
+  return prisma.notification.update({
+    where: { notificationId },
+    data: { emailSentCount: sent, emailFailedCount: failed, emailFinishedAt: new Date() },
+  });
+}
+
 module.exports = {
+  findEmailTargets,
+  recordEmailResult,
   findUserIdsByBatchIds,
   findUserIdsByCourseIds,
   findUserIdsByStudentIds,

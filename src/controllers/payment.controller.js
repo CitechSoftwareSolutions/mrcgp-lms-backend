@@ -1,4 +1,5 @@
 const paymentService = require("../services/payment.service");
+const eventRevenueService = require("../services/eventRevenue.service");
 
 class PaymentController {
   async createPayment(req, res, next) {
@@ -51,6 +52,19 @@ class PaymentController {
         status: "success",
         data: methods,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/payments/events
+   * What workshops and mock exams earned, from their own booking tables.
+   */
+  async getEventRevenue(req, res, next) {
+    try {
+      const data = await eventRevenueService.getEventRevenue(req.query);
+      return res.status(200).json({ status: "success", data });
     } catch (error) {
       next(error);
     }
@@ -143,6 +157,32 @@ class PaymentController {
         status: "success",
         message: result.message,
         data: result.data,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async extendInstallment(req, res, next) {
+    try {
+      const result = await paymentService.extendInstallment(req.params.installmentId, req.body, req.user.userId);
+      return res.status(200).json({
+        status: "success",
+        message: "Payment deadline extended",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async extendStudentOverdue(req, res, next) {
+    try {
+      const result = await paymentService.extendStudentOverdue(req.params.studentId, req.body, req.user.userId);
+      return res.status(200).json({
+        status: "success",
+        message: "LMS access reopened with an extended payment deadline",
+        data: result,
       });
     } catch (error) {
       next(error);

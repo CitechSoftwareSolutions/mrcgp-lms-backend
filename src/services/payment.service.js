@@ -15,6 +15,67 @@ const {
 /** Methods offered in filters and forms even before anyone has used them */
 const STANDARD_PAYMENT_METHODS = ["Bank Transfer", "Card", "Cash", "Cheque", "Online"];
 
+/** Sri Lanka has no daylight saving: UTC+05:30 all year */
+const COLOMBO_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const MAX_EXTENSION_DAYS = 120;
+const MAX_NOTE_LENGTH = 500;
+
+/**
+ * The deadline an admin gives. Either `days` from today, or a calendar date
+ * ("2026-10-28") or a full ISO time. A calendar date means the end of that day in
+ * Sri Lanka, so "until the 28th" really does include the 28th.
+ * @returns {Date}
+ */
+function resolveExtensionDate({ dueDate, days }, now = new Date()) {
+  const endOfColomboDay = (y, m, d) => new Date(`${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}T23:59:59.999+05:30`);
+
+  if (days !== undefined && days !== null && days !== "") {
+    const n = Number(days);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_EXTENSION_DAYS) {
+      throw new BadRequestError(`Days must be a whole number between 1 and ${MAX_EXTENSION_DAYS}`);
+    }
+    const colomboToday = new Date(now.getTime() + COLOMBO_OFFSET_MS);
+    const target = new Date(Date.UTC(colomboToday.getUTCFullYear(), colomboToday.getUTCMonth(), colomboToday.getUTCDate() + n));
+    return endOfColomboDay(target.getUTCFullYear(), target.getUTCMonth() + 1, target.getUTCDate());
+  }
+
+  if (dueDate === undefined || dueDate === null || dueDate === "") {
+    throw new BadRequestError("A new due date (dueDate) or a number of days is required");
+  }
+  const text = String(dueDate).trim();
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  const date = dateOnly ? endOfColomboDay(dateOnly[1], dateOnly[2], dateOnly[3]) : new Date(text);
+  if (Number.isNaN(date.getTime())) {
+    throw new BadRequestError("Invalid due date. Use a date such as 2026-10-28");
+  }
+  return date;
+}
+
+function cleanExtensionNote(note) {
+  if (note === undefined || note === null) return null;
+  const text = String(note).trim();
+  if (text === "") return null;
+  if (text.length > MAX_NOTE_LENGTH) {
+    throw new BadRequestError(`The note must be at most ${MAX_NOTE_LENGTH} characters`);
+  }
+  return text;
+}
+
+function formatExtendedInstallment(inst) {
+  return {
+    installmentId: inst.installmentId,
+    installmentNo: inst.installmentNo,
+    enrollmentId: inst.enrollmentId,
+    courseName: inst.enrollment?.batch?.course?.courseName ?? null,
+    amountDue: Number(inst.amountDue),
+    status: inst.status,
+    dueDate: inst.dueDate,
+    originalDueDate: inst.originalDueDate ?? null,
+    extendedAt: inst.extendedAt ?? null,
+    extensionNote: inst.extensionNote ?? null,
+  };
+}
+
 const round2 = (n) => Math.round(n * 100) / 100;
 const toNumber = (v) => (v === null || v === undefined ? 0 : Number(v));
 
@@ -1024,6 +1085,83 @@ class PaymentService {
 
     await paymentRepository.settlePendingPayment(payment.paymentId, "FAILED");
     throw new BadGatewayError("The payment provider returned an unexpected response.");
+  }
+
+  /**
+   * Give one unpaid installment a later deadline (an admin agreeing an extension with
+   * the student). Unlocks the student if this was what locked them, and they lock
+   * again by themselves if the new date passes unpaid.
+   * @param {number|string} installmentIdParam
+   * @param {{dueDate?: string, days?: number, note?: string}} body
+   * @param {number} adminUserId
+   */
+  async extendInstallment(installmentIdParam, body = {}, adminUserId) {
+    const idText = String(installmentIdParam).trim();
+    if (!/^\d+$/.test(idText) || parseInt(idText, 10) <= 0) {
+      throw new BadRequestError("Installment ID must be a positive integer");
+    }
+    const installmentId = parseInt(idText, 10);
+    const now = new Date();
+
+    const installment = await paymentRepository.findInstallmentForExtension(installmentId);
+    if (!installment) throw new NotFoundError(`Installment with ID ${installmentId} not found`);
+    if (installment.status === "PAID") {
+      throw new ConflictError("This installment is already paid, so there is nothing to extend");
+    }
+
+    const dueDate = resolveExtensionDate(body, now);
+    if (dueDate.getTime() <= now.getTime()) {
+      throw new BadRequestError("The new due date must be in the future");
+    }
+    if (dueDate.getTime() <= new Date(installment.dueDate).getTime()) {
+      throw new BadRequestError("The new due date must be later than the current due date");
+    }
+    const note = cleanExtensionNote(body.note);
+
+    await paymentRepository.extendInstallments([installment], { dueDate, note, adminUserId, now });
+    const updated = await paymentRepository.findInstallmentForExtension(installmentId);
+    return formatExtendedInstallment(updated);
+  }
+
+  /**
+   * Reopen the LMS for a student locked by overdue payments: every unpaid installment
+   * that is past due gets the same new deadline.
+   * @param {number|string} studentIdParam
+   * @param {{dueDate?: string, days?: number, note?: string}} body
+   * @param {number} adminUserId
+   */
+  async extendStudentOverdue(studentIdParam, body = {}, adminUserId) {
+    const idText = String(studentIdParam).trim();
+    if (!/^\d+$/.test(idText) || parseInt(idText, 10) <= 0) {
+      throw new BadRequestError("Student ID must be a positive integer");
+    }
+    const studentId = parseInt(idText, 10);
+    const now = new Date();
+
+    const dueDate = resolveExtensionDate(body, now);
+    if (dueDate.getTime() <= now.getTime()) {
+      throw new BadRequestError("The new due date must be in the future");
+    }
+    const note = cleanExtensionNote(body.note);
+
+    const overdue = await paymentRepository.findOverdueInstallmentsForStudent(studentId, now);
+    if (overdue.length === 0) {
+      throw new ConflictError("This student has no overdue installments to extend");
+    }
+
+    await paymentRepository.extendInstallments(overdue, { dueDate, note, adminUserId, now });
+    return {
+      studentId,
+      dueDate,
+      extendedCount: overdue.length,
+      installments: overdue.map((i) => ({
+        installmentId: i.installmentId,
+        installmentNo: i.installmentNo,
+        courseName: i.enrollment?.batch?.course?.courseName ?? null,
+        amountDue: Number(i.amountDue),
+        previousDueDate: i.dueDate,
+      })),
+    };
   }
 
   /**

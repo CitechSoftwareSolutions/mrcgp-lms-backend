@@ -750,12 +750,14 @@ async function getPaymentAccessStatus(req, res) {
           overdueCount: 0,
           overdueAmount: 0,
           overdueInstallments: [],
+          extensions: [],
           message: "",
         },
       });
     }
 
     const accessData = await paymentAccessService.evaluateStudentAccess(studentId);
+    const extensions = await paymentAccessService.listActiveExtensions(studentId);
     const overdueInstallments = accessData.overdueInstallments || [];
     const overdueAmount = overdueInstallments.reduce((sum, inst) => sum + Number(inst.amountDue || 0), 0);
 
@@ -766,6 +768,7 @@ async function getPaymentAccessStatus(req, res) {
         overdueCount: overdueInstallments.length,
         overdueAmount,
         overdueInstallments,
+        extensions,
         message: overdueInstallments.length > 0
           ? `You have ${overdueInstallments.length} overdue installment${overdueInstallments.length === 1 ? "" : "s"} totalling ${overdueAmount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
           : "",

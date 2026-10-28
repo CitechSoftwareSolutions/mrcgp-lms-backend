@@ -318,6 +318,7 @@ async function registerStudent(inputData, options = {}) {
         initialPassword: password,
         courseName: enrollment?.batch?.course?.courseName || undefined,
         batchName: enrollment?.batch?.batchName || undefined,
+        whatsappUrl: enrollment?.batch?.whatsappGroupUrl || undefined,
       });
     } catch (emailErr) {
       console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
@@ -515,6 +516,17 @@ async function getStudentById(idParam, requestingUser) {
     const error = new Error("Access denied: You can only view your own student profile");
     error.statusCode = 403;
     throw error;
+  }
+
+  // The note on a payment extension is for admins only
+  if (requestingUser && requestingUser.role === "STUDENT") {
+    return {
+      ...student,
+      enrollments: (student.enrollments || []).map((enrollment) => ({
+        ...enrollment,
+        paymentInstallments: (enrollment.paymentInstallments || []).map(({ extensionNote, ...rest }) => rest),
+      })),
+    };
   }
 
   return student;
