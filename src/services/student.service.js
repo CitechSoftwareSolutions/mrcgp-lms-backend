@@ -3,6 +3,7 @@ const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams"
 const prisma = require("../config/db");
 const studentRepository = require("../repositories/student.repository");
 const emailService = require("./email.service");
+const coursePriceService = require("./coursePrice.service");
 const { createToken } = require("../middleware/auth.middleware");
 const { buildRegistrationPlan } = require("../utils/registrationPaymentPlan");
 
@@ -191,10 +192,16 @@ async function registerStudent(inputData, options = {}) {
     status: "ACTIVE",
   };
 
+  // Determine if this registration is manual admin creation or self-registration
+  const registrationSource =
+    inputData.registrationSource ||
+    (options.isAdmin ? "ADMIN_MANUAL" : "SELF_REGISTERED");
+
   const studentData = {
     studentCode: finalStudentCode,
     dob: parsedDob,
     address: normalizedAddress,
+    registrationSource,
   };
 
   let enrollmentData = null;
@@ -206,13 +213,29 @@ async function registerStudent(inputData, options = {}) {
       enrolledBatch = existingBatch;
     }
   } else if (courseId && Number(courseId) > 0) {
-    enrollmentData = {
-      courseId: Number(courseId),
-      startDate: startDate || null,
-      endDate: endDate || null,
-      enrollmentType: enrollmentType || "INDIVIDUAL",
-      team: normalizedTeam,
-    };
+    const existingCourse = await prisma.course.findUnique({
+      where: { courseId: Number(courseId) },
+    });
+    if (existingCourse) {
+      enrollmentData = {
+        courseId: Number(courseId),
+        startDate: startDate || null,
+        endDate: endDate || null,
+        enrollmentType: enrollmentType || "INDIVIDUAL",
+        team: normalizedTeam,
+      };
+    } else {
+      console.warn(`[StudentService] Course with ID ${courseId} not found in database. Creating student without course batch.`);
+    }
+  }
+
+  // 10a. What the course costs this student: the main price for their team, or the
+  // limited-time offer price while one is running. Saved on the enrollment as a snapshot.
+  let priceQuote = null;
+  if (enrollmentData) {
+    const enrolledCourseId = enrolledBatch ? enrolledBatch.courseId : enrollmentData.courseId;
+    priceQuote = await coursePriceService.quoteForEnrollment({ courseId: enrolledCourseId, team: normalizedTeam });
+    enrollmentData.priceSnapshot = priceQuote.fields;
   }
 
   // 10b. The payment plan chosen on the form. It is checked here, before anything is
@@ -227,6 +250,10 @@ async function registerStudent(inputData, options = {}) {
         where: { courseId: enrollmentData.courseId },
         select: { courseId: true, price: true },
       });
+    }
+    // Bill the team's price (or the running offer price) rather than the single legacy price
+    if (billedCourse && priceQuote && priceQuote.price !== null && priceQuote.price !== undefined) {
+      billedCourse = { ...billedCourse, price: priceQuote.price };
     }
 
     if (!billedCourse) {
@@ -279,18 +306,23 @@ async function registerStudent(inputData, options = {}) {
   const accessToken = createToken(tokenPayload);
 
   // 13. Dispatch welcome onboarding email with login credentials
+  // For ADMIN_MANUAL additions, dispatch immediately.
+  // For SELF_REGISTERED candidates, the email is dispatched once payment is confirmed.
   let emailDelivery = { sent: false };
-  try {
-    emailDelivery = await emailService.sendStudentWelcomeEmail({
-      to: user.email,
-      fullName: user.fullName,
-      studentCode: student.studentCode,
-      initialPassword: password,
-      courseName: enrollment?.batch?.course?.courseName || undefined,
-      batchName: enrollment?.batch?.batchName || undefined,
-    });
-  } catch (emailErr) {
-    console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
+  if (registrationSource !== "SELF_REGISTERED") {
+    try {
+      emailDelivery = await emailService.sendStudentWelcomeEmail({
+        to: user.email,
+        fullName: user.fullName,
+        studentCode: student.studentCode,
+        initialPassword: password,
+        courseName: enrollment?.batch?.course?.courseName || undefined,
+        batchName: enrollment?.batch?.batchName || undefined,
+        whatsappUrl: enrollment?.batch?.whatsappGroupUrl || undefined,
+      });
+    } catch (emailErr) {
+      console.error("[StudentService] Error triggering student welcome email:", emailErr.message);
+    }
   }
 
   // 14. Return sanitized response
@@ -309,6 +341,7 @@ async function registerStudent(inputData, options = {}) {
       studentCode: student.studentCode,
       dob: student.dob,
       address: student.address,
+      registrationSource: student.registrationSource,
     },
     accessToken,
     emailDelivery,
@@ -328,6 +361,7 @@ async function getStudents(queryParams = {}) {
     batchId,
     excludeBatchId,
     courseId,
+    registrationSource,
     page = 1,
     limit = 10,
     sortBy = "createdAt",
@@ -414,6 +448,11 @@ async function getStudents(queryParams = {}) {
     };
   }
 
+  // Registration source filter (SELF_REGISTERED vs ADMIN_MANUAL)
+  if (registrationSource && typeof registrationSource === "string" && registrationSource.trim().length > 0) {
+    where.registrationSource = registrationSource.trim().toUpperCase();
+  }
+
   // 3. Build sorting
   const normalizedSortBy = ALLOWED_SORT_FIELDS.includes(sortBy) ? sortBy : "createdAt";
   const normalizedSortOrder = ALLOWED_SORT_ORDERS.includes(sortOrder?.toLowerCase()) ? sortOrder.toLowerCase() : "desc";
@@ -477,6 +516,17 @@ async function getStudentById(idParam, requestingUser) {
     const error = new Error("Access denied: You can only view your own student profile");
     error.statusCode = 403;
     throw error;
+  }
+
+  // The note on a payment extension is for admins only
+  if (requestingUser && requestingUser.role === "STUDENT") {
+    return {
+      ...student,
+      enrollments: (student.enrollments || []).map((enrollment) => ({
+        ...enrollment,
+        paymentInstallments: (enrollment.paymentInstallments || []).map(({ extensionNote, ...rest }) => rest),
+      })),
+    };
   }
 
   return student;
@@ -841,13 +891,16 @@ async function assignStudentToBatch(idParam, payload, requestingUser) {
   // 5. Create enrollment
   const accessStatus = payload.accessStatus || "OPEN";
   const status = payload.status || "ACTIVE";
+  const team = payload.team || DEFAULT_STUDENT_TEAM;
+  const { fields: priceSnapshot } = await coursePriceService.quoteForEnrollment({ courseId: batch.courseId, team });
 
   const enrollment = await studentRepository.createEnrollment({
     studentId,
     batchId,
     accessStatus,
     status,
-    team: payload.team || DEFAULT_STUDENT_TEAM,
+    team,
+    priceSnapshot,
   });
 
   return enrollment;
@@ -948,12 +1001,15 @@ async function bulkAssignStudentsToBatch(payload, requestingUser) {
   const status = payload.status || "ACTIVE";
 
   const team = payload.team || DEFAULT_STUDENT_TEAM;
+  // Every student joins the same team at the same moment, so one quote prices them all
+  const { fields: priceSnapshot } = await coursePriceService.quoteForEnrollment({ courseId: batch.courseId, team });
   const enrollmentsData = eligibleStudentIds.map((studentId) => ({
     studentId,
     batchId,
     accessStatus,
     status,
     team,
+    ...priceSnapshot,
   }));
 
   const createdEnrollments = await studentRepository.createBulkEnrollments({ enrollmentsData });
@@ -1547,8 +1603,8 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
   const allInstallments = [];
 
   (student.enrollments || []).forEach((enrollment) => {
-    const coursePrice = enrollment.batch?.course?.price ? Number(enrollment.batch.course.price) : 0;
-    totalCourseAmount += coursePrice;
+    // The student's agreed price (offer or team price); Course.price for older enrollments
+    totalCourseAmount += coursePriceService.priceDue(enrollment).amount;
 
     (enrollment.payments || []).forEach((p) => {
       if (p.status === "SUCCESS") {
@@ -1569,7 +1625,8 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
     });
   });
 
-  const remainingAmount = Math.max(0, totalCourseAmount - totalPaidAmount);
+  const isSelfRegistered = student.registrationSource === "SELF_REGISTERED";
+  const remainingAmount = isSelfRegistered ? 0 : Math.max(0, totalCourseAmount - totalPaidAmount);
 
   // Find next unpaid installment
   allInstallments.sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
@@ -1579,7 +1636,11 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
   let paymentAlert = null;
   let overallPaymentStatus = "PAID";
 
-  if (pendingInstallments.length > 0) {
+  if (isSelfRegistered) {
+    overallPaymentStatus = "PAID";
+    nextInstallment = null;
+    paymentAlert = null;
+  } else if (pendingInstallments.length > 0) {
     const nextInst = pendingInstallments[0];
     const dueDateObj = new Date(nextInst.dueDate);
     const isOverdue = nextInst.status === "OVERDUE" || dueDateObj < now;
@@ -1692,6 +1753,7 @@ async function getStudentDashboard(requestingUser, queryStudentId) {
       address: student.address,
       dob: student.dob,
       status: student.user?.status || "ACTIVE",
+      registrationSource: student.registrationSource || "ADMIN_MANUAL",
     },
     summaryMetrics: {
       enrolledCoursesCount: courses.length,

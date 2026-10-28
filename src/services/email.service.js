@@ -1,5 +1,8 @@
 const nodemailer = require("nodemailer");
-const { SMTP, FRONTEND_URL, NODE_ENV } = require("../config/env");
+const { SMTP, FRONTEND_URL, NODE_ENV, EXAM_TIMEZONE } = require("../config/env");
+
+const escapeHtml = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 
 class EmailService {
   constructor() {
@@ -78,6 +81,7 @@ class EmailService {
    * @param {string} params.initialPassword - Plain text initial password
    * @param {string} [params.courseName] - Optional enrolled course name
    * @param {string} [params.batchName] - Optional enrolled batch name
+   * @param {string} [params.whatsappUrl] - Optional WhatsApp group invite link of the batch
    * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string }>}
    */
   async sendStudentWelcomeEmail({
@@ -87,6 +91,7 @@ class EmailService {
     initialPassword,
     courseName,
     batchName,
+    whatsappUrl,
   }) {
     const queryParams = new URLSearchParams();
     if (to) queryParams.set("email", to);
@@ -177,12 +182,14 @@ class EmailService {
                 </tr>
               </table>
 
+              ${this._whatsappHtml(whatsappUrl)}
+
               <!-- Instructions / Security Notice -->
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f8fafc; border-left: 3px solid #006c49; padding: 12px 16px; border-radius: 0 8px 8px 0; margin-bottom: 24px;">
                 <tr>
                   <td>
                     <p style="margin: 0; color: #475569; font-size: 12px; line-height: 1.5;">
-                      <strong>Security Tip:</strong> Please keep these credentials confidential. You will be able to update your password in your student account settings at any time.
+                      <strong>First-Time Sign-In:</strong> When you click the sign-in button above, you will be prompted to set your own permanent private password before accessing your student dashboard.
                     </p>
                   </td>
                 </tr>
@@ -222,7 +229,7 @@ Your student account has been created with the following sign-in credentials:
 - Student Code: ${studentCode}
 ${courseName ? `- Enrolled Course: ${courseName}\n` : ""}
 Sign in here: ${loginUrl}
-
+${this._whatsappText(whatsappUrl)}
 Please keep these credentials safe and change your password upon login.
 
 Regards,
@@ -898,6 +905,675 @@ MRCGP LMS Support Team
     }
 
     return { sent: false, error: "SMTP transporter not initialized" };
+  }
+
+  /** The "join the WhatsApp group" callout shared by every email that can carry the link */
+  _whatsappHtml(url) {
+    if (!url) return "";
+    return `
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #ecfdf5; border: 1.5px solid #86efac; border-radius: 12px; margin: 0 0 26px 0;">
+                <tr>
+                  <td style="padding: 18px 22px; text-align: center;">
+                    <div style="font-size: 14px; font-weight: 700; color: #064e3b; margin-bottom: 6px;">Join our WhatsApp group</div>
+                    <div style="font-size: 13px; color: #475569; line-height: 1.5; margin-bottom: 14px;">Announcements and updates are shared there, so please join.</div>
+                    <a href="${escapeHtml(url)}" target="_blank" style="display: inline-block; padding: 11px 26px; font-size: 14px; font-weight: 700; color: #ffffff; background-color: #25d366; text-decoration: none; border-radius: 10px;">Join the WhatsApp Group</a>
+                  </td>
+                </tr>
+              </table>`;
+  }
+
+  _whatsappText(url) {
+    return url ? `\nJoin the WhatsApp group: ${url}\n` : "";
+  }
+
+  /**
+   * Shared layout of the mock exam booking emails.
+   * @param {Object} params
+   * @param {string} params.title - Header subtitle
+   * @param {string} params.fullName
+   * @param {string} params.introHtml - Opening paragraph (already escaped)
+   * @param {string} params.boxTitle
+   * @param {Array<Array>} params.rows - [label, html value, emphasise?]
+   * @param {{label: string, url: string}} [params.button]
+   * @param {string} params.footerHtml - Closing paragraph (already escaped)
+   */
+  _mockExamEmailHtml({ title, fullName, introHtml, boxTitle, rows, button, footerHtml, whatsappUrl }) {
+    const rowHtml = rows
+      .map(
+        ([label, value, strong]) => `
+                      <tr>
+                        <td style="padding: 7px 0; color: #64748b; font-size: 13px; width: 120px; font-weight: 500; vertical-align: top;">${label}</td>
+                        <td style="padding: 7px 0; color: #0f172a; font-size: ${strong ? "16px" : "14px"}; font-weight: ${strong ? 700 : 600};">${value}</td>
+                      </tr>`
+      )
+      .join("");
+    const buttonHtml = button
+      ? `
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin: 0 auto 26px auto;">
+                <tr>
+                  <td style="border-radius: 10px; background-color: #006c49;">
+                    <a href="${escapeHtml(button.url)}" target="_blank" style="display: inline-block; padding: 13px 32px; font-size: 15px; font-weight: 700; color: #ffffff; text-decoration: none; border-radius: 10px;">${escapeHtml(button.label)}</a>
+                  </td>
+                </tr>
+              </table>`
+      : "";
+
+    return `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtml(title)}</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f6fcf9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f6fcf9; padding: 40px 15px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" style="max-width: 580px; background-color: #ffffff; border-radius: 18px; border: 1px solid #e2ece7; overflow: hidden;" cellspacing="0" cellpadding="0">
+          <tr>
+            <td style="background: linear-gradient(135deg, #006c49 0%, #084c37 100%); padding: 32px 30px; text-align: center;">
+              <h1 style="color: #ffffff; font-size: 24px; font-weight: 700; margin: 0;">MRCGP Fast Track</h1>
+              <p style="color: #d1fae5; font-size: 13px; margin: 6px 0 0 0; font-weight: 500;">${escapeHtml(title)}</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 36px 32px 28px 32px;">
+              <h2 style="color: #0f172a; font-size: 20px; font-weight: 600; margin: 0 0 14px 0;">Dear ${escapeHtml(fullName)},</h2>
+              <p style="color: #475569; font-size: 14px; line-height: 1.6; margin: 0 0 24px 0;">${introHtml}</p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 12px; margin-bottom: 26px;">
+                <tr>
+                  <td style="padding: 20px 22px;">
+                    <div style="font-size: 12px; font-weight: 700; color: #006c49; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 10px;">${escapeHtml(boxTitle)}</div>
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">${rowHtml}
+                    </table>
+                  </td>
+                </tr>
+              </table>${buttonHtml}${this._whatsappHtml(whatsappUrl)}
+              <p style="color: #475569; font-size: 13px; line-height: 1.6; margin: 0;">${footerHtml}</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color: #f8fafc; border-top: 1px solid #f1f5f9; padding: 20px 30px; text-align: center;">
+              <p style="color: #94a3b8; font-size: 11px; margin: 0;">This is an automated message. Reply to this email if you have any questions.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+    `;
+  }
+
+  _mockExamFacts({ examDate, amount, currencyCode }) {
+    const date = new Date(examDate);
+    return {
+      dateText: date.toLocaleDateString("en-GB", { timeZone: EXAM_TIMEZONE, weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+      timeText: date.toLocaleTimeString("en-US", { timeZone: EXAM_TIMEZONE, hour: "numeric", minute: "2-digit" }),
+      amountText: `${currencyCode} ${Number(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    };
+  }
+
+  async _sendMockExamEmail({ to, subject, html, text, label }) {
+    const fromAddress = SMTP.FROM || `MRCGP Fast Track <${SMTP.USER || "no-reply@mrcgplms.com"}>`;
+
+    if (!this.transporter) {
+      await this.initTransporter();
+    }
+
+    if (this.transporter) {
+      try {
+        const info = await this.transporter.sendMail({
+          from: fromAddress,
+          to,
+          replyTo: SMTP.USER || undefined,
+          subject,
+          text,
+          html,
+        });
+        const previewUrl = nodemailer.getTestMessageUrl(info) || undefined;
+        console.log(`📧 [EmailService] ${label} sent to ${to}`);
+        if (previewUrl) console.log(`🔗 [Preview in Browser]: ${previewUrl}`);
+        return { sent: true, messageId: info.messageId, previewUrl, isPreview: this.isEthereal };
+      } catch (err) {
+        console.error(`[EmailService] ❌ Failed to send ${label} to ${to}:`, err.message);
+        return { sent: false, error: err.message };
+      }
+    }
+
+    return { sent: false, error: "SMTP transporter not initialized" };
+  }
+
+  /**
+   * Registration received for a paid mock exam. No seat is held until payment,
+   * so the email carries a link back to the payment step.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.examTitle
+   * @param {Date|string} params.examDate
+   * @param {string} params.venue
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string} params.payUrl
+   * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
+   */
+  async sendMockExamPaymentRequest({ to, fullName, examTitle, examDate, venue, amount, currencyCode, reference, payUrl }) {
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate, amount, currencyCode });
+    const subject = `Registration received - complete your payment - ${examTitle}`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Mock Exam Registration Received",
+      fullName,
+      introHtml: `Your registration for <strong>${escapeHtml(examTitle)}</strong> was successful. Seats are limited and are given in the order payments are received, so please complete your payment to secure your slot.`,
+      boxTitle: "Your Registration",
+      rows: [
+        ["Exam", escapeHtml(examTitle)],
+        ["Date", escapeHtml(dateText)],
+        ["Time", escapeHtml(timeText)],
+        ["Venue", escapeHtml(venue)],
+        ["Amount due", escapeHtml(amountText), true],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      button: { label: "Pay Now", url: payUrl },
+      footerHtml:
+        "Once your payment is confirmed you will receive a second email with your slot number. If you have already paid, please ignore this message.",
+    });
+
+    const text = `Dear ${fullName},
+
+Your registration for ${examTitle} was successful. Seats are limited and are given in the order payments are received, so please complete your payment to secure your slot.
+
+Exam       : ${examTitle}
+Date       : ${dateText}
+Time       : ${timeText}
+Venue      : ${venue}
+Amount due : ${amountText}
+Reference  : ${reference}
+
+Pay now: ${payUrl}
+
+Once your payment is confirmed you will receive a second email with your slot number. If you have already paid, please ignore this message.
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Mock exam payment request" });
+  }
+
+  /**
+   * Confirm a paid mock exam booking: the candidate's slot number, date and venue.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.examTitle
+   * @param {number} params.slotNumber
+   * @param {Date|string} params.examDate
+   * @param {string} params.venue
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
+   */
+  async sendMockExamBookingConfirmation({ to, fullName, examTitle, slotNumber, examDate, venue, amount, currencyCode, reference, joinUrl, passUrl, onlineExam, examDurationMins, whatsappUrl }) {
+    const examNote = onlineExam
+      ? `This is an online exam. Open your personal page at the start time and press Start; you answer the questions there${examDurationMins ? `, and you have ${examDurationMins} minutes once you start` : ""}. Use a device with a stable connection.`
+      : null;
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate, amount, currencyCode });
+    const subject = `Mock Exam Booking Confirmed - Slot ${slotNumber} - ${examTitle}`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Mock Exam Booking Confirmation",
+      fullName,
+      introHtml: `Thank you for your payment. Your seat for <strong>${escapeHtml(examTitle)}</strong> is confirmed.`,
+      boxTitle: "Your Booking",
+      rows: [
+        ["Slot number", `#${slotNumber}`, true],
+        ["Date", escapeHtml(dateText)],
+        ["Time", escapeHtml(timeText)],
+        ["Venue", escapeHtml(venue)],
+        ["Amount paid", escapeHtml(amountText)],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      // A website guest taking an online mock exam gets a personal, time-limited session page
+      button: passUrl
+        ? { label: "Open My Session Page", url: passUrl }
+        : joinUrl
+          ? { label: "Join the Mock Exam", url: joinUrl }
+          : undefined,
+      footerHtml: passUrl
+        ? (examNote ? escapeHtml(examNote) + " " : "") + "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again."
+        : joinUrl
+          ? "Please keep this email: it holds your slot number and your link to join the mock exam. Do not share the link."
+          : "Please arrive at the venue a little before the start time and keep this email for your records.",
+      whatsappUrl,
+    });
+
+    const text = `Dear ${fullName},
+
+Thank you for your payment. Your seat for ${examTitle} is confirmed.
+
+Slot number : #${slotNumber}
+Date        : ${dateText}
+Time        : ${timeText}
+Venue       : ${venue}
+Amount paid : ${amountText}
+Reference   : ${reference}
+
+${passUrl ? `Open your session page: ${passUrl}\n\n` : joinUrl ? `Join the mock exam: ${joinUrl}\n\n` : ""}${whatsappUrl ? `Join the WhatsApp group: ${whatsappUrl}\n\n` : ""}${passUrl && examNote ? examNote + " " : ""}${passUrl ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again." : joinUrl ? "Please keep this email: it holds your slot number and your link to join the mock exam. Do not share the link." : "Please arrive at the venue a little before the start time and keep this email for your records."}
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: `Mock exam booking confirmation (slot ${slotNumber})` });
+  }
+  /**
+   * Registration received for a paid workshop. No seat is held until payment,
+   * so the email carries a link back to the payment step.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.workshopTitle
+   * @param {Date|string} params.startsAt
+   * @param {string} params.venue
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string} params.payUrl
+   * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
+   */
+  async sendWorkshopPaymentRequest({ to, fullName, workshopTitle, startsAt, venue, amount, currencyCode, reference, payUrl }) {
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, currencyCode });
+    const subject = `Registration received - complete your payment - ${workshopTitle}`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Workshop Registration Received",
+      fullName,
+      introHtml: `Your registration for <strong>${escapeHtml(workshopTitle)}</strong> was successful. Seats are limited and are given in the order payments are received, so please complete your payment to secure your seat.`,
+      boxTitle: "Your Registration",
+      rows: [
+        ["Workshop", escapeHtml(workshopTitle)],
+        ["Date", escapeHtml(dateText)],
+        ["Time", escapeHtml(timeText)],
+        ["Venue", escapeHtml(venue)],
+        ["Amount due", escapeHtml(amountText), true],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      button: { label: "Pay Now", url: payUrl },
+      footerHtml:
+        "Once your payment is confirmed you will receive a second email with your seat number. If you have already paid, please ignore this message.",
+    });
+
+    const text = `Dear ${fullName},
+
+Your registration for ${workshopTitle} was successful. Seats are limited and are given in the order payments are received, so please complete your payment to secure your seat.
+
+Workshop   : ${workshopTitle}
+Date       : ${dateText}
+Time       : ${timeText}
+Venue      : ${venue}
+Amount due : ${amountText}
+Reference  : ${reference}
+
+Pay now: ${payUrl}
+
+Once your payment is confirmed you will receive a second email with your seat number. If you have already paid, please ignore this message.
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Workshop payment request" });
+  }
+
+  /**
+   * Confirm a paid workshop booking: the seat number, date, venue and, for an
+   * online workshop, the link to join it.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.workshopTitle
+   * @param {number} params.slotNumber
+   * @param {Date|string} params.startsAt
+   * @param {string} params.venue
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string|null} [params.joinUrl]
+   * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
+   */
+  async sendWorkshopBookingConfirmation({ to, fullName, workshopTitle, slotNumber, startsAt, venue, amount, currencyCode, reference, joinUrl, passUrl, whatsappUrl }) {
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, currencyCode });
+    const subject = `Workshop Booking Confirmed - Seat ${slotNumber} - ${workshopTitle}`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Workshop Booking Confirmation",
+      fullName,
+      introHtml: `Thank you for your payment. Your seat for <strong>${escapeHtml(workshopTitle)}</strong> is confirmed.`,
+      boxTitle: "Your Booking",
+      rows: [
+        ["Seat number", `#${slotNumber}`, true],
+        ["Date", escapeHtml(dateText)],
+        ["Time", escapeHtml(timeText)],
+        ["Venue", escapeHtml(venue)],
+        ["Amount paid", escapeHtml(amountText)],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      // A website guest gets a personal, time-limited session page; an LMS student joins directly
+      button: passUrl
+        ? { label: "Open My Session Page", url: passUrl }
+        : joinUrl
+          ? { label: "Join the Workshop", url: joinUrl }
+          : undefined,
+      footerHtml: passUrl
+        ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again."
+        : joinUrl
+          ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link."
+          : "Please arrive a little before the start time and keep this email for your records.",
+      whatsappUrl,
+    });
+
+    const text = `Dear ${fullName},
+
+Thank you for your payment. Your seat for ${workshopTitle} is confirmed.
+
+Seat number : #${slotNumber}
+Date        : ${dateText}
+Time        : ${timeText}
+Venue       : ${venue}
+Amount paid : ${amountText}
+Reference   : ${reference}
+${passUrl ? `\nOpen your session page: ${passUrl}\n` : joinUrl ? `\nJoin the workshop: ${joinUrl}\n` : ""}${this._whatsappText(whatsappUrl)}
+${passUrl ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again." : joinUrl ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link." : "Please arrive a little before the start time and keep this email for your records."}
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: `Workshop booking confirmation (seat ${slotNumber})` });
+  }
+
+  /**
+   * The result of an online mock exam, sent when a candidate hands in. Their session link stops
+   * working after the exam, so this is their record of the score.
+   */
+  async sendMockExamResult({ to, fullName, examTitle, score, totalMarks, percentage, passMarkPercent, passed }) {
+    const subject = `Your result - ${examTitle}`;
+    const scoreText = `${score} / ${totalMarks} (${percentage}%)`;
+    const verdict = passed === null || passed === undefined ? null : passed ? "Passed" : "Not passed";
+    const rows = [
+      ["Score", escapeHtml(scoreText), true],
+      ...(verdict ? [["Result", escapeHtml(verdict + (passMarkPercent ? ` (pass mark ${passMarkPercent}%)` : ""))]] : []),
+    ];
+    const html = this._mockExamEmailHtml({
+      title: "Online Mock Exam Result",
+      fullName,
+      introHtml: `Thank you for sitting <strong>${escapeHtml(examTitle)}</strong>. Here is your result.`,
+      boxTitle: "Your Result",
+      rows,
+      footerHtml: "Please keep this email for your records: your exam link stops working shortly after the exam ends.",
+    });
+    const text = `Dear ${fullName},
+
+Thank you for sitting ${examTitle}. Here is your result.
+
+Score  : ${scoreText}${verdict ? `\nResult : ${verdict}${passMarkPercent ? ` (pass mark ${passMarkPercent}%)` : ""}` : ""}
+
+Please keep this email for your records: your exam link stops working shortly after the exam ends.
+
+Regards,
+MRCGP Fast Track
+    `;
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Online mock exam result" });
+  }
+
+  /**
+   * Course registration received on the website: no place is held until it is
+   * paid, so the email carries a link back to the payment step.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.courseLabel - Course name with the chosen study option
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string} params.payUrl
+   * @returns {Promise<{ sent: boolean, error?: string }>}
+   */
+  async sendCourseRegistrationPaymentRequest({ to, fullName, courseLabel, amount, currencyCode, reference, payUrl }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
+    const subject = `Registration Received - ${courseLabel} (MRCGP Fast Track)`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Course Registration Received",
+      fullName,
+      introHtml: `Your registration for <strong>${escapeHtml(courseLabel)}</strong> was received. Please complete your payment to confirm your place; your LMS access is set up as soon as it is received.`,
+      boxTitle: "Your Registration",
+      rows: [
+        ["Course", escapeHtml(courseLabel)],
+        ["Amount due", escapeHtml(amountText), true],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      button: { label: "Pay Now", url: payUrl },
+      footerHtml: "If you have already paid, please ignore this message.",
+    });
+
+    const text = `Dear ${fullName},
+
+Your registration for ${courseLabel} was received. Please complete your payment to confirm your place; your LMS access is set up as soon as it is received.
+
+Course     : ${courseLabel}
+Amount due : ${amountText}
+Reference  : ${reference}
+
+Pay now: ${payUrl}
+
+If you have already paid, please ignore this message.
+
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Course registration payment request" });
+  }
+
+  /**
+   * Payment received from a candidate who already has an LMS account: the course
+   * was added to it, and they keep signing in as before.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.courseLabel
+   * @param {string|null} params.batchName
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string} params.loginUrl
+   */
+  async sendCourseRegistrationConfirmation({ to, fullName, courseLabel, batchName, amount, currencyCode, reference, loginUrl, whatsappUrl }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
+    const subject = `Payment Received - ${courseLabel} (MRCGP Fast Track)`;
+
+    const rows = [
+      ["Course", escapeHtml(courseLabel)],
+      ...(batchName ? [["Batch", escapeHtml(batchName)]] : []),
+      ["Amount paid", escapeHtml(amountText), true],
+      ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+    ];
+    const html = this._mockExamEmailHtml({
+      title: "Course Payment Confirmation",
+      fullName,
+      introHtml: `Thank you for your payment. <strong>${escapeHtml(courseLabel)}</strong> has been added to your existing LMS account. Sign in with your usual email and password.`,
+      boxTitle: "Your Enrollment",
+      rows,
+      button: { label: "Sign in to the LMS", url: loginUrl },
+      footerHtml: batchName
+        ? "Your course materials and schedule are available in the LMS."
+        : "Our team will assign you to a batch shortly; you will see the course in the LMS once that is done.",
+      whatsappUrl,
+    });
+
+    const text = `Dear ${fullName},
+
+Thank you for your payment. ${courseLabel} has been added to your existing LMS account. Sign in with your usual email and password.
+
+Course      : ${courseLabel}${batchName ? `\nBatch       : ${batchName}` : ""}
+Amount paid : ${amountText}
+Reference   : ${reference}
+
+Sign in: ${loginUrl}
+${this._whatsappText(whatsappUrl)}
+Regards,
+MRCGP Fast Track
+    `;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Course payment confirmation" });
+  }
+
+  /**
+   * Tell the institute that a website course payment came in, and whether the
+   * student still needs to be placed in a batch by hand.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.candidate - Name and email
+   * @param {string} params.courseLabel
+   * @param {number} params.amount
+   * @param {string} params.currencyCode
+   * @param {string} params.reference
+   * @param {string|null} params.studentCode
+   * @param {string|null} params.batchName
+   * @param {string|null} params.needsAttention
+   */
+  async sendCourseRegistrationAdminNotice({ to, candidate, courseLabel, amount, currencyCode, reference, studentCode, batchName, needsAttention }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
+    const subject = `${needsAttention ? "ACTION NEEDED - " : ""}Website payment received - ${courseLabel} (${amountText})`;
+
+    const html = this._mockExamEmailHtml({
+      title: "Website Course Payment",
+      fullName: "Admin",
+      introHtml: needsAttention
+        ? `A course payment was received, but the student could not be enrolled automatically: <strong>${escapeHtml(needsAttention)}</strong>`
+        : "A course payment was received and the student was enrolled automatically.",
+      boxTitle: "Payment",
+      rows: [
+        ["Candidate", escapeHtml(candidate)],
+        ["Course", escapeHtml(courseLabel)],
+        ["Amount", escapeHtml(amountText), true],
+        ["Student code", escapeHtml(studentCode || "—")],
+        ["Batch", escapeHtml(batchName || "Not assigned")],
+        ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+      ],
+      footerHtml: "Website registrations are listed under GET /api/admin/course-registrations.",
+    });
+
+    const text = `${needsAttention ? `ACTION NEEDED: ${needsAttention}\n\n` : ""}Candidate    : ${candidate}
+Course       : ${courseLabel}
+Amount       : ${amountText}
+Student code : ${studentCode || "-"}
+Batch        : ${batchName || "Not assigned"}
+Reference    : ${reference}
+`;
+
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Course payment admin notice" });
+  }
+
+  /**
+   * The WhatsApp group invite of a batch, workshop or mock exam, sent to someone already registered.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.groupLabel - e.g. "MRCGP INT Batch 12" or the workshop title
+   * @param {string} params.whatsappUrl
+   */
+  async sendWhatsappGroupInvite({ to, fullName, groupLabel, whatsappUrl }) {
+    const subject = `Join the WhatsApp group - ${groupLabel}`;
+    const html = this._mockExamEmailHtml({
+      title: "WhatsApp Group Invitation",
+      fullName,
+      introHtml: `You are registered for <strong>${escapeHtml(groupLabel)}</strong>. Please join its WhatsApp group: announcements and updates are shared there.`,
+      boxTitle: "Registered for",
+      rows: [["Name", escapeHtml(groupLabel), true]],
+      button: { label: "Join the WhatsApp Group", url: whatsappUrl },
+      footerHtml: "If the button does not work, copy this link into your browser: " + escapeHtml(whatsappUrl),
+    });
+    const text = `Dear ${fullName},
+
+You are registered for ${groupLabel}. Please join its WhatsApp group: announcements and updates are shared there.
+
+Join the WhatsApp group: ${whatsappUrl}
+
+Regards,
+MRCGP Fast Track
+    `;
+    return this._sendMockExamEmail({ to, subject, html, text, label: "WhatsApp group invitation" });
+  }
+
+  /**
+   * An announcement from the institute, sent to the student's inbox as well as the portal.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.title
+   * @param {string} params.message - Plain text; line breaks are kept
+   * @param {Array<{label: string, url: string}>} [params.links]
+   * @param {number} [params.fileCount] - Attached files, which are opened in the portal
+   * @param {string} [params.portalUrl]
+   */
+  async sendAnnouncementEmail({ to, fullName, title, message, links = [], fileCount = 0, portalUrl }) {
+    const bodyHtml = escapeHtml(message).replace(/\r?\n/g, "<br>");
+    const linkHtml = links.length
+      ? `<p style="margin: 18px 0 0 0; font-size: 13px; color: #475569;">${links
+          .map((l) => `<a href="${escapeHtml(l.url)}" target="_blank" style="color: #006c49; font-weight: 600;">${escapeHtml(l.label || l.url)}</a>`)
+          .join("<br>")}</p>`
+      : "";
+    const fileHtml = fileCount
+      ? `<p style="margin: 14px 0 0 0; font-size: 13px; color: #475569;">${fileCount} attached file${fileCount === 1 ? "" : "s"} can be opened in the student portal.</p>`
+      : "";
+    const buttonHtml = portalUrl
+      ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin: 26px auto 0 auto;"><tr><td style="border-radius: 10px; background-color: #006c49;"><a href="${escapeHtml(portalUrl)}" target="_blank" style="display: inline-block; padding: 12px 28px; font-size: 14px; font-weight: 700; color: #ffffff; text-decoration: none;">Open the Student Portal</a></td></tr></table>`
+      : "";
+
+    const html = `
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${escapeHtml(title)}</title></head>
+<body style="margin: 0; padding: 0; background-color: #f6fcf9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f6fcf9; padding: 40px 15px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" style="max-width: 580px; background-color: #ffffff; border-radius: 18px; border: 1px solid #e2ece7; overflow: hidden;" cellspacing="0" cellpadding="0">
+        <tr><td style="background: linear-gradient(135deg, #006c49 0%, #084c37 100%); padding: 28px 30px; text-align: center;">
+          <h1 style="color: #ffffff; font-size: 22px; font-weight: 700; margin: 0;">MRCGP Fast Track</h1>
+          <p style="color: #d1fae5; font-size: 13px; margin: 6px 0 0 0; font-weight: 500;">Announcement</p>
+        </td></tr>
+        <tr><td style="padding: 34px 32px 30px 32px;">
+          <p style="color: #64748b; font-size: 13px; margin: 0 0 6px 0;">Dear ${escapeHtml(fullName)},</p>
+          <h2 style="color: #0f172a; font-size: 20px; font-weight: 700; margin: 0 0 16px 0;">${escapeHtml(title)}</h2>
+          <div style="color: #334155; font-size: 14px; line-height: 1.7;">${bodyHtml}</div>${linkHtml}${fileHtml}${buttonHtml}
+        </td></tr>
+        <tr><td style="background-color: #f8fafc; border-top: 1px solid #f1f5f9; padding: 18px 30px; text-align: center;">
+          <p style="color: #94a3b8; font-size: 11px; margin: 0;">You receive this because you are a student of MRCGP Fast Track. Reply to this email if you have any questions.</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
+    `;
+    const text = `Dear ${fullName},
+
+${title}
+
+${message}
+${links.length ? "\n" + links.map((l) => `${l.label || "Link"}: ${l.url}`).join("\n") + "\n" : ""}${fileCount ? `\n${fileCount} attached file(s) can be opened in the student portal.\n` : ""}${portalUrl ? `\nStudent portal: ${portalUrl}\n` : ""}
+Regards,
+MRCGP Fast Track
+    `;
+    return this._sendMockExamEmail({ to, subject: title, html, text, label: "Announcement" });
   }
 }
 

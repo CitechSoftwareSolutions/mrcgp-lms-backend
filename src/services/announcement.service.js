@@ -1,5 +1,7 @@
 const announcementRepository = require("../repositories/announcement.repository");
 const storageService = require("./storage.service");
+const emailService = require("./email.service");
+const { FRONTEND_URL } = require("../config/env");
 
 /**
  * Admin announcements.
@@ -280,6 +282,63 @@ function parseLinkAttachments(raw) {
   return list;
 }
 
+const EMAIL_PARALLEL_SENDS = 5;
+
+/** A checkbox sent as multipart text ("true") or as JSON (true) */
+function isTrue(value) {
+  return value === true || (typeof value === "string" && value.trim().toLowerCase() === "true");
+}
+
+/**
+ * Email an announcement to its recipients, a few at a time, then record how many went out.
+ * Runs after the response is sent, so a long list never holds the admin's request open; a failure
+ * for one address never stops the rest.
+ */
+async function deliverEmails({ notificationId, title, message, attachments, userIds }) {
+  let sent = 0;
+  let failed = 0;
+  try {
+    const targets = await announcementRepository.findEmailTargets(userIds);
+    const links = attachments
+      .filter((a) => a.kind === "LINK")
+      .map((a) => ({ label: a.fileName || a.fileUrl, url: a.fileUrl }));
+    const fileCount = attachments.length - links.length;
+    const portalUrl = `${FRONTEND_URL.replace(/\/$/, "")}/student/announcements`;
+
+    for (let i = 0; i < targets.length; i += EMAIL_PARALLEL_SENDS) {
+      const results = await Promise.all(
+        targets.slice(i, i + EMAIL_PARALLEL_SENDS).map(async (user) => {
+          try {
+            const result = await emailService.sendAnnouncementEmail({
+              to: user.email,
+              fullName: user.fullName,
+              title,
+              message,
+              links,
+              fileCount,
+              portalUrl,
+            });
+            return Boolean(result?.sent);
+          } catch {
+            return false;
+          }
+        })
+      );
+      for (const ok of results) ok ? sent++ : failed++;
+    }
+    // Recipients without an active account were never tried
+    failed += userIds.length - targets.length;
+  } catch (err) {
+    console.error(`[announcement] emailing announcement ${notificationId} stopped early:`, err.message);
+    failed = userIds.length - sent;
+  }
+  try {
+    await announcementRepository.recordEmailResult(notificationId, { sent, failed });
+  } catch (err) {
+    console.error(`[announcement] could not record the email result of ${notificationId}:`, err.message);
+  }
+}
+
 /**
  * Create and deliver an announcement.
  * @param {object} payload
@@ -319,6 +378,7 @@ async function createAnnouncement(payload = {}, files = [], requester = null) {
   }
 
   const attachments = await buildAttachments(parseLinkAttachments(payload.linkAttachments), files);
+  const emailRequested = isTrue(payload.sendEmail);
 
   // targetType keeps the legacy column meaningful: the single rule when there is
   // one, or MIXED when several rules combine.
@@ -332,9 +392,21 @@ async function createAnnouncement(payload = {}, files = [], requester = null) {
     audiences,
     attachments,
     recipientUserIds,
+    emailRequested,
   });
 
+  if (emailRequested) {
+    void deliverEmails({
+      notificationId: notification.notificationId,
+      title,
+      message,
+      attachments,
+      userIds: recipientUserIds,
+    });
+  }
+
   return {
+    emailRequested,
     notificationId: notification.notificationId,
     title: notification.title,
     message: notification.message,

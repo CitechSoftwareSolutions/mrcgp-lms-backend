@@ -1,5 +1,8 @@
 const batchRepository = require("../repositories/batch.repository");
-const { normalizeTeam } = require("../config/studentTeams");
+const coursePriceService = require("./coursePrice.service");
+const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams");
+const { parseWhatsappGroupUrl } = require("../utils/whatsappGroupUrl");
+const groupInviteService = require("./groupInvite.service");
 
 const ALLOWED_ACCESS_STATUSES = ["OPEN", "CLOSED"];
 const ALLOWED_BATCH_STATUSES = ["ACTIVE", "INACTIVE", "COMPLETED"];
@@ -26,6 +29,7 @@ async function createBatch(inputData) {
     capacity,
     accessStatus,
     status,
+    whatsappGroupUrl,
     batchId,
     createdAt,
   } = inputData;
@@ -209,6 +213,7 @@ async function createBatch(inputData) {
     capacity: normalizedCapacity,
     accessStatus: normalizedAccessStatus,
     status: normalizedStatus,
+    whatsappGroupUrl: parseWhatsappGroupUrl(whatsappGroupUrl),
   };
 
   return await batchRepository.createBatch(batchPayload);
@@ -560,13 +565,69 @@ async function assignStudentToBatch(batchIdParam, inputData) {
     throw error;
   }
 
-  // 10. Create Enrollment record
-  return await batchRepository.createEnrollment({
+  // 10. Price snapshot for the student's team (main price, or the offer price while one runs)
+  const { fields: priceSnapshot } = await coursePriceService.quoteForEnrollment({
+    courseId: batch.courseId,
+    team: normalizedTeam || DEFAULT_STUDENT_TEAM,
+  });
+
+  // 11. Create Enrollment record
+  const enrollment = await batchRepository.createEnrollment({
     studentId: numericStudentId,
     batchId: numericBatchId,
     accessStatus: normalizedAccessStatus,
     status: normalizedStatus,
     ...(normalizedTeam && { team: normalizedTeam }),
+    ...priceSnapshot,
+  });
+
+  // A student added to a batch that has a WhatsApp group is invited to it straight away
+  if (batch.whatsappGroupUrl && student.user.email) {
+    groupInviteService
+      .sendInvites([{ email: student.user.email, fullName: student.user.fullName }], {
+        groupLabel: `${batch.course?.courseName ? batch.course.courseName + " - " : ""}${batch.batchName}`,
+        whatsappUrl: batch.whatsappGroupUrl,
+      })
+      .catch((err) => console.error("[batch] WhatsApp group invite failed:", err.message));
+  }
+
+  return enrollment;
+}
+
+/**
+ * Set or clear the WhatsApp group link of a batch
+ * @param {string|number} batchIdParam
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function updateBatchGroupLink(batchIdParam, inputData) {
+  const batch = await getBatchById(batchIdParam);
+  if (!inputData || inputData.whatsappGroupUrl === undefined) {
+    const error = new Error("whatsappGroupUrl is required (send an empty value to remove the link)");
+    error.statusCode = 400;
+    throw error;
+  }
+  return await batchRepository.updateBatch(batch.batchId, {
+    whatsappGroupUrl: parseWhatsappGroupUrl(inputData.whatsappGroupUrl),
+  });
+}
+
+/**
+ * Email the batch's WhatsApp group link to every student registered in it
+ * @param {string|number} batchIdParam
+ * @returns {Promise<{total: number, sent: number, failed: number}>}
+ */
+async function sendBatchGroupLink(batchIdParam) {
+  const batch = await getBatchById(batchIdParam);
+  if (!batch.whatsappGroupUrl) {
+    const error = new Error("This batch has no WhatsApp group link yet");
+    error.statusCode = 409;
+    throw error;
+  }
+  const contacts = await batchRepository.listBatchContacts(batch.batchId);
+  return groupInviteService.sendInvites(contacts, {
+    groupLabel: `${batch.course?.courseName ? batch.course.courseName + " - " : ""}${batch.batchName}`,
+    whatsappUrl: batch.whatsappGroupUrl,
   });
 }
 
@@ -625,6 +686,8 @@ module.exports = {
   getBatches,
   getBatchById,
   assignStudentToBatch,
+  updateBatchGroupLink,
+  sendBatchGroupLink,
   deleteBatch,
   ALLOWED_ACCESS_STATUSES,
   ALLOWED_BATCH_STATUSES,

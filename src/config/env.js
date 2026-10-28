@@ -23,6 +23,31 @@ module.exports = {
   },
   MAX_FILE_SIZE_MB: parseInt(process.env.MAX_FILE_SIZE_MB || "50", 10),
   FRONTEND_URL: process.env.FRONTEND_URL || "http://localhost:3000",
+  // Commercial Bank MPGS hosted checkout, used for mock exam bookings
+  MPGS: {
+    MERCHANT_ID: process.env.MPGS_MERCHANT_ID,
+    API_PASSWORD: process.env.MPGS_API_PASSWORD,
+    GATEWAY_URL: (process.env.MPGS_GATEWAY_URL || "").replace(/\/$/, ""),
+    API_VERSION: process.env.MPGS_API_VERSION || "100",
+    CURRENCY: process.env.MPGS_CURRENCY || "LKR",
+  },
+  // Sites the payment gateway may send a candidate back to after checkout
+  PAYMENT_RETURN_ORIGINS: (
+    process.env.PAYMENT_RETURN_ORIGINS ||
+    "https://mrcgpfasttrack.com,https://www.mrcgpfasttrack.com,https://lms.mrcgpfasttrack.com"
+  )
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/$/, ""))
+    .filter(Boolean),
+  // Public website, linked from mock exam payment emails for website bookings
+  WEBSITE_URL: (process.env.WEBSITE_URL || "https://mrcgpfasttrack.com").replace(/\/$/, ""),
+  // Shared secret the public website sends (header x-website-api-key) to read
+  // privileged data, e.g. which courses a website account has paid for
+  WEBSITE_API_KEY: process.env.WEBSITE_API_KEY || "",
+  // Where website course payments are reported (defaults to the SMTP sender)
+  REGISTRATION_NOTIFY_EMAIL: process.env.REGISTRATION_NOTIFY_EMAIL || process.env.SMTP_USER || "",
+  // Time zone exam dates are shown in (emails)
+  EXAM_TIMEZONE: process.env.EXAM_TIMEZONE || "Asia/Colombo",
   SMTP: {
     SERVICE: process.env.SMTP_SERVICE,
     HOST: process.env.SMTP_HOST,

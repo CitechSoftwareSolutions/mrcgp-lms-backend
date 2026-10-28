@@ -18,7 +18,11 @@ require.cache[dbModulePath] = {
   exports: {},
 };
 
-// 2. Import modules under test
+// 2. Replace the email service so no SMTP transporter is created on import
+const emailModulePath = require.resolve("../src/services/email.service");
+require.cache[emailModulePath] = { id: emailModulePath, filename: emailModulePath, loaded: true, exports: {} };
+
+// 3. Import modules under test
 const announcementRepository = require("../src/repositories/announcement.repository");
 const storageService = require("../src/services/storage.service");
 const announcementService = require("../src/services/announcement.service");

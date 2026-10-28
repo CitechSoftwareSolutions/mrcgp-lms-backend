@@ -261,6 +261,33 @@ enum FeedbackType {
   GENERAL
 }
 
+// Physical mock exams that candidates book a seat for (website or LMS). They
+// are not tied to the question bank or to quizzes.
+enum MockExamStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+enum MockExamBookingStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+enum MockExamBookingSource {
+  WEBSITE
+  LMS
+}
+
+// A course registration made on the public website. It holds no place in the
+// course until it is paid; payment creates (or links) the student's LMS account.
+enum CourseRegistrationStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
 enum FeedbackStatus {
   PENDING
   REVIEWED
@@ -301,18 +328,22 @@ model User {
   finalMockResets        FinalMockAccess[]         @relation("FinalMockResets")
   reviewedSlips          PaymentSlip[]             @relation("SlipReviewer")
   reviewedFeedback       StudentFeedback[]         @relation("ReviewedFeedback")
+  createdMockExams       MockExam[]                @relation("CreatedMockExams")
+  createdWorkshops       Workshop[]                @relation("CreatedWorkshops")
+  createdCourseOffers    CourseOffer[]             @relation("CreatedCourseOffers")
 
   @@map("users")
 }
 
 model Student {
-  studentId     Int       @id @default(autoincrement()) @map("student_id")
-  userId        Int       @unique @map("user_id")
-  studentCode   String    @unique @map("student_code")
-  dob           DateTime? @map("dob")
-  address       String?   @map("address")
-  guardianName  String?   @map("guardian_name")
-  guardianPhone String?   @map("guardian_phone")
+  studentId          Int       @id @default(autoincrement()) @map("student_id")
+  userId             Int       @unique @map("user_id")
+  studentCode        String    @unique @map("student_code")
+  dob                DateTime? @map("dob")
+  address            String?   @map("address")
+  guardianName       String?   @map("guardian_name")
+  guardianPhone      String?   @map("guardian_phone")
+  registrationSource String?   @default("SELF_REGISTERED") @map("registration_source")
 
   user                  User                      @relation(fields: [userId], references: [userId], onDelete: Cascade)
   enrollments           Enrollment[]
@@ -327,6 +358,9 @@ model Student {
   mockExams             StudentMockExam[]
   finalMockAccess       FinalMockAccess[]
   feedbacks             StudentFeedback[]
+  mockExamBookings      MockExamBooking[]
+  workshopBookings      WorkshopBooking[]
+  courseRegistrations   CourseRegistration[]
 
   @@map("students")
 }
@@ -358,6 +392,9 @@ model Course {
   /// Where the physical classes are held; only set while the course offers a PHYSICAL format.
   /// Changing it notifies the course's enrolled students.
   physicalVenue String?      @map("physical_venue")
+  /// Highlighted on the public website; featuredAt orders the highlighted courses (newest first)
+  isFeatured    Boolean      @default(false) @map("is_featured")
+  featuredAt    DateTime?    @map("featured_at")
   createdAt     DateTime     @default(now()) @map("created_at")
 
   batches             Batch[]
@@ -373,21 +410,26 @@ model Course {
   deliveryOptions     CourseDeliveryOption[]
   paymentOptions      CoursePaymentOption[]
   feedbacks           StudentFeedback[]
+  offers              CourseOffer[]
+  registrations       CourseRegistration[]
 
+  @@index([isFeatured, featuredAt])
   @@map("courses")
 }
 
 model Batch {
-  batchId      Int          @id @default(autoincrement()) @map("batch_id")
-  courseId     Int          @map("course_id")
-  batchName    String       @map("batch_name")
-  batchType    BatchType?   @map("batch_type")
-  startDate    DateTime?    @map("start_date")
-  endDate      DateTime?    @map("end_date")
-  capacity     Int          @map("capacity")
-  accessStatus AccessStatus @map("access_status")
-  status       BatchStatus  @map("status")
-  createdAt    DateTime     @default(now()) @map("created_at")
+  batchId          Int          @id @default(autoincrement()) @map("batch_id")
+  courseId         Int          @map("course_id")
+  batchName        String       @map("batch_name")
+  batchType        BatchType?   @map("batch_type")
+  startDate        DateTime?    @map("start_date")
+  endDate          DateTime?    @map("end_date")
+  capacity         Int          @map("capacity")
+  accessStatus     AccessStatus @map("access_status")
+  status           BatchStatus  @map("status")
+  /// Invite link of the batch's WhatsApp group; emailed to every student registered in the batch
+  whatsappGroupUrl String?      @map("whatsapp_group_url")
+  createdAt        DateTime     @default(now()) @map("created_at")
 
   course              Course               @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
   lecturerAssignments LecturerAssignment[]
@@ -426,10 +468,23 @@ model Enrollment {
   /// Enrollments made before teams existed were online group students, hence the default
   team         StudentTeam      @default(ONLINE_GROUP) @map("team")
 
+  /// Price snapshot taken at registration. Null on enrollments made before offers existed;
+  /// those keep billing from Course.price.
+  /// listPrice  - the course's main price for this team
+  /// offerPrice - the limited-time offer price, when an offer was running at registration
+  /// The offer price applies while the offer is still running, or for good once priceLockedAt
+  /// is set (the first payment was started before the offer ended). Otherwise listPrice applies.
+  listPrice     Decimal?  @map("list_price") @db.Decimal(10, 2)
+  offerPrice    Decimal?  @map("offer_price") @db.Decimal(10, 2)
+  courseOfferId Int?      @map("course_offer_id")
+  priceLockedAt DateTime? @map("price_locked_at")
+
   student             Student              @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
   batch               Batch                @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  courseOffer         CourseOffer?         @relation(fields: [courseOfferId], references: [offerId], onDelete: SetNull)
   payments            Payment[]
   paymentInstallments PaymentInstallment[]
+  courseRegistrations CourseRegistration[]
 
   @@unique([studentId, batchId])
   @@map("enrollments")
@@ -516,14 +571,17 @@ model QuestionBank {
   status       QuestionStatus @map("status")
   explanation  String?        @map("explanation")
 
-  course           Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  module           Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
-  creator          User                      @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
-  options          QuestionOption[]
-  examQuestions    ExamQuestion[]
-  studentAnswers   StudentAnswer[]
-  practiceProgress StudentPracticeProgress[]
-  mockExamAnswers  StudentMockExamAnswer[]
+  course            Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module            Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
+  creator           User                      @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
+  options           QuestionOption[]
+  examQuestions     ExamQuestion[]
+  studentAnswers    StudentAnswer[]
+  practiceProgress  StudentPracticeProgress[]
+  mockExamAnswers   StudentMockExamAnswer[]
+  mockExamQuestions StudentMockExamQuestion[]
+  paperQuestions    MockExamQuestion[]
+  sittingAnswers    MockExamSittingAnswer[]
 
   @@map("question_bank")
 }
@@ -601,6 +659,7 @@ model QuestionOption {
   question        QuestionBank            @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
   studentAnswers  StudentAnswer[]
   mockExamAnswers StudentMockExamAnswer[]
+  sittingAnswers  MockExamSittingAnswer[]
 
   @@map("question_options")
 }
@@ -614,6 +673,8 @@ model Exam {
   category      String     @default("modular") @map("category")
   totalMarks    Float      @map("total_marks")
   passMarks     Float      @map("pass_marks")
+  price         Decimal?   @map("price") @db.Decimal(10, 2)
+  currencyCode  String?    @default("LKR") @map("currency_code")
   durationMins  Int        @map("duration_mins")
   startAt       DateTime   @map("start_at")
   endAt         DateTime   @map("end_at")
@@ -825,14 +886,20 @@ model MaterialProgress {
 }
 
 model Notification {
-  notificationId Int              @id @default(autoincrement()) @map("notification_id")
-  title          String           @map("title")
-  message        String           @map("message")
-  notifType      NotificationType @map("notif_type")
-  targetType     String           @map("target_type")
-  targetId       Int?             @map("target_id")
-  createdBy      Int              @map("created_by")
-  createdAt      DateTime         @default(now()) @map("created_at")
+  notificationId   Int              @id @default(autoincrement()) @map("notification_id")
+  title            String           @map("title")
+  message          String           @map("message")
+  notifType        NotificationType @map("notif_type")
+  targetType       String           @map("target_type")
+  targetId         Int?             @map("target_id")
+  createdBy        Int              @map("created_by")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  /// The admin also asked for this announcement to be emailed to its recipients
+  emailRequested   Boolean          @default(false) @map("email_requested")
+  emailSentCount   Int              @default(0) @map("email_sent_count")
+  emailFailedCount Int              @default(0) @map("email_failed_count")
+  /// Set once every email has been tried; null while sending (or when none was requested)
+  emailFinishedAt  DateTime?        @map("email_finished_at")
 
   creator     User                     @relation("CreatedNotifications", fields: [createdBy], references: [userId], onDelete: Restrict)
   recipients  NotificationRecipient[]
@@ -907,6 +974,7 @@ model Payment {
   paymentInstallments PaymentInstallment[]
   discountOffer       DiscountOffer?       @relation(fields: [discountOfferId], references: [id], onDelete: SetNull)
   slip                PaymentSlip?
+  courseRegistration  CourseRegistration?
 
   @@map("payments")
 }
@@ -952,14 +1020,21 @@ model PaymentPlan {
 }
 
 model PaymentInstallment {
-  installmentId Int               @id @default(autoincrement()) @map("installment_id")
-  enrollmentId  Int               @map("enrollment_id")
-  planId        Int               @map("plan_id")
-  installmentNo Int               @map("installment_no")
-  dueDate       DateTime          @map("due_date")
-  amountDue     Decimal           @map("amount_due") @db.Decimal(10, 2)
-  status        InstallmentStatus @map("status")
-  paymentId     Int?              @map("payment_id")
+  installmentId   Int               @id @default(autoincrement()) @map("installment_id")
+  enrollmentId    Int               @map("enrollment_id")
+  planId          Int               @map("plan_id")
+  installmentNo   Int               @map("installment_no")
+  dueDate         DateTime          @map("due_date")
+  amountDue       Decimal           @map("amount_due") @db.Decimal(10, 2)
+  status          InstallmentStatus @map("status")
+  paymentId       Int?              @map("payment_id")
+  /// Set when an admin extends the deadline: the due date it had before the first extension
+  originalDueDate DateTime?         @map("original_due_date")
+  extendedAt      DateTime?         @map("extended_at")
+  /// userId of the admin who extended it
+  extendedBy      Int?              @map("extended_by")
+  /// Internal note (e.g. "agreed by phone"); never shown to the student
+  extensionNote   String?           @map("extension_note")
 
   enrollment Enrollment    @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   plan       PaymentPlan   @relation(fields: [planId], references: [planId], onDelete: Cascade)
@@ -1011,10 +1086,11 @@ model StudentMockExam {
   durationMins   Int      @map("duration_mins")
   createdAt      DateTime @default(now()) @map("created_at")
 
-  student  Student                  @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  course   Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  module   Module?                  @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
-  attempts StudentMockExamAttempt[]
+  student   Student                   @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  course    Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module    Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
+  attempts  StudentMockExamAttempt[]
+  questions StudentMockExamQuestion[]
 
   @@map("student_mock_exams")
 }
@@ -1108,6 +1184,47 @@ model CourseDeliveryOption {
   @@map("course_delivery_options")
 }
 
+/// A limited-time offer on a course. It is running while not cancelled and
+/// startsAt <= now < endsAt, so nothing has to switch it on or off.
+/// A course has at most one offer running or scheduled at a time (checked in the service).
+/// Offers are kept after they end so enrollments can still point at the offer they used.
+model CourseOffer {
+  offerId     Int       @id @default(autoincrement()) @map("offer_id")
+  courseId    Int       @map("course_id")
+  /// Optional public name, e.g. "Early Bird"
+  label       String?   @map("label") @db.VarChar(60)
+  startsAt    DateTime  @map("starts_at")
+  endsAt      DateTime  @map("ends_at")
+  /// Set when an admin ends the offer early
+  cancelledAt DateTime? @map("cancelled_at")
+  createdBy   Int?      @map("created_by")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  course      Course             @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  creator     User?              @relation("CreatedCourseOffers", fields: [createdBy], references: [userId], onDelete: SetNull)
+  prices      CourseOfferPrice[]
+  enrollments Enrollment[]
+
+  @@index([courseId, startsAt, endsAt])
+  @@map("course_offers")
+}
+
+/// The offer price for one format x mode of the course. Keyed by format and mode rather
+/// than deliveryOptionId because a course update re-creates its delivery option rows.
+model CourseOfferPrice {
+  offerPriceId Int          @id @default(autoincrement()) @map("offer_price_id")
+  offerId      Int          @map("offer_id")
+  format       CourseFormat @map("format")
+  mode         DeliveryMode @map("mode")
+  offerPrice   Decimal      @map("offer_price") @db.Decimal(10, 2)
+
+  offer CourseOffer @relation(fields: [offerId], references: [offerId], onDelete: Cascade)
+
+  @@unique([offerId, format, mode])
+  @@map("course_offer_prices")
+}
+
 model CoursePaymentOption {
   paymentOptionId Int               @id @default(autoincrement()) @map("payment_option_id")
   courseId        Int               @map("course_id")
@@ -1177,4 +1294,389 @@ model StudentFeedback {
   @@index([feedbackType])
   @@index([status])
   @@map("student_feedback")
+}
+
+/// A physical mock exam candidates book a seat for. Seats are numbered 1..totalSlots
+/// and handed out in payment order.
+model MockExam {
+  mockExamId          Int            @id @default(autoincrement()) @map("mock_exam_id")
+  title               String         @map("title")
+  description         String?        @map("description")
+  /// Date and start time of the exam (stored in UTC)
+  examDate            DateTime       @map("exam_date")
+  venue               String         @map("venue")
+  price               Decimal        @map("price") @db.Decimal(10, 2)
+  currencyCode        String         @default("LKR") @map("currency_code") @db.VarChar(3)
+  totalSlots          Int            @map("total_slots")
+  status              MockExamStatus @default(DRAFT) @map("status")
+  /// Admin override: keep a PUBLISHED exam listed and bookable after its date has passed
+  keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
+  /// Invite link of the exam's WhatsApp group; emailed to everyone with a confirmed seat
+  whatsappGroupUrl    String?        @map("whatsapp_group_url")
+  /// Shown first on the public lists and in the website's home slideshow
+  isFeatured          Boolean        @default(false) @map("is_featured")
+  /// Link to join an online mock exam; only ever given through a booking's personal session link
+  joinUrl             String?        @map("join_url")
+  /// When it ends (stored in UTC); a session link stops working shortly after. Empty: 3 hours after the start
+  endsAt              DateTime?      @map("ends_at")
+  /// An online exam: candidates answer the paper's questions in the system, through their session link
+  onlineExam          Boolean        @default(false) @map("online_exam")
+  /// Time allowed once a candidate starts; empty: until the exam's end time
+  examDurationMins    Int?           @map("exam_duration_mins")
+  passMarkPercent     Int?           @map("pass_mark_percent")
+  /// Show a candidate the correct answers and explanations once they have submitted
+  showAnswersAfter    Boolean        @default(true) @map("show_answers_after")
+  /// R2 object key of the poster; served through GET /api/public/mock-exams/:mockExamId/poster
+  posterImageKey      String?        @map("poster_image_key")
+  createdBy           Int            @map("created_by")
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  creator        User               @relation("CreatedMockExams", fields: [createdBy], references: [userId], onDelete: Restrict)
+  bookings       MockExamBooking[]
+  paperQuestions MockExamQuestion[]
+
+  @@index([status, examDate])
+  @@map("mock_exams")
+}
+
+/// One candidate's booking for a mock exam. It holds no seat until payment is
+/// verified: then it becomes PAID and receives the next slot number.
+model MockExamBooking {
+  bookingId        Int                   @id @default(autoincrement()) @map("booking_id")
+  /// Unguessable id handed to the candidate's browser; public endpoints look bookings up by it
+  reference        String                @unique @default(uuid()) @map("reference")
+  mockExamId       Int                   @map("mock_exam_id")
+  /// Set when the booking was made from the LMS student portal
+  studentId        Int?                  @map("student_id")
+  source           MockExamBookingSource @map("source")
+  firstName        String                @map("first_name")
+  lastName         String?               @map("last_name")
+  email            String                @map("email")
+  phone            String?               @map("phone")
+  /// Price at the time of booking, so a later price change never alters it
+  amount           Decimal               @map("amount") @db.Decimal(10, 2)
+  currencyCode     String                @map("currency_code") @db.VarChar(3)
+  status           MockExamBookingStatus @default(PENDING) @map("status")
+  /// The latest payment gateway order started for this booking
+  orderId          String?               @unique @map("order_id")
+  slotNumber       Int?                  @map("slot_number")
+  paidAt           DateTime?             @map("paid_at")
+  emailSentAt      DateTime?             @map("email_sent_at")
+  /// Personal session link (see eventPass.service): only a hash of its secret is kept, never the secret
+  passTokenHash    String?               @unique @map("pass_token_hash")
+  passIssuedAt     DateTime?             @map("pass_issued_at")
+  /// Set by an admin to switch the link off; the row is kept, and clearing it switches the link back on
+  passRevokedAt    DateTime?             @map("pass_revoked_at")
+  passLastOpenedAt DateTime?             @map("pass_last_opened_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
+
+  mockExam MockExam         @relation(fields: [mockExamId], references: [mockExamId], onDelete: Restrict)
+  student  Student?         @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+  sitting  MockExamSitting?
+
+  @@unique([mockExamId, slotNumber])
+  @@index([mockExamId, status])
+  @@index([studentId])
+  @@map("mock_exam_bookings")
+}
+
+/// A course registration from the public website (mrcgpfasttrack.com).
+/// The website reaches it only through the backend's public API, by `reference`.
+/// Once paid, the candidate's LMS account is created (or their existing one linked),
+/// they are enrolled and the payment is recorded against the enrollment.
+model CourseRegistration {
+  registrationId Int                      @id @default(autoincrement()) @map("registration_id")
+  /// Unguessable id handed to the candidate's browser; public endpoints look registrations up by it
+  reference      String                   @unique @default(uuid()) @map("reference")
+  courseId       Int                      @map("course_id")
+  /// The delivery option chosen: together they are the student's team
+  format         CourseFormat             @map("format")
+  mode           DeliveryMode             @map("mode")
+  firstName      String                   @map("first_name")
+  lastName       String?                  @map("last_name")
+  email          String                   @map("email")
+  phone          String?                  @map("phone")
+  dob            DateTime?                @map("dob")
+  country        String?                  @map("country")
+  address        String?                  @map("address")
+  /// What the candidate pays; re-quoted before each payment attempt (an offer may end)
+  amount         Decimal                  @map("amount") @db.Decimal(10, 2)
+  currencyCode   String                   @map("currency_code") @db.VarChar(3)
+  /// Price snapshot copied to the enrollment when paid
+  listPrice      Decimal?                 @map("list_price") @db.Decimal(10, 2)
+  offerPrice     Decimal?                 @map("offer_price") @db.Decimal(10, 2)
+  courseOfferId  Int?                     @map("course_offer_id")
+  status         CourseRegistrationStatus @default(PENDING) @map("status")
+  /// The latest payment gateway order started for this registration
+  orderId        String?                  @unique @map("order_id")
+  /// When the latest payment attempt was started (keeps an offer price that ends mid-payment)
+  checkoutAt     DateTime?                @map("checkout_at")
+  paidAt         DateTime?                @map("paid_at")
+  /// The website login (NextAuth user id) that made the registration, if signed in
+  websiteUserId  String?                  @map("website_user_id")
+  /// Set once paid
+  studentId      Int?                     @map("student_id")
+  enrollmentId   Int?                     @map("enrollment_id")
+  paymentId      Int?                     @unique @map("payment_id")
+  /// True when payment created a brand-new LMS login (credentials were emailed)
+  newAccount     Boolean                  @default(false) @map("new_account")
+  /// Why a paid registration could not be enrolled automatically (an admin must act)
+  needsAttention String?                  @map("needs_attention")
+  createdAt      DateTime                 @default(now()) @map("created_at")
+  updatedAt      DateTime                 @updatedAt @map("updated_at")
+
+  course     Course      @relation(fields: [courseId], references: [courseId], onDelete: Restrict)
+  student    Student?    @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+  enrollment Enrollment? @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: SetNull)
+  payment    Payment?    @relation(fields: [paymentId], references: [paymentId], onDelete: SetNull)
+
+  @@index([courseId, status])
+  @@index([email])
+  @@index([websiteUserId, status])
+  @@map("course_registrations")
+}
+
+// ==========================================
+// PUBLIC WEBSITE (mrcgpfasttrack.com) ACCOUNTS
+// ==========================================
+// Website visitors' own logins, separate from LMS users. The website keeps no
+// database: it reaches these only through /api/website (WEBSITE_API_KEY).
+// Ids are strings so accounts copied from the website's former database keep
+// their ids, and with them existing sessions and course-registration links.
+
+model WebsiteUser {
+  id            String    @id @default(cuid()) @map("id")
+  name          String?   @map("name")
+  email         String    @unique @map("email")
+  emailVerified DateTime? @map("email_verified")
+  image         String?   @map("image")
+  /// Only set for email + password sign-ups; null for Google-only accounts
+  passwordHash  String?   @map("password_hash")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  accounts      WebsiteAccount[]
+  videoViews    WebsiteVideoView[]
+  registrations WebsiteLegacyRegistration[]
+
+  @@map("website_users")
+}
+
+/// A sign-in provider linked to a website account (e.g. Google)
+model WebsiteAccount {
+  id                String   @id @default(cuid()) @map("id")
+  userId            String   @map("user_id")
+  provider          String   @map("provider")
+  providerAccountId String   @map("provider_account_id")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  user WebsiteUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("website_accounts")
+}
+
+/// A free preview video a website account watched (starts its trial period)
+model WebsiteVideoView {
+  id       String   @id @default(cuid()) @map("id")
+  userId   String   @map("user_id")
+  courseId String   @map("course_id")
+  videoId  String   @map("video_id")
+  viewedAt DateTime @default(now()) @map("viewed_at")
+
+  user WebsiteUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, courseId, videoId])
+  @@map("website_video_views")
+}
+
+/// Course registrations made on the website before registration moved to the
+/// LMS backend (course_registrations). Kept read-only so earlier paid students
+/// keep access to their course content on the website.
+model WebsiteLegacyRegistration {
+  id        String    @id @map("id")
+  userId    String?   @map("user_id")
+  firstName String    @map("first_name")
+  lastName  String    @map("last_name")
+  email     String    @map("email")
+  phone     String    @map("phone")
+  course    String    @map("course")
+  courseId  String?   @map("course_id")
+  amount    Float     @map("amount")
+  status    String    @map("status")
+  orderId   String?   @map("order_id")
+  paidAt    DateTime? @map("paid_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user WebsiteUser? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@map("website_legacy_registrations")
+}
+
+// Workshops (online or in person) that candidates book a seat for, from the public
+// website or the LMS. Same booking flow as the physical mock exams.
+enum WorkshopStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+enum WorkshopBookingStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+enum WorkshopBookingSource {
+  WEBSITE
+  LMS
+}
+
+/// A workshop candidates book a seat for. Seats are numbered 1..totalSlots
+/// and handed out in payment order.
+model Workshop {
+  workshopId          Int            @id @default(autoincrement()) @map("workshop_id")
+  title               String         @map("title")
+  description         String?        @map("description")
+  /// Date and start time of the workshop (stored in UTC)
+  startsAt            DateTime       @map("starts_at")
+  /// Where it is held, e.g. a hall address or "Online (Zoom)"
+  venue               String         @map("venue")
+  /// Link to join an online workshop; shown only to candidates with a confirmed seat
+  joinUrl             String?        @map("join_url")
+  /// Invite link of the workshop's WhatsApp group; emailed to everyone with a confirmed seat
+  whatsappGroupUrl    String?        @map("whatsapp_group_url")
+  price               Decimal        @map("price") @db.Decimal(10, 2)
+  currencyCode        String         @default("LKR") @map("currency_code") @db.VarChar(3)
+  totalSlots          Int            @map("total_slots")
+  status              WorkshopStatus @default(DRAFT) @map("status")
+  /// Admin override: keep a PUBLISHED workshop listed and bookable after its date has passed
+  keepPublicAfterDate Boolean        @default(false) @map("keep_public_after_date")
+  /// Shown first on the public lists and in the website's home slideshow
+  isFeatured          Boolean        @default(false) @map("is_featured")
+  /// When it ends (stored in UTC); a session link stops working shortly after. Empty: 3 hours after the start
+  endsAt              DateTime?      @map("ends_at")
+  /// R2 object key of the poster; served through GET /api/public/workshops/:workshopId/poster
+  posterImageKey      String?        @map("poster_image_key")
+  createdBy           Int            @map("created_by")
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  creator  User              @relation("CreatedWorkshops", fields: [createdBy], references: [userId], onDelete: Restrict)
+  bookings WorkshopBooking[]
+
+  @@index([status, startsAt])
+  @@map("workshops")
+}
+
+/// One candidate's booking for a workshop. It holds no seat until payment is
+/// verified: then it becomes PAID and receives the next slot number.
+model WorkshopBooking {
+  bookingId        Int                   @id @default(autoincrement()) @map("booking_id")
+  /// Unguessable id handed to the candidate's browser; public endpoints look bookings up by it
+  reference        String                @unique @default(uuid()) @map("reference")
+  workshopId       Int                   @map("workshop_id")
+  /// Set when the booking was made from the LMS student portal
+  studentId        Int?                  @map("student_id")
+  source           WorkshopBookingSource @map("source")
+  firstName        String                @map("first_name")
+  lastName         String?               @map("last_name")
+  email            String                @map("email")
+  phone            String?               @map("phone")
+  /// Price at the time of booking, so a later price change never alters it
+  amount           Decimal               @map("amount") @db.Decimal(10, 2)
+  currencyCode     String                @map("currency_code") @db.VarChar(3)
+  status           WorkshopBookingStatus @default(PENDING) @map("status")
+  /// The latest payment gateway order started for this booking
+  orderId          String?               @unique @map("order_id")
+  slotNumber       Int?                  @map("slot_number")
+  paidAt           DateTime?             @map("paid_at")
+  emailSentAt      DateTime?             @map("email_sent_at")
+  /// Personal session link (see eventPass.service): only a hash of its secret is kept, never the secret
+  passTokenHash    String?               @unique @map("pass_token_hash")
+  passIssuedAt     DateTime?             @map("pass_issued_at")
+  /// Set by an admin to switch the link off; the row is kept, and clearing it switches the link back on
+  passRevokedAt    DateTime?             @map("pass_revoked_at")
+  passLastOpenedAt DateTime?             @map("pass_last_opened_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
+
+  workshop Workshop @relation(fields: [workshopId], references: [workshopId], onDelete: Restrict)
+  student  Student? @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+
+  @@unique([workshopId, slotNumber])
+  @@index([workshopId, status])
+  @@index([studentId])
+  @@map("workshop_bookings")
+}
+
+/// The questions a student's mock exam was made of, in the order they were shown, so a
+/// review can list every question (including ones the student skipped).
+model StudentMockExamQuestion {
+  id            Int @id @default(autoincrement())
+  mockExamId    Int @map("mock_exam_id")
+  questionId    Int @map("question_id")
+  questionOrder Int @map("question_order")
+
+  mockExam StudentMockExam @relation(fields: [mockExamId], references: [id], onDelete: Cascade)
+  question QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+
+  @@unique([mockExamId, questionId])
+  @@index([mockExamId, questionOrder])
+  @@map("student_mock_exam_questions")
+}
+
+/// A question on an online mock exam's paper, in the order candidates see it. Every candidate
+/// gets the same paper.
+model MockExamQuestion {
+  id            Int @id @default(autoincrement())
+  mockExamId    Int @map("mock_exam_id")
+  questionId    Int @map("question_id")
+  questionOrder Int @map("question_order")
+
+  mockExam MockExam     @relation(fields: [mockExamId], references: [mockExamId], onDelete: Cascade)
+  question QuestionBank @relation(fields: [questionId], references: [questionId], onDelete: Restrict)
+
+  @@unique([mockExamId, questionId])
+  @@index([mockExamId, questionOrder])
+  @@map("mock_exam_questions")
+}
+
+/// One candidate's sitting of an online mock exam: one per booking. The clock is the server's:
+/// it started at startedAt and ends at deadlineAt, whatever the candidate's device says.
+model MockExamSitting {
+  id          Int       @id @default(autoincrement())
+  bookingId   Int       @unique @map("booking_id")
+  startedAt   DateTime  @default(now()) @map("started_at")
+  deadlineAt  DateTime  @map("deadline_at")
+  submittedAt DateTime? @map("submitted_at")
+  score       Float?    @map("score")
+  totalMarks  Float?    @map("total_marks")
+  percentage  Float?    @map("percentage")
+
+  booking MockExamBooking         @relation(fields: [bookingId], references: [bookingId], onDelete: Cascade)
+  answers MockExamSittingAnswer[]
+
+  @@map("mock_exam_sittings")
+}
+
+model MockExamSittingAnswer {
+  id               Int      @id @default(autoincrement())
+  sittingId        Int      @map("sitting_id")
+  questionId       Int      @map("question_id")
+  selectedOptionId Int?     @map("selected_option_id")
+  /// Set when the sitting is marked
+  isCorrect        Boolean? @map("is_correct")
+  answeredAt       DateTime @default(now()) @map("answered_at")
+
+  sitting        MockExamSitting @relation(fields: [sittingId], references: [id], onDelete: Cascade)
+  question       QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Restrict)
+  selectedOption QuestionOption? @relation(fields: [selectedOptionId], references: [optionId], onDelete: SetNull)
+
+  @@unique([sittingId, questionId])
+  @@map("mock_exam_sitting_answers")
 }

@@ -28,6 +28,12 @@ const coursesRoutes = require("./routes/courses.routes");
 const batchesRoutes = require("./routes/batches.routes");
 const feedbackRoutes = require("./routes/feedback.route");
 const publicRoutes = require("./routes/public.route");
+const mockExamRoutes = require("./routes/mockExam.routes");
+const workshopRoutes = require("./routes/workshop.routes");
+const studentWorkshopsRoutes = require("./routes/studentWorkshops.routes");
+const studentMockExamBookingsRoutes = require("./routes/studentMockExamBookings.routes");
+const courseRegistrationRoutes = require("./routes/courseRegistration.routes");
+const websiteAccountRoutes = require("./routes/websiteAccount.routes");
 
 
 const app = express();
@@ -44,6 +50,16 @@ app.get("/", (req, res) => {
 // No-login routes (public free-courses page). Mounted ahead of the routers
 // mounted on bare "/api", so none of their middleware runs on these paths.
 app.use("/api/public", publicRoutes);
+// Physical mock exam bookings. The admin router is mounted ahead of adminRoutes;
+// "/api/mock-exams" is not used because the question-bank mock exams already
+// live under it (studentMockExamsRoutes).
+app.use("/api/admin/mock-exams", mockExamRoutes);
+app.use("/api/student-mock-exams", studentMockExamBookingsRoutes);
+app.use("/api/admin/workshops", workshopRoutes);
+app.use("/api/student-workshops", studentWorkshopsRoutes);
+app.use("/api/admin/course-registrations", courseRegistrationRoutes.adminRouter);
+app.use("/api/website/course-registrations", courseRegistrationRoutes.websiteRouter);
+app.use("/api/website/users", websiteAccountRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/courses", courseRoutes);

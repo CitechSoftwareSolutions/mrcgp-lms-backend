@@ -1,6 +1,7 @@
 const prisma = require("../config/db");
 const { ConflictError } = require("../utils/errors");
 const { PAYMENT_TRANSACTION_OPTIONS } = require("../config/paymentConstants");
+const coursePriceRepository = require("./coursePrice.repository");
 
 /** Interactive transaction with timeouts that suit a remote database */
 const runTransaction = (fn) => prisma.$transaction(fn, PAYMENT_TRANSACTION_OPTIONS);
@@ -71,6 +72,11 @@ class PaymentRepository {
           discountAmount: paymentData.discountAmount !== undefined && paymentData.discountAmount !== null ? parseFloat(paymentData.discountAmount) : null,
         },
       });
+
+      // A successful payment made while the offer ran keeps the offer price for good
+      if (payment.status === "SUCCESS") {
+        await coursePriceRepository.lockOfferPrice(payment.enrollmentId, payment.paidAt, tx);
+      }
 
       let updatedInstallments = [];
 
@@ -329,6 +335,10 @@ class PaymentRepository {
         enrollmentId: true,
         studentId: true,
         status: true,
+        listPrice: true,
+        offerPrice: true,
+        priceLockedAt: true,
+        courseOffer: { select: { startsAt: true, endsAt: true, cancelledAt: true } },
         batch: {
           select: {
             batchName: true,
@@ -395,6 +405,12 @@ class PaymentRepository {
    */
   async settlePendingPayment(paymentId, outcome, now = new Date()) {
     return runTransaction(async (tx) => {
+      // A pending payment's paidAt is still the moment the student started it
+      const started = await tx.payment.findUnique({
+        where: { paymentId },
+        select: { enrollmentId: true, paidAt: true },
+      });
+
       const claimed = await tx.payment.updateMany({
         where: { paymentId, status: "PENDING" },
         data: outcome === "SUCCESS" ? { status: "SUCCESS", paidAt: now } : { status: "FAILED" },
@@ -402,6 +418,8 @@ class PaymentRepository {
 
       if (claimed.count === 1) {
         if (outcome === "SUCCESS") {
+          // Started while the offer ran -> the offer price is kept, even if it ended since
+          await coursePriceRepository.lockOfferPrice(started.enrollmentId, started.paidAt, tx);
           await tx.paymentInstallment.updateMany({
             where: { paymentId, status: { not: "PAID" } },
             data: { status: "PAID" },
@@ -484,6 +502,95 @@ class PaymentRepository {
     const studentIds = new Set(rows.map((r) => r.enrollment.studentId));
     const totalAmount = rows.reduce((sum, r) => sum + Number(r.amountDue), 0);
     return { totalAmount, totalInstallments: rows.length, studentsAffected: studentIds.size };
+  }
+
+  /** One installment with the student and course it belongs to, for extending its deadline */
+  async findInstallmentForExtension(installmentId) {
+    return prisma.paymentInstallment.findUnique({
+      where: { installmentId },
+      include: {
+        enrollment: {
+          select: {
+            enrollmentId: true,
+            studentId: true,
+            batch: { select: { course: { select: { courseName: true } } } },
+          },
+        },
+      },
+    });
+  }
+
+  /** A student's unpaid installments whose due date has passed, oldest first */
+  async findOverdueInstallmentsForStudent(studentId, now = new Date()) {
+    return prisma.paymentInstallment.findMany({
+      where: {
+        enrollment: { studentId },
+        status: { not: "PAID" },
+        dueDate: { lt: now },
+      },
+      include: {
+        enrollment: {
+          select: {
+            enrollmentId: true,
+            studentId: true,
+            batch: { select: { course: { select: { courseName: true } } } },
+          },
+        },
+      },
+      orderBy: [{ dueDate: "asc" }, { installmentNo: "asc" }],
+    });
+  }
+
+  /**
+   * Move the due date of unpaid installments to `dueDate`, keeping the date each one
+   * had before its first extension and who extended it. An installment flagged OVERDUE
+   * goes back to UNPAID: it is no longer late. Paid installments are never touched.
+   * @param {Array<{installmentId: number, dueDate: Date, originalDueDate: Date|null}>} installments current values
+   * @param {{ dueDate: Date, note: string|null, adminUserId: number, now?: Date }} change
+   * @returns {Promise<number>} installments changed
+   */
+  async extendInstallments(installments, { dueDate, note, adminUserId, now = new Date() }) {
+    return prisma.$transaction(async (tx) => {
+      let changed = 0;
+      for (const inst of installments) {
+        const result = await tx.paymentInstallment.updateMany({
+          where: { installmentId: inst.installmentId, status: { not: "PAID" } },
+          data: {
+            dueDate,
+            originalDueDate: inst.originalDueDate ?? inst.dueDate,
+            extendedAt: now,
+            extendedBy: adminUserId,
+            extensionNote: note,
+          },
+        });
+        await tx.paymentInstallment.updateMany({
+          where: { installmentId: inst.installmentId, status: "OVERDUE" },
+          data: { status: "UNPAID" },
+        });
+        changed += result.count;
+      }
+      return changed;
+    });
+  }
+
+  /** Unpaid installments an admin has extended that are still within the extended deadline */
+  async findActiveExtensionsForStudent(studentId, now = new Date()) {
+    return prisma.paymentInstallment.findMany({
+      where: {
+        enrollment: { studentId },
+        status: { not: "PAID" },
+        extendedAt: { not: null },
+        dueDate: { gt: now },
+      },
+      select: {
+        installmentId: true,
+        installmentNo: true,
+        dueDate: true,
+        originalDueDate: true,
+        enrollment: { select: { batch: { select: { course: { select: { courseName: true } } } } } },
+      },
+      orderBy: { dueDate: "asc" },
+    });
   }
 }
 
