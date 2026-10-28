@@ -569,14 +569,17 @@ model QuestionBank {
   status       QuestionStatus @map("status")
   explanation  String?        @map("explanation")
 
-  course           Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  module           Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
-  creator          User                      @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
-  options          QuestionOption[]
-  examQuestions    ExamQuestion[]
-  studentAnswers   StudentAnswer[]
-  practiceProgress StudentPracticeProgress[]
-  mockExamAnswers  StudentMockExamAnswer[]
+  course            Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module            Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
+  creator           User                      @relation("CreatedQuestionBank", fields: [createdBy], references: [userId], onDelete: Restrict)
+  options           QuestionOption[]
+  examQuestions     ExamQuestion[]
+  studentAnswers    StudentAnswer[]
+  practiceProgress  StudentPracticeProgress[]
+  mockExamAnswers   StudentMockExamAnswer[]
+  mockExamQuestions StudentMockExamQuestion[]
+  paperQuestions    MockExamQuestion[]
+  sittingAnswers    MockExamSittingAnswer[]
 
   @@map("question_bank")
 }
@@ -654,6 +657,7 @@ model QuestionOption {
   question        QuestionBank            @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
   studentAnswers  StudentAnswer[]
   mockExamAnswers StudentMockExamAnswer[]
+  sittingAnswers  MockExamSittingAnswer[]
 
   @@map("question_options")
 }
@@ -1067,10 +1071,11 @@ model StudentMockExam {
   durationMins   Int      @map("duration_mins")
   createdAt      DateTime @default(now()) @map("created_at")
 
-  student  Student                  @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
-  course   Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
-  module   Module?                  @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
-  attempts StudentMockExamAttempt[]
+  student   Student                   @relation(fields: [studentId], references: [studentId], onDelete: Cascade)
+  course    Course                    @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  module    Module?                   @relation(fields: [moduleId], references: [moduleId], onDelete: SetNull)
+  attempts  StudentMockExamAttempt[]
+  questions StudentMockExamQuestion[]
 
   @@map("student_mock_exams")
 }
@@ -1297,14 +1302,22 @@ model MockExam {
   joinUrl             String?        @map("join_url")
   /// When it ends (stored in UTC); a session link stops working shortly after. Empty: 3 hours after the start
   endsAt              DateTime?      @map("ends_at")
+  /// An online exam: candidates answer the paper's questions in the system, through their session link
+  onlineExam          Boolean        @default(false) @map("online_exam")
+  /// Time allowed once a candidate starts; empty: until the exam's end time
+  examDurationMins    Int?           @map("exam_duration_mins")
+  passMarkPercent     Int?           @map("pass_mark_percent")
+  /// Show a candidate the correct answers and explanations once they have submitted
+  showAnswersAfter    Boolean        @default(true) @map("show_answers_after")
   /// R2 object key of the poster; served through GET /api/public/mock-exams/:mockExamId/poster
   posterImageKey      String?        @map("poster_image_key")
   createdBy           Int            @map("created_by")
   createdAt           DateTime       @default(now()) @map("created_at")
   updatedAt           DateTime       @updatedAt @map("updated_at")
 
-  creator  User              @relation("CreatedMockExams", fields: [createdBy], references: [userId], onDelete: Restrict)
-  bookings MockExamBooking[]
+  creator        User               @relation("CreatedMockExams", fields: [createdBy], references: [userId], onDelete: Restrict)
+  bookings       MockExamBooking[]
+  paperQuestions MockExamQuestion[]
 
   @@index([status, examDate])
   @@map("mock_exams")
@@ -1342,8 +1355,9 @@ model MockExamBooking {
   createdAt        DateTime              @default(now()) @map("created_at")
   updatedAt        DateTime              @updatedAt @map("updated_at")
 
-  mockExam MockExam @relation(fields: [mockExamId], references: [mockExamId], onDelete: Restrict)
-  student  Student? @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+  mockExam MockExam         @relation(fields: [mockExamId], references: [mockExamId], onDelete: Restrict)
+  student  Student?         @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+  sitting  MockExamSitting?
 
   @@unique([mockExamId, slotNumber])
   @@index([mockExamId, status])
@@ -1579,4 +1593,71 @@ model WorkshopBooking {
   @@index([workshopId, status])
   @@index([studentId])
   @@map("workshop_bookings")
+}
+
+/// The questions a student's mock exam was made of, in the order they were shown, so a
+/// review can list every question (including ones the student skipped).
+model StudentMockExamQuestion {
+  id            Int @id @default(autoincrement())
+  mockExamId    Int @map("mock_exam_id")
+  questionId    Int @map("question_id")
+  questionOrder Int @map("question_order")
+
+  mockExam StudentMockExam @relation(fields: [mockExamId], references: [id], onDelete: Cascade)
+  question QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Cascade)
+
+  @@unique([mockExamId, questionId])
+  @@index([mockExamId, questionOrder])
+  @@map("student_mock_exam_questions")
+}
+
+/// A question on an online mock exam's paper, in the order candidates see it. Every candidate
+/// gets the same paper.
+model MockExamQuestion {
+  id            Int @id @default(autoincrement())
+  mockExamId    Int @map("mock_exam_id")
+  questionId    Int @map("question_id")
+  questionOrder Int @map("question_order")
+
+  mockExam MockExam     @relation(fields: [mockExamId], references: [mockExamId], onDelete: Cascade)
+  question QuestionBank @relation(fields: [questionId], references: [questionId], onDelete: Restrict)
+
+  @@unique([mockExamId, questionId])
+  @@index([mockExamId, questionOrder])
+  @@map("mock_exam_questions")
+}
+
+/// One candidate's sitting of an online mock exam: one per booking. The clock is the server's:
+/// it started at startedAt and ends at deadlineAt, whatever the candidate's device says.
+model MockExamSitting {
+  id          Int       @id @default(autoincrement())
+  bookingId   Int       @unique @map("booking_id")
+  startedAt   DateTime  @default(now()) @map("started_at")
+  deadlineAt  DateTime  @map("deadline_at")
+  submittedAt DateTime? @map("submitted_at")
+  score       Float?    @map("score")
+  totalMarks  Float?    @map("total_marks")
+  percentage  Float?    @map("percentage")
+
+  booking MockExamBooking         @relation(fields: [bookingId], references: [bookingId], onDelete: Cascade)
+  answers MockExamSittingAnswer[]
+
+  @@map("mock_exam_sittings")
+}
+
+model MockExamSittingAnswer {
+  id               Int      @id @default(autoincrement())
+  sittingId        Int      @map("sitting_id")
+  questionId       Int      @map("question_id")
+  selectedOptionId Int?     @map("selected_option_id")
+  /// Set when the sitting is marked
+  isCorrect        Boolean? @map("is_correct")
+  answeredAt       DateTime @default(now()) @map("answered_at")
+
+  sitting        MockExamSitting @relation(fields: [sittingId], references: [id], onDelete: Cascade)
+  question       QuestionBank    @relation(fields: [questionId], references: [questionId], onDelete: Restrict)
+  selectedOption QuestionOption? @relation(fields: [selectedOptionId], references: [optionId], onDelete: SetNull)
+
+  @@unique([sittingId, questionId])
+  @@map("mock_exam_sitting_answers")
 }

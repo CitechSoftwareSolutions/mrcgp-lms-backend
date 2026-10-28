@@ -1,4 +1,12 @@
 const mockExamService = require("../services/mockExam.service");
+const onlineExamService = require("../services/onlineExam.service");
+const { BadRequestError } = require("../utils/errors");
+
+const idParam = (value, label) => {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id < 1) throw new BadRequestError(`Invalid ${label}`);
+  return id;
+};
 
 // Each handler forwards errors to the global error handler, which turns the
 // service's AppErrors (400/404/409/502/503) into the standard JSON response.
@@ -62,6 +70,31 @@ const resendConfirmation = handle(async (req, res) => {
 const sendPaymentLink = handle(async (req, res) => {
   const data = await mockExamService.sendPaymentLink(req.params.mockExamId, req.params.bookingId);
   res.status(200).json({ success: true, message: "Payment link sent", data });
+});
+
+// ── Admin: the online exam's question paper and results ─────────────────────
+
+const getPaper = handle(async (req, res) => {
+  const data = await onlineExamService.getPaper(idParam(req.params.mockExamId, "mock exam ID"));
+  res.status(200).json({ success: true, message: "Question paper retrieved", data });
+});
+
+const generatePaper = handle(async (req, res) => {
+  const data = await onlineExamService.generatePaper(idParam(req.params.mockExamId, "mock exam ID"), req.body);
+  res.status(200).json({ success: true, message: "Question paper created", data });
+});
+
+const removePaperQuestion = handle(async (req, res) => {
+  const data = await onlineExamService.removePaperQuestion(
+    idParam(req.params.mockExamId, "mock exam ID"),
+    idParam(req.params.questionId, "question ID")
+  );
+  res.status(200).json({ success: true, message: "Question removed from the paper", data });
+});
+
+const listResults = handle(async (req, res) => {
+  const data = await onlineExamService.listResults(idParam(req.params.mockExamId, "mock exam ID"));
+  res.status(200).json({ success: true, message: "Results retrieved", data });
 });
 
 const deactivatePass = handle(async (req, res) => {
@@ -157,6 +190,10 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  getPaper,
+  generatePaper,
+  removePaperQuestion,
+  listResults,
   deactivatePass,
   reactivatePass,
   resendPublicPass,

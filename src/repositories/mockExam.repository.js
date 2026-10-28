@@ -25,19 +25,20 @@ async function listExams({ status, upcomingOnly = false } = {}) {
   return prisma.mockExam.findMany({
     where,
     orderBy: upcomingOnly ? [{ isFeatured: "desc" }, { examDate: "asc" }] : { examDate: "desc" },
+    include: { _count: { select: { paperQuestions: true } } },
   });
 }
 
 async function findExamById(mockExamId) {
-  return prisma.mockExam.findUnique({ where: { mockExamId } });
+  return prisma.mockExam.findUnique({ where: { mockExamId }, include: { _count: { select: { paperQuestions: true } } } });
 }
 
 async function createExam(data) {
-  return prisma.mockExam.create({ data });
+  return prisma.mockExam.create({ data, include: { _count: { select: { paperQuestions: true } } } });
 }
 
 async function updateExam(mockExamId, data) {
-  return prisma.mockExam.update({ where: { mockExamId }, data });
+  return prisma.mockExam.update({ where: { mockExamId }, data, include: { _count: { select: { paperQuestions: true } } } });
 }
 
 /**

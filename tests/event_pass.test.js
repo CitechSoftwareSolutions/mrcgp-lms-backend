@@ -317,6 +317,15 @@ async function run() {
     assert.strictEqual(passService.isPassEligible(makeBooking(), makeWorkshop({ joinUrl: null })), false, "in-person: nothing to join");
   });
 
+  await test("an online exam is taken through the link, so every paid booking of it gets one", () => {
+    const exam = makeExam({ joinUrl: null, onlineExam: true });
+    assert.strictEqual(passService.isOnline(exam), true, "answered in the system counts as online");
+    assert.strictEqual(passService.isPassEligible(makeBooking(), exam), true);
+    assert.strictEqual(passService.isPassEligible(makeBooking({ source: "LMS" }), exam), true);
+    assert.strictEqual(passService.isPassEligible(makeBooking({ status: "PENDING" }), exam), false);
+    assert.strictEqual(passService.isPassEligible(makeBooking({ source: "LMS" }), makeExam({ onlineExam: false })), false, "a live session joined by link stays website-only");
+  });
+
   await test("what an admin sees: none, active, expired or switched off", () => {
     const w = makeWorkshop();
     assert.strictEqual(passService.adminPassView("workshop", makeBooking(), w, at(0)).status, "NONE");
