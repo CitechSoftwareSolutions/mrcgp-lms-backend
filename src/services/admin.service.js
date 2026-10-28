@@ -1,4 +1,5 @@
 const adminRepository = require("../repositories/admin.repository");
+const eventRevenue = require("./eventRevenue.service");
 
 /**
  * Format relative time (e.g. "5m ago", "2h ago", "Yesterday")
@@ -70,7 +71,7 @@ class AdminService {
     const timeRange = (query.timeRange || "month").toLowerCase();
     const { startDate, endDate } = getDateRange(timeRange);
 
-    const [
+    let [
       summaryMetrics,
       rawPayments,
       allInstallments,
@@ -82,7 +83,8 @@ class AdminService {
       upcomingEvents,
       recentActivitiesRaw,
       attentionRequired,
-      studentTrendRaw
+      studentTrendRaw,
+      paidEventBookings
     ] = await Promise.all([
       adminRepository.getSummaryMetrics(startDate, endDate),
       adminRepository.getRevenueData(startDate, endDate),
@@ -95,8 +97,19 @@ class AdminService {
       adminRepository.getUpcomingEvents(15),
       adminRepository.getRecentSystemActivities(25),
       adminRepository.getAttentionRequired(),
-      adminRepository.getStudentEnrollmentTrend()
+      adminRepository.getStudentEnrollmentTrend(),
+      eventRevenue.listPaidBookings()
     ]);
+
+    // Workshops and mock exams are paid through their own booking tables, so fold them in here:
+    // every revenue figure below is courses + workshops + mock exams.
+    const eventsInPeriod = paidEventBookings.filter((r) => eventRevenue.inRange(r, startDate, endDate));
+    const courseTotals = { total: summaryMetrics.totalRevenue, period: summaryMetrics.periodRevenue, periodCount: summaryMetrics.periodPaymentsCount };
+    summaryMetrics.totalRevenue += eventRevenue.totalOf(paidEventBookings).amount;
+    summaryMetrics.periodRevenue += eventRevenue.totalOf(eventsInPeriod).amount;
+    summaryMetrics.periodPaymentsCount += eventsInPeriod.length;
+    const courseRevenuePayments = rawPayments;
+    rawPayments = [...rawPayments, ...eventsInPeriod.map((r) => ({ amount: r.amount, paidAt: r.paidAt }))];
 
     // 1. Process Revenue Chart Time-Series
     const chartSeries = this.buildRevenueTimeSeries(rawPayments, timeRange, startDate, endDate);
@@ -184,6 +197,13 @@ class AdminService {
       };
     });
 
+    const recentPaymentsAll = [
+      ...recentPayments.map((p) => ({ ...p, source: "COURSE" })),
+      ...paidEventBookings.map(eventRevenue.asRecentPayment),
+    ]
+      .sort((a, b) => new Date(b.paidAt) - new Date(a.paidAt))
+      .slice(0, 20);
+
     // 4. Format Payment Alerts
     const formattedOverdue = paymentAlerts.overdueInstallments.map((inst) => {
       const studentUser = inst.enrollment?.student?.user;
@@ -234,9 +254,16 @@ class AdminService {
         totalPeriodRevenue: rawPayments.reduce((s, p) => s + parseFloat(p.amount || 0), 0),
         chartSeries,
         paymentStatusBreakdown,
-        revenueByCourse
+        revenueByCourse,
+        // Where this period's money came from, and what each workshop / mock exam earned
+        revenueBySource: [
+          { source: "COURSE", label: "Courses", revenue: courseRevenuePayments.reduce((sum, p) => sum + parseFloat(p.amount || 0), 0), count: courseRevenuePayments.length },
+          { source: "WORKSHOP", label: "Workshops", revenue: eventRevenue.totalOf(eventsInPeriod, "WORKSHOP").amount, count: eventRevenue.totalOf(eventsInPeriod, "WORKSHOP").count },
+          { source: "MOCK_EXAM", label: "Mock exams", revenue: eventRevenue.totalOf(eventsInPeriod, "MOCK_EXAM").amount, count: eventRevenue.totalOf(eventsInPeriod, "MOCK_EXAM").count },
+        ],
+        revenueByEvent: eventRevenue.byEvent(paidEventBookings),
       },
-      recentPayments,
+      recentPayments: recentPaymentsAll,
       paymentAlerts: {
         overdueInstallments: formattedOverdue,
         dueSoonInstallments: formattedDueSoon,
