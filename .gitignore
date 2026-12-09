@@ -10,6 +10,7 @@ node_modules/
 .env.development
 .env.production
 .env.test
+.env.backup*
 # Keep the template committed:
 !.env.example
 
@@ -74,3 +75,4 @@ desktop.ini
 # ---- Misc ----
 *.tgz
 .vercel
+.neon

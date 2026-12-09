@@ -1,3 +1,4 @@
+const { waitUntil } = require("@vercel/functions");
 const prisma = require("../config/db");
 const { shuffleArray } = require("./questionSelector.service");
 const { buildReview } = require("./attemptReview.service");
@@ -424,9 +425,12 @@ async function submitExam(loaded, db = prisma, now = new Date(), { onSubmitted }
   }
   const result = await buildResult(loaded, sitting, db);
   if (justSubmitted && onSubmitted) {
-    Promise.resolve()
-      .then(() => onSubmitted({ booking, event, result }))
-      .catch((err) => console.error("[online-exam] result email failed:", err.message));
+    // waitUntil: see announcement.service.js; keeps serverless alive for the email
+    waitUntil(
+      Promise.resolve()
+        .then(() => onSubmitted({ booking, event, result }))
+        .catch((err) => console.error("[online-exam] result email failed:", err.message))
+    );
   }
   return result;
 }

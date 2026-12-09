@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const prisma = require("../config/db");
 const authRepository = require("../repositories/auth.repository");
 const emailService = require("./email.service");
 const { JWT_ACCESS_SECRET, FRONTEND_URL } = require("../config/env");
@@ -345,18 +346,20 @@ async function firstTimePasswordReset(inputData) {
   };
 }
 
-// In-memory OTP storage: email -> { otp, expiresAt, attempts, createdAt, userId }
-const otpStore = new Map();
+// Password-reset codes live in the password_reset_otps table (one per email),
+// not in process memory: on serverless hosting the request that sends a code
+// and the one that checks it can be served by different instances. Only a
+// SHA-256 of the code is stored.
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
 
-// Periodic cleanup of expired OTPs every 5 minutes
-setInterval(() => {
-  const now = Date.now();
-  for (const [email, entry] of otpStore.entries()) {
-    if (entry.expiresAt <= now) {
-      otpStore.delete(email);
-    }
-  }
-}, 5 * 60 * 1000).unref();
+const hashOtp = (code) => crypto.createHash("sha256").update(String(code)).digest("hex");
+
+function otpMatches(code, codeHash) {
+  const a = Buffer.from(hashOtp(code), "hex");
+  const b = Buffer.from(codeHash, "hex");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 /**
  * Request password reset with 6-digit OTP email
@@ -376,13 +379,20 @@ async function requestPasswordReset(email) {
   // Generate 6-digit numeric OTP
   const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
 
-  // Save OTP with 10-minute expiry
-  otpStore.set(normalizedEmail, {
-    otp: generatedOtp,
-    expiresAt: Date.now() + 10 * 60 * 1000,
-    attempts: 0,
-    createdAt: Date.now(),
+  // Save OTP with 10-minute expiry, replacing any earlier code for this email,
+  // and clear out codes that have expired for anyone.
+  const otpFields = {
+    codeHash: hashOtp(generatedOtp),
     userId: user ? user.userId : null,
+    attempts: 0,
+    expiresAt: new Date(Date.now() + OTP_TTL_MS),
+    createdAt: new Date(),
+  };
+  await prisma.passwordResetOtp.deleteMany({ where: { expiresAt: { lte: new Date() } } });
+  await prisma.passwordResetOtp.upsert({
+    where: { email: normalizedEmail },
+    create: { email: normalizedEmail, ...otpFields },
+    update: otpFields,
   });
 
   if (user) {
@@ -429,31 +439,43 @@ async function verifyPasswordResetOtp(inputData) {
   }
 
   const normalizedEmail = normalizeEmail(email);
-  const entry = otpStore.get(normalizedEmail);
+  const entry = await prisma.passwordResetOtp.findUnique({ where: { email: normalizedEmail } });
 
-  if (!entry || entry.expiresAt <= Date.now()) {
+  if (!entry || entry.expiresAt.getTime() <= Date.now()) {
     const error = new Error("Verification code has expired or is invalid. Please request a new code.");
     error.statusCode = 400;
     throw error;
   }
 
-  if (entry.attempts >= 5) {
-    otpStore.delete(normalizedEmail);
+  if (entry.attempts >= OTP_MAX_ATTEMPTS) {
+    await prisma.passwordResetOtp.deleteMany({ where: { email: normalizedEmail } });
     const error = new Error("Too many failed attempts. Please request a new verification code.");
     error.statusCode = 400;
     throw error;
   }
 
-  if (entry.otp !== otp.trim()) {
-    entry.attempts++;
-    const remaining = 5 - entry.attempts;
+  if (!otpMatches(otp.trim(), entry.codeHash)) {
+    // Counted in the database, so parallel guesses on other instances add up too
+    const updated = await prisma.passwordResetOtp.update({
+      where: { email: normalizedEmail },
+      data: { attempts: { increment: 1 } },
+    });
+    const remaining = OTP_MAX_ATTEMPTS - updated.attempts;
     const error = new Error(`Incorrect verification code. ${remaining > 0 ? `${remaining} attempts remaining.` : ""}`);
     error.statusCode = 400;
     throw error;
   }
 
-  // OTP is valid - consume it
-  otpStore.delete(normalizedEmail);
+  // OTP is valid - consume it. deleteMany reports how many rows went, so two
+  // simultaneous correct submissions cannot both get a reset token.
+  const consumed = await prisma.passwordResetOtp.deleteMany({
+    where: { email: normalizedEmail, codeHash: entry.codeHash },
+  });
+  if (consumed.count === 0) {
+    const error = new Error("Verification code has expired or is invalid. Please request a new code.");
+    error.statusCode = 400;
+    throw error;
+  }
 
   // Generate a temporary 15-minute reset token
   const resetToken = jwt.sign(

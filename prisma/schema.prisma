@@ -1159,6 +1159,21 @@ model SystemSetting {
   @@map("system_settings")
 }
 
+// Password-reset codes. Kept in the database rather than process memory so the
+// request that sends a code and the one that checks it may run on different
+// server instances (serverless hosting). One live code per email.
+model PasswordResetOtp {
+  email     String   @id @map("email")
+  codeHash  String   @map("code_hash")
+  userId    Int?     @map("user_id")
+  attempts  Int      @default(0) @map("attempts")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([expiresAt])
+  @@map("password_reset_otps")
+}
+
 model UserPreference {
   userId      Int      @id @map("user_id")
   preferences Json     @map("preferences")

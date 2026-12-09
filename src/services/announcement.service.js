@@ -1,3 +1,4 @@
+const { waitUntil } = require("@vercel/functions");
 const announcementRepository = require("../repositories/announcement.repository");
 const storageService = require("./storage.service");
 const emailService = require("./email.service");
@@ -396,13 +397,17 @@ async function createAnnouncement(payload = {}, files = [], requester = null) {
   });
 
   if (emailRequested) {
-    void deliverEmails({
-      notificationId: notification.notificationId,
-      title,
-      message,
-      attachments,
-      userIds: recipientUserIds,
-    });
+    // waitUntil keeps a serverless function alive until the emails are out;
+    // on a long-running server it is a no-op and the promise just runs.
+    waitUntil(
+      deliverEmails({
+        notificationId: notification.notificationId,
+        title,
+        message,
+        attachments,
+        userIds: recipientUserIds,
+      })
+    );
   }
 
   return {

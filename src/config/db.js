@@ -54,7 +54,9 @@ const pool = new Pool({
 	ssl: useSsl ? { rejectUnauthorized: false } : false,
 	connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
 	idleTimeoutMillis: 30000,
-	max: Number(process.env.DB_POOL_MAX || 10),
+	// On Vercel each function instance has its own pool, and many instances can
+	// run at once, so keep each one small there (Neon's pooled URL fans them in).
+	max: Number(process.env.DB_POOL_MAX || (process.env.VERCEL ? 3 : 10)),
 	// Serverless Postgres drops idle TCP sessions; keepalives stop a pooled
 	// connection going stale and failing the next query that borrows it.
 	keepAlive: true,
@@ -66,6 +68,12 @@ const pool = new Pool({
 pool.on("error", (error) => {
 	console.error("[db] idle client error:", error.code || error.message);
 });
+
+// Vercel only: release idle clients before an instance is suspended, so they
+// are not left dangling on the database. Does nothing on a normal server.
+if (process.env.VERCEL) {
+	require("@vercel/functions").attachDatabasePool(pool);
+}
 
 const adapter = new PrismaPg(pool);
 const basePrisma = new PrismaClient({ adapter });
