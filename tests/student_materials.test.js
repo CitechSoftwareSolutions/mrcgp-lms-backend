@@ -34,21 +34,21 @@ const originalPayment = { ...paymentAccessService };
 // Batch 20 (course 2) belongs to somebody else.
 // ---------------------------------------------------------------------------
 const STUDENT_BATCHES = [10, 11];
-// The student's team in each of those batches
-const STUDENT_ENROLLMENTS = STUDENT_BATCHES.map((batchId) => ({ batchId, team: "ONLINE_GROUP" }));
+// The student's team and course in each of those batches
+const STUDENT_ENROLLMENTS = STUDENT_BATCHES.map((batchId) => ({ batchId, courseId: 1, team: "ONLINE_GROUP" }));
 
 const MATERIALS = [
-  { materialId: 1, title: "Cardiology Notes", materialType: "PDF", category: "SHORT_NOTE", weekNumber: 1, batchId: 10, moduleId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/cardio.pdf", fileName: "cardio.pdf", uploadedAt: new Date("2026-01-01") },
-  { materialId: 2, title: "NICE Summary", materialType: "DOCUMENT", category: "NICE_SUMMARY", weekNumber: 2, batchId: 11, moduleId: 2, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: false, fileUrl: "https://cdn.test/materials/nice.docx", fileName: "nice.docx", uploadedAt: new Date("2026-01-02") },
-  { materialId: 3, title: "Guideline Link", materialType: "LINK", category: "GUIDELINE", weekNumber: 1, batchId: 10, moduleId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://nice.org.uk/guidance", fileName: null, uploadedAt: new Date("2026-01-03") },
-  { materialId: 4, title: "Typed Summary", materialType: "TEXT", category: "OTHER", weekNumber: null, batchId: 10, moduleId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/typed.pdf", textContent: "point one", fileName: "typed.pdf", uploadedAt: new Date("2026-01-04") },
+  { materialId: 1, title: "Cardiology Notes", materialType: "PDF", category: "SHORT_NOTE", weekNumber: 1, batchId: 10, moduleId: 1, courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/cardio.pdf", fileName: "cardio.pdf", uploadedAt: new Date("2026-01-01") },
+  { materialId: 2, title: "NICE Summary", materialType: "DOCUMENT", category: "NICE_SUMMARY", weekNumber: 2, batchId: 11, moduleId: 2, courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: false, fileUrl: "https://cdn.test/materials/nice.docx", fileName: "nice.docx", uploadedAt: new Date("2026-01-02") },
+  { materialId: 3, title: "Guideline Link", materialType: "LINK", category: "GUIDELINE", weekNumber: 1, batchId: 10, moduleId: 1, courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://nice.org.uk/guidance", fileName: null, uploadedAt: new Date("2026-01-03") },
+  { materialId: 4, title: "Typed Summary", materialType: "TEXT", category: "OTHER", weekNumber: null, batchId: 10, moduleId: 1, courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/typed.pdf", textContent: "point one", fileName: "typed.pdf", uploadedAt: new Date("2026-01-04") },
   // Not reachable by this student
-  { materialId: 90, title: "Other Course Notes", materialType: "PDF", category: "OTHER", batchId: 20, moduleId: 9, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/other.pdf", fileName: "other.pdf", uploadedAt: new Date("2026-01-05") },
-  { materialId: 91, title: "Hidden Notes", materialType: "PDF", category: "OTHER", batchId: 10, moduleId: 1, status: "ACTIVE", visibility: "HIDDEN", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/hidden.pdf", fileName: "hidden.pdf", uploadedAt: new Date("2026-01-06") },
-  { materialId: 92, title: "Archived Notes", materialType: "PDF", category: "OTHER", batchId: 10, moduleId: 1, status: "INACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/archived.pdf", fileName: "archived.pdf", uploadedAt: new Date("2026-01-07") },
-  { materialId: 93, title: "Expired Notes", materialType: "PDF", category: "OTHER", batchId: 10, moduleId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: new Date("2020-01-01"), allowDownload: true, fileUrl: "https://cdn.test/materials/expired.pdf", fileName: "expired.pdf", uploadedAt: new Date("2026-01-08") },
+  { materialId: 90, title: "Other Course Notes", materialType: "PDF", category: "OTHER", batchId: 20, moduleId: 9, courseId: 2, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/other.pdf", fileName: "other.pdf", uploadedAt: new Date("2026-01-05") },
+  { materialId: 91, title: "Hidden Notes", materialType: "PDF", category: "OTHER", batchId: 10, moduleId: 1, courseId: 1, status: "ACTIVE", visibility: "HIDDEN", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/hidden.pdf", fileName: "hidden.pdf", uploadedAt: new Date("2026-01-06") },
+  { materialId: 92, title: "Archived Notes", materialType: "PDF", category: "OTHER", batchId: 10, moduleId: 1, courseId: 1, status: "INACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/archived.pdf", fileName: "archived.pdf", uploadedAt: new Date("2026-01-07") },
+  { materialId: 93, title: "Expired Notes", materialType: "PDF", category: "OTHER", batchId: 10, moduleId: 1, courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: new Date("2020-01-01"), allowDownload: true, fileUrl: "https://cdn.test/materials/expired.pdf", fileName: "expired.pdf", uploadedAt: new Date("2026-01-08") },
   // A recording: must never appear in the materials feature
-  { materialId: 94, title: "Lecture Recording", materialType: "VIDEO", category: "LECTURE_MATERIAL", batchId: 10, moduleId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/lecture.mp4", fileName: "lecture.mp4", uploadedAt: new Date("2026-01-09") },
+  { materialId: 94, title: "Lecture Recording", materialType: "VIDEO", category: "LECTURE_MATERIAL", batchId: 10, moduleId: 1, courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/lecture.mp4", fileName: "lecture.mp4", uploadedAt: new Date("2026-01-09") },
 ];
 
 /** Apply the real where-clause against the fixture, the way Prisma would. */
@@ -60,6 +60,7 @@ function applyWhere(rows, where) {
     if (where.visibility && m.visibility !== where.visibility) return false;
     if (where.batchId?.in && !where.batchId.in.includes(m.batchId)) return false;
     if (typeof where.batchId === "number" && where.batchId !== m.batchId) return false;
+    if (where.module?.courseId && m.courseId !== where.module.courseId) return false;
     if (where.moduleId && m.moduleId !== where.moduleId) return false;
     if (where.category && m.category !== where.category) return false;
     if ("weekNumber" in where) {
@@ -75,17 +76,23 @@ function applyWhere(rows, where) {
     if (where.title?.contains) {
       if (!m.title.toLowerCase().includes(where.title.contains.toLowerCase())) return false;
     }
-    // Team rule: per batch, an everyone-material or one aimed at the student's team
+    // AND clauses: batch/course membership + team rule + optional batch filter
     if (Array.isArray(where.AND)) {
       const audience = m.audienceTeams || [];
       for (const clause of where.AND) {
+        if (clause.batchId?.in && !clause.batchId.in.includes(m.batchId)) return false;
+        if (typeof clause.batchId === "number" && clause.batchId !== m.batchId) return false;
         if (!clause.OR) continue;
         const ok = clause.OR.some((scope) => {
           if (scope.batchId !== m.batchId) return false;
+          if (scope.module && scope.module.courseId !== m.courseId) return false;
           if (scope.audienceTeams?.isEmpty) return audience.length === 0;
-          return scope.OR.some((alt) =>
-            alt.audienceTeams.isEmpty ? audience.length === 0 : audience.includes(alt.audienceTeams.has)
-          );
+          if (Array.isArray(scope.OR)) {
+            return scope.OR.some((alt) =>
+              alt.audienceTeams.isEmpty ? audience.length === 0 : audience.includes(alt.audienceTeams.has)
+            );
+          }
+          return true;
         });
         if (!ok) return false;
       }
@@ -120,16 +127,25 @@ function applySort(rows, orderBy) {
 }
 
 function decorate(m) {
+  const cid = m.courseId ?? (m.batchId === 20 ? 2 : 1);
   return {
     ...m,
     weekNumber: m.weekNumber ?? null,
-    module: { moduleId: m.moduleId, moduleName: `Module ${m.moduleId}`, moduleOrder: 1, courseId: 1 },
-    batch: {
-      batchId: m.batchId,
-      batchName: `Batch ${m.batchId}`,
-      courseId: m.batchId === 20 ? 2 : 1,
-      course: { courseId: m.batchId === 20 ? 2 : 1, courseName: "MRCGP AKT" },
+    module: {
+      moduleId: m.moduleId,
+      moduleName: `Module ${m.moduleId}`,
+      moduleOrder: 1,
+      courseId: cid,
+      course: { courseId: cid, courseName: cid === 2 ? "Other Course" : "MRCGP AKT" },
     },
+    batch: m.batchId
+      ? {
+          batchId: m.batchId,
+          batchName: `Batch ${m.batchId}`,
+          courseId: cid,
+          course: { courseId: cid, courseName: cid === 2 ? "Other Course" : "MRCGP AKT" },
+        }
+      : null,
   };
 }
 
@@ -163,6 +179,14 @@ function installStubs() {
     const counts = new Map();
     applyWhere(MATERIALS, where).forEach((m) => {
       counts.set(m.batchId, (counts.get(m.batchId) || 0) + 1);
+    });
+    return counts;
+  };
+
+  studentMaterialRepository.getCourseMaterialCounts = async (where) => {
+    const counts = new Map();
+    applyWhere(MATERIALS, where).forEach((m) => {
+      counts.set(m.courseId, (counts.get(m.courseId) || 0) + 1);
     });
     return counts;
   };
@@ -536,6 +560,45 @@ async function run() {
     assert.strictEqual(link.externalUrl, "https://nice.org.uk/guidance");
     assert.ok(pdf.downloadPath, "an unlocked PDF should offer a download path");
     result.materials.forEach((m) => assert.strictEqual(m.isPaymentLocked, false));
+  });
+
+  await test("38. Course-wide materials (batchId: null) are visible, counted once, and carry course metadata", async () => {
+    const courseWide = {
+      materialId: 50,
+      title: "Course-wide Syllabus",
+      materialType: "PDF",
+      category: "LECTURE_MATERIAL",
+      weekNumber: 1,
+      batchId: null,
+      moduleId: 1,
+      courseId: 1,
+      status: "ACTIVE",
+      visibility: "VISIBLE",
+      deadlineAt: null,
+      allowDownload: true,
+      fileUrl: "https://cdn.test/materials/syllabus.pdf",
+      fileName: "syllabus.pdf",
+      uploadedAt: new Date("2025-12-01"),
+    };
+    const otherCourseWide = {
+      ...courseWide,
+      materialId: 51,
+      title: "Other Course Syllabus",
+      moduleId: 9,
+      courseId: 2,
+    };
+    MATERIALS.push(courseWide, otherCourseWide);
+    try {
+      const result = await studentMaterialService.listMaterials(STUDENT_REQ({ courseId: 1 }));
+      const found = result.materials.find((m) => m.materialId === 50);
+      assert.ok(found, "course-wide material must be visible to students in course 1");
+      assert.strictEqual(found.batch, null);
+      assert.deepStrictEqual(found.course, { courseId: 1, courseName: "MRCGP AKT" });
+      assert.ok(!result.materials.some((m) => m.materialId === 51), "other course's course-wide material must stay hidden");
+      assert.strictEqual(result.courses[0].materialCount, 5, "counted once across both batches of course 1");
+    } finally {
+      MATERIALS.splice(MATERIALS.indexOf(courseWide), 2);
+    }
   });
   restoreStubs();
 

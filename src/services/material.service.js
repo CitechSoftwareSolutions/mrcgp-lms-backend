@@ -318,9 +318,11 @@ function normalizeTextContent(value) {
 /**
  * The batches a new material goes to.
  *
- * A course-wide upload sends batchIds (an array, JSON array string or
- * comma-separated string, since materials arrive as multipart form data); a
- * single-batch upload sends batchId as before.
+ * A course-wide upload with specific batches sends batchIds (an array, JSON
+ * array string or comma-separated string, since materials arrive as multipart
+ * form data); a single-batch upload sends batchId; leaving both blank (or
+ * sending an empty batchIds list) returns [] to store a course-level material
+ * (batchId = null) visible to all current and future batches of the course.
  *
  * @param {*} batchIds
  * @param {*} batchId
@@ -328,8 +330,11 @@ function normalizeTextContent(value) {
  */
 function normalizeTargetBatchIds(batchIds, batchId) {
   if (isBlank(batchIds)) {
-    if (isBlank(batchId) || !Number.isInteger(Number(batchId)) || Number(batchId) <= 0) {
-      throw httpError("Batch ID is required and must be a positive integer");
+    if (isBlank(batchId)) {
+      return [];
+    }
+    if (!Number.isInteger(Number(batchId)) || Number(batchId) <= 0) {
+      throw httpError("Batch ID must be a positive integer");
     }
     return [Number(batchId)];
   }
@@ -353,7 +358,7 @@ function normalizeTargetBatchIds(batchIds, batchId) {
 
   const ids = [...new Set(list.filter((v) => !isBlank(v) && String(v).trim() !== "").map(Number))];
   if (ids.length === 0) {
-    throw httpError("Select at least one batch");
+    return [];
   }
   if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
     throw httpError("Every batch ID must be a positive integer");
@@ -538,7 +543,7 @@ async function createMaterial(inputData, file, uploaderId) {
     assertFileMatchesType(upperMaterialType, file);
   }
 
-  // 14. Verify Module and Batch existence in DB
+  // 14. Verify Module and (if provided) Batch existence in DB
   const [moduleRecord, ...batchRecords] = await Promise.all([
     materialRepository.getModuleById(numericModuleId),
     ...targetBatchIds.map((id) => materialRepository.getBatchById(id)),
@@ -551,9 +556,8 @@ async function createMaterial(inputData, file, uploaderId) {
   if (batchRecords.some((b) => !b)) {
     throw httpError("Batch not found", 404);
   }
-  const batchRecord = batchRecords[0];
 
-  // 15. Cross-relation validation: Module and every Batch must belong to the same Course
+  // 15. Cross-relation validation: Module and every selected Batch must belong to the same Course
   if (batchRecords.some((b) => b.courseId !== moduleRecord.courseId)) {
     throw httpError(
       targetBatchIds.length > 1
@@ -564,7 +568,7 @@ async function createMaterial(inputData, file, uploaderId) {
 
   // 15b. A week only means something relative to its course's length.
   if (normalizedWeekNumber !== null) {
-    const courseRecord = await materialRepository.getCourseById(batchRecord.courseId);
+    const courseRecord = await materialRepository.getCourseById(moduleRecord.courseId);
     assertWeekFitsCourse(normalizedWeekNumber, courseRecord);
   }
 
@@ -627,6 +631,10 @@ async function createMaterial(inputData, file, uploaderId) {
       status: normalizedStatus,
       audienceTeams: normalizedAudienceTeams,
     };
+
+    if (targetBatchIds.length === 0) {
+      return await materialRepository.createMaterial({ ...materialPayload, batchId: null });
+    }
 
     if (targetBatchIds.length === 1) {
       return await materialRepository.createMaterial({ ...materialPayload, batchId: targetBatchIds[0] });
@@ -734,20 +742,18 @@ async function getMaterials(queryParams = {}) {
     }
   }
 
-  // 1b. Filter by courseId, resolved through the batch relation.
+  // 1b. Filter by courseId, resolved through the module relation.
   //
-  //     A material has no courseId column of its own: it reaches a course via
-  //     its batch and via its module. createMaterial and updateMaterial both
-  //     refuse to link a module and a batch from different courses, so the two
-  //     paths always agree and the batch relation is the deterministic one to
-  //     filter on. Combining courseId with batchId narrows rather than
-  //     conflicts: the batch must match and belong to that course.
+  //     Every material belongs to a module (which belongs to a course), while
+  //     batchId is optional for course-wide materials. Filtering through module
+  //     therefore returns both batch-specific and course-wide materials for the
+  //     course, and combining courseId with batchId still narrows cleanly.
   if (!isBlank(courseId)) {
     const num = Number(courseId);
     if (!Number.isInteger(num) || num <= 0) {
       throw httpError("Invalid courseId. Must be a positive integer");
     }
-    where.batch = { courseId: num };
+    where.module = { courseId: num };
   }
 
   // 2. Filter by moduleId
@@ -1206,7 +1212,7 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
 
   // 10. Effective Module and Batch validation
   let effectiveModuleId = existingMaterial.moduleId;
-  let effectiveBatchId = existingMaterial.batchId;
+  let effectiveBatchId = existingMaterial.batchId ?? null;
 
   if (!isBlank(moduleId)) {
     const num = Number(moduleId);
@@ -1217,31 +1223,40 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     effectiveModuleId = num;
   }
 
-  if (!isBlank(batchId)) {
-    const num = Number(batchId);
-    if (!Number.isInteger(num) || num <= 0) {
-      throw httpError("Invalid batchId. Must be a positive integer");
+  if (batchId !== undefined) {
+    if (batchId === null || batchId === "") {
+      dataToUpdate.batchId = null;
+      effectiveBatchId = null;
+    } else {
+      const num = Number(batchId);
+      if (!Number.isInteger(num) || num <= 0) {
+        throw httpError("Invalid batchId. Must be a positive integer");
+      }
+      dataToUpdate.batchId = num;
+      effectiveBatchId = num;
     }
-    dataToUpdate.batchId = num;
-    effectiveBatchId = num;
   }
 
+  let resolvedModuleRecord = null;
   if (dataToUpdate.moduleId !== undefined || dataToUpdate.batchId !== undefined) {
     const [moduleRecord, batchRecord] = await Promise.all([
       materialRepository.getModuleById(effectiveModuleId),
-      materialRepository.getBatchById(effectiveBatchId),
+      effectiveBatchId !== null ? materialRepository.getBatchById(effectiveBatchId) : Promise.resolve(null),
     ]);
 
     if (!moduleRecord) {
       throw httpError("Module not found", 404);
     }
+    resolvedModuleRecord = moduleRecord;
 
-    if (!batchRecord) {
-      throw httpError("Batch not found", 404);
-    }
+    if (effectiveBatchId !== null) {
+      if (!batchRecord) {
+        throw httpError("Batch not found", 404);
+      }
 
-    if (moduleRecord.courseId !== batchRecord.courseId) {
-      throw httpError("Module and Batch belong to different courses and cannot be linked");
+      if (moduleRecord.courseId !== batchRecord.courseId) {
+        throw httpError("Module and Batch belong to different courses and cannot be linked");
+      }
     }
   }
 
@@ -1257,16 +1272,19 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
       ? dataToUpdate.weekNumber
       : existingMaterial.weekNumber ?? null;
 
-  // Re-check the week whenever it moved or the batch under it did.
+  // Re-check the week whenever it moved or the module/batch under it did.
   if (
     effectiveWeekNumber !== null &&
-    (dataToUpdate.weekNumber !== undefined || dataToUpdate.batchId !== undefined)
+    (dataToUpdate.weekNumber !== undefined ||
+      dataToUpdate.moduleId !== undefined ||
+      dataToUpdate.batchId !== undefined)
   ) {
-    const batchRecord = await materialRepository.getBatchById(effectiveBatchId);
-    if (!batchRecord) {
-      throw httpError("Batch not found", 404);
+    const moduleRecord =
+      resolvedModuleRecord || (await materialRepository.getModuleById(effectiveModuleId));
+    if (!moduleRecord) {
+      throw httpError("Module not found", 404);
     }
-    const courseRecord = await materialRepository.getCourseById(batchRecord.courseId);
+    const courseRecord = await materialRepository.getCourseById(moduleRecord.courseId);
     assertWeekFitsCourse(effectiveWeekNumber, courseRecord);
   }
 

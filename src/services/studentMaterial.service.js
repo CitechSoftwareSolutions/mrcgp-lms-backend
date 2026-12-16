@@ -128,10 +128,10 @@ function formatMaterial(material, progress, isPaymentLocked) {
           moduleOrder: material.module.moduleOrder,
         }
       : null,
-    course: material.batch?.course
+    course: material.batch?.course || material.module?.course
       ? {
-          courseId: material.batch.course.courseId,
-          courseName: material.batch.course.courseName,
+          courseId: (material.batch?.course || material.module?.course).courseId,
+          courseName: (material.batch?.course || material.module?.course).courseName,
         }
       : null,
     batch: material.batch
@@ -187,16 +187,25 @@ async function listMaterials(req) {
     where.title = { contains: search.trim(), mode: "insensitive" };
   }
   if (!isBlank(courseId)) {
-    where.batch = { courseId: toPositiveInt(courseId, "courseId") };
+    where.module = { courseId: toPositiveInt(courseId, "courseId") };
   }
   if (!isBlank(batchId)) {
     const requested = toPositiveInt(batchId, "batchId");
     // Narrow within the student's own batches: an unrelated id yields nothing
-    // rather than widening access.
-    if (!batchIds.includes(requested)) {
-      where.batchId = { in: [] };
+    // rather than widening access. Course-wide materials (batchId = null) for
+    // that batch's course remain visible alongside the batch's own materials.
+    const enrollment = enrollments.find((e) => e.batchId === requested);
+    if (!enrollment) {
+      where.AND.push({ batchId: { in: [] } });
+    } else if (enrollment.courseId) {
+      where.AND.push({
+        OR: [
+          { batchId: requested },
+          { batchId: null, module: { courseId: enrollment.courseId } },
+        ],
+      });
     } else {
-      where.batchId = requested;
+      where.AND.push({ batchId: requested });
     }
   }
   if (!isBlank(moduleId)) {
@@ -262,11 +271,11 @@ async function listMaterials(req) {
   // a course filter without a second request.
   const batches = await studentMaterialRepository.getEnrolledCourses(studentId);
 
-  // Counts for the course picker are deliberately taken across every batch the
-  // student can reach, not through the current course filter: the picker has to
-  // stay complete while one course is open.
+  // Counts for the course picker are deliberately taken across every batch and
+  // course-wide material the student can reach, not through the current course
+  // filter: the picker has to stay complete while one course is open.
   const allCoursesWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
-  const batchCounts = await studentMaterialRepository.getBatchMaterialCounts(allCoursesWhere);
+  const courseCounts = await studentMaterialRepository.getCourseMaterialCounts(allCoursesWhere);
 
   const courseMap = new Map();
   batches.forEach((b) => {
@@ -276,13 +285,12 @@ async function listMaterials(req) {
         courseName: b.course.courseName,
         durationWeeks: b.course.durationWeeks ?? null,
         coverImageKey: b.course.coverImageKey ?? null,
-        materialCount: 0,
+        materialCount: courseCounts.get(b.course.courseId) || 0,
         batches: [],
       });
     }
     const entry = courseMap.get(b.course.courseId);
     entry.batches.push({ batchId: b.batchId, batchName: b.batchName });
-    entry.materialCount += batchCounts.get(b.batchId) || 0;
   });
 
   // The weeks that actually hold something, for the course currently in view.
