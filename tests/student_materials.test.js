@@ -606,6 +606,70 @@ async function run() {
       MATERIALS.splice(MATERIALS.indexOf(courseWide), 2);
     }
   });
+  await test("39. PDFs and images offer a view path; documents, links and notes do not", async () => {
+    const { materials } = await studentMaterialService.listMaterials(STUDENT_REQ());
+    const byId = Object.fromEntries(materials.map((m) => [m.materialId, m.viewPath]));
+    assert.strictEqual(byId[1], "/api/students/materials/1/view", "PDF");
+    assert.strictEqual(byId[2], null, "DOCUMENT cannot be shown on screen");
+    assert.strictEqual(byId[3], null, "LINK");
+    assert.strictEqual(byId[4], null, "TEXT is read inline");
+  });
+
+  await test("40. A PDF with downloads switched off can still be viewed", async () => {
+    MATERIALS[0].allowDownload = false;
+    try {
+      const { materials } = await studentMaterialService.listMaterials(STUDENT_REQ());
+      const pdf = materials.find((m) => m.materialId === 1);
+      assert.strictEqual(pdf.downloadPath, null, "no download when switched off");
+      assert.ok(pdf.viewPath, "viewing must still be offered");
+      const view = await studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 1 }));
+      assert.strictEqual(view.url, "https://cdn.test/signed?token=abc");
+      assert.strictEqual(view.materialType, "PDF");
+      await expectRejection(
+        () => studentMaterialService.getDownloadUrl(STUDENT_REQ({}, { materialId: 1 })),
+        "disabled by the administrator"
+      );
+    } finally {
+      MATERIALS[0].allowDownload = true;
+    }
+  });
+
+  await test("41. The view URL is signed inline, so the browser shows it rather than saving it", async () => {
+    await studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 1 }));
+    assert.strictEqual(signedCalls.length, 1);
+    assert.strictEqual(signedCalls[0].inline, true);
+  });
+
+  await test("42. Viewing a document is refused", async () => {
+    const error = await expectRejection(
+      () => studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 2 })),
+      "cannot be viewed on screen"
+    );
+    assert.strictEqual(error.statusCode, 400);
+  });
+
+  await test("43. Viewing another batch's material answers 404", async () => {
+    const error = await expectRejection(
+      () => studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 90 })),
+      "material not found"
+    );
+    assert.strictEqual(error.statusCode, 404);
+  });
+
+  await test("44. A payment-locked material can be neither viewed nor offered a view path", async () => {
+    paymentAccessService.checkMaterialAccess = () => ({ isAccessible: false, lockReason: "PAYMENT_OVERDUE" });
+    try {
+      await expectRejection(
+        () => studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 1 })),
+        "installment payment is pending"
+      );
+      const { materials } = await studentMaterialService.listMaterials(STUDENT_REQ());
+      materials.forEach((m) => assert.strictEqual(m.viewPath, null, `${m.title} leaked a view path`));
+    } finally {
+      paymentAccessService.checkMaterialAccess = () => ({ isAccessible: true, lockReason: null });
+    }
+  });
+
   restoreStubs();
 
   console.log("\n" + "=".repeat(80));
