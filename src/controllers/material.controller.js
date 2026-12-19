@@ -129,7 +129,14 @@ async function downloadMaterial(req, res, next) {
 
     // The R2 bucket is private, so managed objects are handed out as a
     // short-lived presigned URL. External links redirect to themselves.
-    const targetUrl = await materialService.resolveDownloadUrl(material);
+    const inline = req.query.inline === "1" || req.query.inline === "true";
+    const targetUrl = await materialService.resolveDownloadUrl(material, { inline });
+
+    // The admin pages fetch the link with the login token and then open it: a
+    // plain link cannot send that token, so it cannot follow a redirect here.
+    if (req.query.format === "json") {
+      return res.status(200).json({ success: true, data: { url: targetUrl } });
+    }
 
     return res.redirect(302, targetUrl);
   } catch (error) {

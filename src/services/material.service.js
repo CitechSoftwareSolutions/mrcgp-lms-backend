@@ -1032,7 +1032,7 @@ async function getMaterialForDownload(materialIdParam, requester = null) {
  * @param {object} material
  * @returns {Promise<string>}
  */
-async function resolveDownloadUrl(material) {
+async function resolveDownloadUrl(material, { inline = false } = {}) {
   if (material.materialType === "LINK") {
     return material.fileUrl;
   }
@@ -1046,7 +1046,8 @@ async function resolveDownloadUrl(material) {
   return await storageService.getSignedDownloadUrl({
     key,
     downloadFileName: material.fileName || undefined,
-    inline: material.materialType === "IMAGE",
+    // Opening shows PDFs and images in the browser; downloading saves them
+    inline: inline || material.materialType === "IMAGE",
   });
 }
 
