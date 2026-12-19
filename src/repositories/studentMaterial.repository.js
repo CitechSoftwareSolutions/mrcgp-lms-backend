@@ -111,8 +111,9 @@ function studentVisibleWhere(enrollments, now) {
     visibility: "VISIBLE",
     OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
     // Kept under AND so query filters (courseId, batchId, etc.) cannot drop the
-    // enrollment membership or team rules.
-    AND: [{ OR: accessScopes }],
+    // enrollment membership or team rules. A module switched off by the admin
+    // hides its materials everywhere: lists, counts and direct links.
+    AND: [{ OR: accessScopes }, { module: { status: "ACTIVE" } }],
   };
 }
 
