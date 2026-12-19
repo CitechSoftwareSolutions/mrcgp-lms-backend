@@ -1282,6 +1282,24 @@ async function deleteModule(courseId, moduleId) {
     throw error;
   }
 
+  // A module's materials and recordings would be deleted with it, taking
+  // students' progress along, so it has to be emptied first.
+  const content = await courseRepository.countModuleContent(numericModuleId);
+  if (content.materials > 0 || content.recordings > 0) {
+    const parts = [];
+    if (content.materials > 0) {
+      parts.push(`${content.materials} material${content.materials === 1 ? "" : "s"}`);
+    }
+    if (content.recordings > 0) {
+      parts.push(`${content.recordings} recording${content.recordings === 1 ? "" : "s"}`);
+    }
+    const error = new Error(
+      `This module still has ${parts.join(" and ")}. Delete them or move them to another module first.`
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
   const deleted = await courseRepository.deleteModule(numericModuleId, numericCourseId);
   if (!deleted) {
     const error = new Error("Module not found or does not belong to this course");

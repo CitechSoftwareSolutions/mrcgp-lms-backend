@@ -447,6 +447,23 @@ async function updateModule(moduleId, courseId, data) {
  * @param {number} courseId
  * @returns {Promise<object|null>}
  */
+/**
+ * How many materials and recordings a module holds. Deleting the module would
+ * delete them (and students' progress on them) with it.
+ *
+ * @param {number} moduleId
+ * @returns {Promise<{ materials: number, recordings: number }>}
+ */
+async function countModuleContent(moduleId) {
+  const [materials, recordings] = await Promise.all([
+    prisma.lectureMaterial.count({
+      where: { moduleId: Number(moduleId), materialType: { not: "VIDEO" } },
+    }),
+    prisma.lectureMaterial.count({ where: { moduleId: Number(moduleId), materialType: "VIDEO" } }),
+  ]);
+  return { materials, recordings };
+}
+
 async function deleteModule(moduleId, courseId) {
   const existing = await prisma.module.findFirst({
     where: { moduleId: Number(moduleId), courseId: Number(courseId) },
@@ -647,6 +664,7 @@ module.exports = {
   createModule,
   updateModule,
   deleteModule,
+  countModuleContent,
   getNextModuleOrder,
   getCourseSharingInfo,
   setCourseCoverKey,
