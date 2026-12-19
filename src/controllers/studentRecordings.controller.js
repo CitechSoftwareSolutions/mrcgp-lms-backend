@@ -23,13 +23,58 @@ async function resolveStudentFromReq(req) {
 
 const NOT_A_STUDENT_MESSAGE = "A student account is required to view recordings";
 
-/** The batches this student can currently open: enrolled, not suspended, and with access switched on */
-async function accessibleBatchIds(studentId) {
-  const enrollments = await prisma.enrollment.findMany({
+/** The enrollments this student can currently open: not suspended, and with access switched on */
+async function accessibleEnrollments(studentId) {
+  return await prisma.enrollment.findMany({
     where: { studentId, accessStatus: "OPEN", status: { in: ["ACTIVE", "COMPLETED"] } },
-    select: { batchId: true },
+    select: { batchId: true, batch: { select: { courseId: true } } },
   });
-  return enrollments.map((e) => e.batchId);
+}
+
+/** The batches this student can currently open */
+async function accessibleBatchIds(studentId) {
+  return (await accessibleEnrollments(studentId)).map((e) => e.batchId);
+}
+
+/**
+ * The student's courses with their active modules, in module order, and how
+ * many recordings each module holds for this student. Empty modules are kept
+ * so the page can say "No recordings yet".
+ */
+async function studentCourseModules(courseIds, visibleWhere) {
+  if (courseIds.length === 0) return [];
+  const [courses, counts] = await Promise.all([
+    prisma.course.findMany({
+      where: { courseId: { in: courseIds } },
+      select: {
+        courseId: true,
+        courseName: true,
+        coverImageKey: true,
+        modules: {
+          where: { status: "ACTIVE" },
+          select: { moduleId: true, moduleName: true, moduleOrder: true },
+          orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
+        },
+      },
+      orderBy: { courseName: "asc" },
+    }),
+    prisma.lectureMaterial.groupBy({ by: ["moduleId"], where: visibleWhere, _count: { _all: true } }),
+  ]);
+  const byModule = new Map(counts.map((row) => [row.moduleId, row._count._all]));
+  return courses.map((course) => {
+    const modules = course.modules.map((m) => ({
+      module_id: m.moduleId,
+      module_name: m.moduleName,
+      recording_count: byModule.get(m.moduleId) || 0,
+    }));
+    return {
+      course_id: course.courseId,
+      course_name: course.courseName,
+      cover_image_key: course.coverImageKey,
+      recording_count: modules.reduce((sum, m) => sum + m.recording_count, 0),
+      modules,
+    };
+  });
 }
 
 /** A recording is for students only while it is active, visible, in one of their batches and before its access deadline */
@@ -39,6 +84,8 @@ function studentVisibleWhere(batchIds, now) {
     status: "ACTIVE",
     visibility: "VISIBLE",
     batchId: { in: batchIds },
+    // A module the admin switched off takes its recordings with it
+    module: { status: "ACTIVE" },
     OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
   };
 }
@@ -66,7 +113,13 @@ async function getStudentRecordings(req, res) {
     const studentId = student.studentId;
 
     // Only the recordings of the student's own batches
-    const where = studentVisibleWhere(await accessibleBatchIds(studentId), new Date());
+    const enrollments = await accessibleEnrollments(studentId);
+    const visibleWhere = studentVisibleWhere(
+      enrollments.map((e) => e.batchId),
+      new Date()
+    );
+    const where = { ...visibleWhere };
+    const courseIds = [...new Set(enrollments.map((e) => e.batch?.courseId).filter(Boolean))];
 
     if (moduleIdInput && !isNaN(Number(moduleIdInput))) {
       where.moduleId = Number(moduleIdInput);
@@ -81,7 +134,8 @@ async function getStudentRecordings(req, res) {
 
     const materials = await prisma.lectureMaterial.findMany({
       where,
-      orderBy: { uploadedAt: "desc" },
+      // Lecture order: the first one given comes first
+      orderBy: { uploadedAt: "asc" },
       include: {
         module: {
           include: {
@@ -123,6 +177,7 @@ async function getStudentRecordings(req, res) {
         duration_label: durationLabel,
         module_id: m.moduleId,
         module_name: m.module?.moduleName || "",
+        course_id: m.module?.courseId ?? null,
         course_name: m.module?.course?.courseName || "",
         category: m.module?.moduleName
           ? m.module.moduleName.includes(":")
@@ -147,6 +202,8 @@ async function getStudentRecordings(req, res) {
         has_overdue_payment: accessEval?.hasOverduePayment || false,
         overdue_installments: accessEval?.overdueInstallments || [],
         recordings: formattedRecordings,
+        // The student's courses and modules, for course → module → recordings
+        courses: await studentCourseModules(courseIds, visibleWhere),
       },
     });
   } catch (error) {
