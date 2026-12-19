@@ -243,6 +243,45 @@ async function getCourseMaterialCounts(where) {
 }
 
 /**
+ * How many visible materials each module holds, for the module cards.
+ *
+ * @param {object} where
+ * @returns {Promise<Map<number, number>>}
+ */
+async function getModuleMaterialCounts(where) {
+  const rows = await prisma.lectureMaterial.groupBy({
+    by: ["moduleId"],
+    where,
+    _count: { _all: true },
+  });
+
+  return new Map(rows.map((row) => [row.moduleId, row._count._all]));
+}
+
+/**
+ * The active modules of a set of courses, in the order the admin arranged them.
+ * Modules with no materials are included: the student sees them as empty.
+ *
+ * @param {number[]} courseIds
+ * @returns {Promise<object[]>}
+ */
+async function getCourseModules(courseIds) {
+  if (courseIds.length === 0) return [];
+
+  return await prisma.module.findMany({
+    where: { courseId: { in: courseIds }, status: "ACTIVE" },
+    select: {
+      moduleId: true,
+      courseId: true,
+      moduleName: true,
+      moduleOrder: true,
+      description: true,
+    },
+    orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
+  });
+}
+
+/**
  * The courses a student is enrolled in, with their batches.
  * Used to group the materials list and to drive the course filter.
  *
@@ -328,6 +367,8 @@ module.exports = {
   getWeekSummary,
   getBatchMaterialCounts,
   getCourseMaterialCounts,
+  getModuleMaterialCounts,
+  getCourseModules,
   getProgressMap,
   upsertProgress,
 };
