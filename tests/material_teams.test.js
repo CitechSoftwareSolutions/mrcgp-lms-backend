@@ -556,6 +556,33 @@ async function run() {
     assert.strictEqual(result.moduleId, 5);
   });
 
+  await test("29. The overview lists courses, modules in order, and each module's summary", async () => {
+    materialRepository.getCoursesWithModules = async () => [
+      {
+        courseId: 1, courseName: "MRCGP", coverImageKey: null, status: "ACTIVE",
+        modules: [
+          { moduleId: 5, moduleName: "Cardiology", moduleOrder: 1, status: "ACTIVE" },
+          { moduleId: 6, moduleName: "Renal", moduleOrder: 2, status: "INACTIVE" },
+        ],
+      },
+    ];
+    materialRepository.getModuleMaterialBreakdown = async () => [
+      { moduleId: 5, category: "SHORT_NOTE", visibility: "VISIBLE", status: "ACTIVE", allowDownload: true, _count: { _all: 2 } },
+      { moduleId: 5, category: "GUIDELINE", visibility: "HIDDEN", status: "INACTIVE", allowDownload: false, _count: { _all: 1 } },
+    ];
+    const [course] = await materialService.getMaterialOverview();
+    assert.strictEqual(course.materialCount, 3);
+    assert.deepStrictEqual(course.modules.map((m) => m.moduleId), [5, 6]);
+    const cardio = course.modules[0].summary;
+    assert.strictEqual(cardio.total, 3);
+    assert.strictEqual(cardio.hidden, 1);
+    assert.strictEqual(cardio.noDownload, 1);
+    assert.strictEqual(cardio.byCategory.SHORT_NOTE, 2);
+    assert.strictEqual(cardio.byCategory.GUIDELINE, 1);
+    assert.strictEqual(course.modules[1].summary.total, 0, "an empty module is listed with zero");
+    assert.strictEqual(course.modules[1].status, "INACTIVE");
+  });
+
   console.log("\n" + "=".repeat(80));
   console.log(`MATERIAL TEAMS TESTS SUMMARY: Passed: ${passed}, Failed: ${failed}`);
   console.log("=".repeat(80) + "\n");
