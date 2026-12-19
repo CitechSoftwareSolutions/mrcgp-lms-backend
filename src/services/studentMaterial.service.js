@@ -392,7 +392,9 @@ async function getDownloadUrl(req) {
   return await storageService.getSignedDownloadUrl({
     key,
     downloadFileName: material.fileName || undefined,
-    inline: material.materialType === "IMAGE",
+    // Always saved, images included: reading on screen goes through getViewUrl,
+    // so a download never navigates the student away from the LMS.
+    inline: false,
   });
 }
 
