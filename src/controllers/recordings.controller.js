@@ -108,6 +108,11 @@ async function resolveBatchAndModule(batchId, moduleId) {
   if (moduleRow.courseId !== batch.courseId) {
     throw new BadRequestError("The selected module does not belong to the selected batch's course");
   }
+  if (moduleRow.contentType === "MATERIALS") {
+    throw new BadRequestError(
+      "This module is for materials only. Choose a Recordings module, or change its type to Both."
+    );
+  }
   return { batch, module: moduleRow };
 }
 
@@ -490,6 +495,8 @@ async function getRecordingOverview(req, res) {
           courseName: true,
           coverImageKey: true,
           modules: {
+            // Only modules that hold recordings
+            where: { contentType: { in: ["RECORDINGS", "BOTH"] } },
             select: { moduleId: true, moduleName: true, moduleOrder: true, status: true },
             orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
           },

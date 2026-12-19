@@ -51,7 +51,8 @@ async function studentCourseModules(courseIds, visibleWhere) {
         courseName: true,
         coverImageKey: true,
         modules: {
-          where: { status: "ACTIVE" },
+          // Only modules that hold recordings
+          where: { status: "ACTIVE", contentType: { in: ["RECORDINGS", "BOTH"] } },
           select: { moduleId: true, moduleName: true, moduleOrder: true },
           orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
         },
