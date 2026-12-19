@@ -3,6 +3,7 @@ const multer = require("multer");
 const router = express.Router();
 const { authenticateToken, requireAdmin } = require("../middleware/auth.middleware");
 const {
+  getRecordingOverview,
   listRecordings,
   getRecordingById,
   createRecording,
@@ -53,6 +54,8 @@ function handleRecordingUpload(req, res, next) {
 
 // Recording management is for administrators only
 router.get("/", authenticateToken, requireAdmin, listRecordings);
+// Declared before /:id so "overview" is not read as a recording ID
+router.get("/overview", authenticateToken, requireAdmin, getRecordingOverview);
 router.get("/:id", authenticateToken, requireAdmin, getRecordingById);
 router.post("/", authenticateToken, requireAdmin, handleRecordingUpload, createRecording);
 router.put("/:id", authenticateToken, requireAdmin, handleRecordingUpload, updateRecording);

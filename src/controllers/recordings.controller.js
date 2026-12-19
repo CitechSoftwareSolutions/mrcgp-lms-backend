@@ -117,7 +117,7 @@ async function resolveBatchAndModule(batchId, moduleId) {
  */
 async function listRecordings(req, res) {
   try {
-    const { search, course_id, batch_id, status, page = 1, limit = 10 } = req.query;
+    const { search, course_id, module_id, batch_id, status, page = 1, limit = 10 } = req.query;
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
@@ -133,6 +133,9 @@ async function listRecordings(req, res) {
     }
     if (positiveInt(course_id)) {
       where.module = { courseId: positiveInt(course_id) };
+    }
+    if (positiveInt(module_id)) {
+      where.moduleId = positiveInt(module_id);
     }
     if (status && status.trim() !== "") {
       const upperStatus = status.toUpperCase();
@@ -154,7 +157,8 @@ async function listRecordings(req, res) {
         where,
         skip,
         take: limitNum,
-        orderBy: { uploadedAt: "desc" },
+        // Inside one module, in the order they were given; otherwise newest first
+        orderBy: { uploadedAt: positiveInt(module_id) ? "asc" : "desc" },
         include: RECORDING_INCLUDE,
       }),
       prisma.lectureMaterial.count({ where: all }),
@@ -472,7 +476,67 @@ async function deleteRecording(req, res) {
   }
 }
 
+/**
+ * GET /api/recordings/overview
+ * Every course with its modules (in module order, any status) and how many
+ * recordings each module holds, for the course → module → recordings screens.
+ */
+async function getRecordingOverview(req, res) {
+  try {
+    const [courses, counts] = await Promise.all([
+      prisma.course.findMany({
+        select: {
+          courseId: true,
+          courseName: true,
+          coverImageKey: true,
+          modules: {
+            select: { moduleId: true, moduleName: true, moduleOrder: true, status: true },
+            orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
+          },
+        },
+        orderBy: { courseName: "asc" },
+      }),
+      prisma.lectureMaterial.groupBy({
+        by: ["moduleId", "visibility", "status"],
+        where: { materialType: "VIDEO" },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const byModule = new Map();
+    for (const row of counts) {
+      const entry = byModule.get(row.moduleId) || { total: 0, hidden: 0 };
+      entry.total += row._count._all;
+      if (row.visibility === "HIDDEN" || row.status === "INACTIVE") entry.hidden += row._count._all;
+      byModule.set(row.moduleId, entry);
+    }
+
+    const data = courses.map((course) => {
+      const modules = course.modules.map((m) => ({
+        module_id: m.moduleId,
+        module_name: m.moduleName,
+        module_order: m.moduleOrder,
+        status: m.status,
+        recording_count: byModule.get(m.moduleId)?.total || 0,
+        hidden_count: byModule.get(m.moduleId)?.hidden || 0,
+      }));
+      return {
+        course_id: course.courseId,
+        course_name: course.courseName,
+        cover_image_key: course.coverImageKey,
+        recording_count: modules.reduce((sum, m) => sum + m.recording_count, 0),
+        modules,
+      };
+    });
+
+    return res.json({ success: true, data });
+  } catch (error) {
+    return handleError(res, error, "getRecordingOverview", "Failed to load the recordings overview");
+  }
+}
+
 module.exports = {
+  getRecordingOverview,
   listRecordings,
   getRecordingById,
   createRecording,
