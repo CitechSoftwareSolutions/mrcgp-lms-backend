@@ -56,6 +56,13 @@ enum ModuleStatus {
   INACTIVE
 }
 
+/// What a module holds: it is shown under Materials, Recordings, or both
+enum ModuleContentType {
+  MATERIALS
+  RECORDINGS
+  BOTH
+}
+
 // How a material is delivered. VIDEO is owned by the Recordings module
 // (/api/recordings) and is never produced or returned by /api/materials.
 enum MaterialType {
@@ -497,6 +504,7 @@ model Module {
   moduleOrder      Int          @map("module_order")
   description      String?      @map("description")
   status           ModuleStatus @map("status")
+  contentType      ModuleContentType @default(BOTH) @map("content_type")
   bannerImageUrl   String?      @map("banner_image_url")
   curriculumText   String?      @map("curriculum_text")
   curriculumPdfUrl String?      @map("curriculum_pdf_url")

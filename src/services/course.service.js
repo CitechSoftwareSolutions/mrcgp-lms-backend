@@ -1042,6 +1042,19 @@ module.exports = {
 const storageService = require("./storage.service");
 
 const ALLOWED_MODULE_STATUSES = ["ACTIVE", "INACTIVE"];
+const ALLOWED_MODULE_CONTENT_TYPES = ["MATERIALS", "RECORDINGS", "BOTH"];
+
+/** A module's content type, upper-cased; undefined when not given. */
+function normalizeModuleContentType(contentType) {
+  if (contentType === undefined || contentType === null || contentType === "") return undefined;
+  const upper = String(contentType).toUpperCase();
+  if (!ALLOWED_MODULE_CONTENT_TYPES.includes(upper)) {
+    const error = new Error(`Invalid module type. Allowed values: ${ALLOWED_MODULE_CONTENT_TYPES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return upper;
+}
 const ALLOWED_BANNER_MIMES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 const ALLOWED_CURRICULUM_MIMES = ["application/pdf"];
 
@@ -1093,6 +1106,7 @@ async function createModule(courseId, inputData, bannerFile = null, curriculumFi
   }
 
   const { moduleName, description, status, curriculumText } = inputData;
+  const contentType = normalizeModuleContentType(inputData.contentType);
 
   // Validate moduleName
   if (!moduleName || typeof moduleName !== "string" || moduleName.trim().length === 0) {
@@ -1167,6 +1181,7 @@ async function createModule(courseId, inputData, bannerFile = null, curriculumFi
     moduleOrder,
     description: description ? description.trim() : null,
     status: status ? status.toUpperCase() : "ACTIVE",
+    contentType: contentType || "BOTH",
     bannerImageUrl,
     curriculumText: curriculumText ? curriculumText.trim() : null,
     curriculumPdfUrl,
@@ -1203,6 +1218,24 @@ async function updateModule(courseId, moduleId, inputData, bannerFile = null, cu
     const error = new Error(`Invalid status. Allowed values: ${ALLOWED_MODULE_STATUSES.join(", ")}`);
     error.statusCode = 400;
     throw error;
+  }
+
+  // A module cannot stop holding a kind of content it still has: that
+  // content would disappear from both sections.
+  const contentType = normalizeModuleContentType(inputData.contentType);
+  if (contentType && contentType !== "BOTH") {
+    const content = await courseRepository.countModuleContent(numericModuleId);
+    const blocking = contentType === "MATERIALS" ? content.recordings : content.materials;
+    if (blocking > 0) {
+      const kind = contentType === "MATERIALS" ? "recording" : "material";
+      const error = new Error(
+        `This module still has ${blocking} ${kind}${blocking === 1 ? "" : "s"}. Move or delete ${
+          blocking === 1 ? "it" : "them"
+        } first, or keep the type as Both.`
+      );
+      error.statusCode = 409;
+      throw error;
+    }
   }
 
   // Validate banner file
@@ -1247,6 +1280,7 @@ async function updateModule(courseId, moduleId, inputData, bannerFile = null, cu
     ...(moduleName !== undefined && { moduleName: moduleName.trim() }),
     ...(description !== undefined && { description: description ? description.trim() : null }),
     ...(status !== undefined && { status: status.toUpperCase() }),
+    ...(contentType !== undefined && { contentType }),
     ...(curriculumText !== undefined && { curriculumText: curriculumText ? curriculumText.trim() : null }),
     ...(bannerImageUrl !== undefined && { bannerImageUrl }),
     ...(curriculumPdfUrl !== undefined && { curriculumPdfUrl }),
