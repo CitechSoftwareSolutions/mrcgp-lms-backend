@@ -89,6 +89,24 @@ async function getMaterials(req, res, next) {
  * @param {import("express").Response} res
  * @param {import("express").NextFunction} next
  */
+/**
+ * GET /api/materials/overview
+ * Courses, their modules and each module's material summary, for the admin's
+ * course → module → materials screens.
+ */
+async function getMaterialOverview(req, res) {
+  try {
+    const data = await materialService.getMaterialOverview();
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    console.error("Error loading material overview:", error);
+    return res.status(500).json({ success: false, message: "Internal server error" });
+  }
+}
+
 async function getMaterialById(req, res, next) {
   try {
     const material = await materialService.getMaterialById(req.params.materialId);
@@ -302,6 +320,7 @@ async function createMaterialsBulk(req, res, next) {
 }
 
 module.exports = {
+  getMaterialOverview,
   createMaterial,
   createMaterialsBulk,
   getMaterials,

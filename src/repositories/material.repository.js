@@ -310,6 +310,41 @@ async function getCopyGroupBatches(copyGroupIds) {
 }
 
 /**
+ * Every course with its modules (any status), in the admin's module order.
+ *
+ * @returns {Promise<object[]>}
+ */
+async function getCoursesWithModules() {
+  return await prisma.course.findMany({
+    select: {
+      courseId: true,
+      courseName: true,
+      coverImageKey: true,
+      status: true,
+      modules: {
+        select: { moduleId: true, moduleName: true, moduleOrder: true, status: true },
+        orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
+      },
+    },
+    orderBy: { courseName: "asc" },
+  });
+}
+
+/**
+ * Material counts (recordings excluded) per module, split by what the admin
+ * summary shows: category, hidden or not, downloadable or not.
+ *
+ * @returns {Promise<Array<{ moduleId: number, category: string, visibility: string, status: string, allowDownload: boolean, _count: { _all: number } }>>}
+ */
+async function getModuleMaterialBreakdown() {
+  return await prisma.lectureMaterial.groupBy({
+    by: ["moduleId", "category", "visibility", "status", "allowDownload"],
+    where: { materialType: { not: "VIDEO" } },
+    _count: { _all: true },
+  });
+}
+
+/**
  * Retrieve a single material by ID including dependency counts (LMS-MAT-05)
  * @param {number} materialId
  * @returns {Promise<object|null>}
@@ -380,4 +415,6 @@ module.exports = {
   updateOtherCopies,
   deleteOtherCopies,
   getCopyGroupBatches,
+  getCoursesWithModules,
+  getModuleMaterialBreakdown,
 };

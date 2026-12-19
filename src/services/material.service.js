@@ -959,6 +959,57 @@ async function getMaterials(queryParams = {}) {
 }
 
 /**
+ * The admin's way into materials: every course, its modules, and a summary of
+ * each module's materials (by category, hidden, download blocked). Recordings
+ * are left out; they live in the Recordings module.
+ *
+ * @returns {Promise<object[]>}
+ */
+async function getMaterialOverview() {
+  const [courses, rows] = await Promise.all([
+    materialRepository.getCoursesWithModules(),
+    materialRepository.getModuleMaterialBreakdown(),
+  ]);
+
+  const emptySummary = () => ({
+    total: 0,
+    hidden: 0,
+    noDownload: 0,
+    byCategory: Object.fromEntries(ALLOWED_CATEGORIES.map((c) => [c, 0])),
+  });
+
+  const byModule = new Map();
+  rows.forEach((row) => {
+    if (!byModule.has(row.moduleId)) byModule.set(row.moduleId, emptySummary());
+    const summary = byModule.get(row.moduleId);
+    const count = row._count._all;
+    summary.total += count;
+    summary.byCategory[row.category] = (summary.byCategory[row.category] || 0) + count;
+    // Hiding a material in the admin sets both fields; either one hides it.
+    if (row.visibility === "HIDDEN" || row.status === "INACTIVE") summary.hidden += count;
+    if (!row.allowDownload) summary.noDownload += count;
+  });
+
+  return courses.map((course) => {
+    const modules = course.modules.map((m) => ({
+      moduleId: m.moduleId,
+      moduleName: m.moduleName,
+      moduleOrder: m.moduleOrder,
+      status: m.status,
+      summary: byModule.get(m.moduleId) || emptySummary(),
+    }));
+    return {
+      courseId: course.courseId,
+      courseName: course.courseName,
+      coverImageKey: course.coverImageKey ?? null,
+      status: course.status,
+      materialCount: modules.reduce((sum, m) => sum + m.summary.total, 0),
+      modules,
+    };
+  });
+}
+
+/**
  * Fetch a material by ID, refusing IDs that belong to the Recordings module.
  * @param {string|number} materialIdParam
  * @returns {Promise<object>}
@@ -1516,6 +1567,7 @@ async function createMaterialsBulk(inputData, files = [], uploaderId) {
 }
 
 module.exports = {
+  getMaterialOverview,
   createMaterial,
   createMaterialsBulk,
   getMaterials,
