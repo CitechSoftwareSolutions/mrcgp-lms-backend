@@ -1140,6 +1140,7 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     fileUrl,
     textContent,
     allowDownload,
+    showWatermark,
     durationSecs,
     pageCount,
     version,
@@ -1222,6 +1223,11 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
   // 7. allowDownload
   if (!isBlank(allowDownload)) {
     dataToUpdate.allowDownload = normalizeBoolean(allowDownload, "allowDownload");
+  }
+
+  // 7b. showWatermark (the LMS viewer's name-and-email overlay)
+  if (!isBlank(showWatermark)) {
+    dataToUpdate.showWatermark = normalizeBoolean(showWatermark, "showWatermark");
   }
 
   // 8. Numeric fields

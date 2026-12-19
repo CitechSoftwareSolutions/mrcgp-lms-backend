@@ -534,6 +534,8 @@ model LectureMaterial {
   // lives in R2 at fileUrl; this column keeps the source so it stays editable.
   textContent   String?            @map("text_content")
   allowDownload Boolean            @default(true) @map("allow_download")
+  /// Draw the student's name and email over the material in the LMS viewer
+  showWatermark Boolean            @default(true) @map("show_watermark")
   vimeoVideoId  String?            @map("vimeo_video_id")
   thumbnailUrl  String?            @map("thumbnail_url")
   durationSecs  Int?               @map("duration_secs")
