@@ -27,15 +27,13 @@ function respondWithError(error, res, context) {
  */
 async function listMaterials(req, res) {
   try {
-    const { materials, courses, weeks, pagination } =
-      await studentMaterialService.listMaterials(req);
+    const { materials, courses, pagination } = await studentMaterialService.listMaterials(req);
 
     return res.status(200).json({
       success: true,
       message: "Materials retrieved successfully",
       data: materials,
       courses,
-      weeks,
       pagination,
     });
   } catch (error) {

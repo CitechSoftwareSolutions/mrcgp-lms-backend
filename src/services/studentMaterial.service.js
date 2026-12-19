@@ -155,7 +155,7 @@ async function listMaterials(req) {
   }
   const studentId = student.studentId;
 
-  const { page, limit, search, courseId, moduleId, batchId, weekNumber, category, materialType } =
+  const { page, limit, search, courseId, moduleId, batchId, category, materialType } =
     req.query || {};
 
   let normalizedPage = 1;
@@ -176,7 +176,6 @@ async function listMaterials(req) {
     return {
       materials: [],
       courses: [],
-      weeks: [],
       pagination: { page: normalizedPage, limit: normalizedLimit, total: 0, totalPages: 0 },
     };
   }
@@ -228,31 +227,12 @@ async function listMaterials(req) {
     where.materialType = upper;
   }
 
-  // The week rail must show every week of the selected course, including the
-  // ones the current week filter excludes, so it is counted before the week is
-  // applied to the material query.
-  const whereBeforeWeek = { ...where };
-
-  if (!isBlank(weekNumber)) {
-    // "none" is how the UI asks for the materials that carry no week.
-    if (String(weekNumber).toLowerCase() === "none") {
-      where.weekNumber = null;
-    } else {
-      where.weekNumber = toPositiveInt(weekNumber, "weekNumber");
-    }
-  }
-
   const { total, materials } = await studentMaterialRepository.getStudentMaterials({
     where,
     skip: (normalizedPage - 1) * normalizedLimit,
     take: normalizedLimit,
-    // Week by week, and within a week oldest first: a student reads a course
-    // forwards, not newest-upload first.
-    orderBy: [
-      { weekNumber: { sort: "asc", nulls: "last" } },
-      { uploadedAt: "asc" },
-      { materialId: "asc" },
-    ],
+    // Oldest first: a student reads a module forwards, not newest-upload first.
+    orderBy: [{ uploadedAt: "asc" }, { materialId: "asc" }],
   });
 
   const progressMap = await studentMaterialRepository.getProgressMap(
@@ -275,7 +255,14 @@ async function listMaterials(req) {
   // course-wide material the student can reach, not through the current course
   // filter: the picker has to stay complete while one course is open.
   const allCoursesWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
-  const courseCounts = await studentMaterialRepository.getCourseMaterialCounts(allCoursesWhere);
+  const courseIds = [...new Set(batches.map((b) => b.course.courseId))];
+  const [courseCounts, moduleCounts, modules] = await Promise.all([
+    studentMaterialRepository.getCourseMaterialCounts(allCoursesWhere),
+    // Per-module counts use the same complete scope, so a module card's number
+    // does not change with whichever module is open.
+    studentMaterialRepository.getModuleMaterialCounts(allCoursesWhere),
+    studentMaterialRepository.getCourseModules(courseIds),
+  ]);
 
   const courseMap = new Map();
   batches.forEach((b) => {
@@ -287,21 +274,26 @@ async function listMaterials(req) {
         coverImageKey: b.course.coverImageKey ?? null,
         materialCount: courseCounts.get(b.course.courseId) || 0,
         batches: [],
+        // In the admin's order; empty modules are kept so the student sees
+        // "No materials yet" rather than a module silently missing.
+        modules: modules
+          .filter((m) => m.courseId === b.course.courseId)
+          .map((m) => ({
+            moduleId: m.moduleId,
+            moduleName: m.moduleName,
+            moduleOrder: m.moduleOrder,
+            description: m.description ?? null,
+            materialCount: moduleCounts.get(m.moduleId) || 0,
+          })),
       });
     }
     const entry = courseMap.get(b.course.courseId);
     entry.batches.push({ batchId: b.batchId, batchName: b.batchName });
   });
 
-  // The weeks that actually hold something, for the course currently in view.
-  // Without a course selected this spans them all, which is what the "all
-  // courses" view wants.
-  const weeks = await studentMaterialRepository.getWeekSummary(whereBeforeWeek);
-
   return {
     materials: formatted,
     courses: Array.from(courseMap.values()),
-    weeks,
     pagination: {
       page: normalizedPage,
       limit: normalizedLimit,
