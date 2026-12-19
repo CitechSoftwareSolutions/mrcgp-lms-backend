@@ -493,6 +493,17 @@ async function run() {
     assert.strictEqual(others.data.allowDownload, false);
   });
 
+  await test("23b. Switching the watermark off is saved, on every copy", async () => {
+    let saved = null;
+    let others = null;
+    materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "PDF", category: "GUIDELINE", batchId: 10, moduleId: 5, copyGroupId: "g1" });
+    materialRepository.updateMaterial = async (id, data) => ((saved = data), { materialId: id, ...data });
+    materialRepository.updateOtherCopies = async (group, excludeId, data) => ((others = data), 1);
+    await materialService.updateMaterial(7, { showWatermark: "false" });
+    assert.strictEqual(saved.showWatermark, false);
+    assert.strictEqual(others.showWatermark, false);
+  });
+
   await test("24. A single material does not touch other rows", async () => {
     let touched = false;
     materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "LINK", category: "GUIDELINE", batchId: 10, moduleId: 5, copyGroupId: null });

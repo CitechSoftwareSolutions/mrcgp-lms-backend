@@ -722,6 +722,19 @@ async function run() {
     assert.strictEqual(error.statusCode, 404);
   });
 
+  await test("49. The watermark is on unless the admin switched it off", async () => {
+    const material = MATERIALS.find((m) => m.materialId === 1);
+    let { materials } = await studentMaterialService.listMaterials(STUDENT_REQ());
+    assert.strictEqual(materials.find((m) => m.materialId === 1).showWatermark, true);
+    material.showWatermark = false;
+    try {
+      ({ materials } = await studentMaterialService.listMaterials(STUDENT_REQ()));
+      assert.strictEqual(materials.find((m) => m.materialId === 1).showWatermark, false);
+    } finally {
+      delete material.showWatermark;
+    }
+  });
+
   restoreStubs();
 
   console.log("\n" + "=".repeat(80));
