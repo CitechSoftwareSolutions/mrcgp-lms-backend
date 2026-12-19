@@ -115,6 +115,8 @@ function formatMaterial(material, progress, isPaymentLocked) {
     uploadedAt: material.uploadedAt,
     deadlineAt: material.deadlineAt,
     allowDownload: canDownload,
+    // Whether the LMS viewer draws the student's name and email over it
+    showWatermark: material.showWatermark !== false,
     // TEXT materials carry their body inline so the student can read them
     // without a download. The body IS the material, so it is withheld while
     // the account is locked.
