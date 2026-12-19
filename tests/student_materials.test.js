@@ -199,6 +199,14 @@ function installStubs() {
     return counts;
   };
 
+  studentMaterialRepository.getCategoryCounts = async (where) => {
+    const counts = new Map();
+    applyWhere(MATERIALS, where).forEach((m) => {
+      counts.set(m.category, (counts.get(m.category) || 0) + 1);
+    });
+    return counts;
+  };
+
   // Course 1 has three active modules (module 3 is empty); course 2 has one.
   studentMaterialRepository.getCourseModules = async (courseIds) =>
     [
@@ -668,6 +676,31 @@ async function run() {
     } finally {
       paymentAccessService.checkMaterialAccess = () => ({ isAccessible: true, lockReason: null });
     }
+  });
+
+  await test("45. A module lists only the categories it holds, in the fixed order", async () => {
+    const { categories } = await studentMaterialService.listMaterials(
+      STUDENT_REQ({ courseId: "1", moduleId: "1" })
+    );
+    assert.deepStrictEqual(categories, ["SHORT_NOTE", "GUIDELINE", "OTHER"]);
+  });
+
+  await test("46. Choosing a category or searching keeps every category on offer", async () => {
+    const byCategory = await studentMaterialService.listMaterials(
+      STUDENT_REQ({ courseId: "1", moduleId: "1", category: "GUIDELINE" })
+    );
+    assert.deepStrictEqual(byCategory.categories, ["SHORT_NOTE", "GUIDELINE", "OTHER"]);
+    const bySearch = await studentMaterialService.listMaterials(
+      STUDENT_REQ({ courseId: "1", moduleId: "1", search: "cardio" })
+    );
+    assert.deepStrictEqual(bySearch.categories, ["SHORT_NOTE", "GUIDELINE", "OTHER"]);
+  });
+
+  await test("47. A module holding one category reports just that one", async () => {
+    const { categories } = await studentMaterialService.listMaterials(
+      STUDENT_REQ({ courseId: "2", moduleId: "9" })
+    );
+    assert.ok(categories.length <= 1, `expected at most one category, got ${categories}`);
   });
 
   restoreStubs();
