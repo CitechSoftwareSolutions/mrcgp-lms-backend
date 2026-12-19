@@ -323,6 +323,7 @@ async function getStudentRecordingById(req, res) {
           thumbnail_url: material.thumbnailUrl,
           duration_secs: material.durationSecs || 0,
           module_id: material.moduleId,
+          course_id: material.module?.courseId ?? null,
           module_name: material.module?.moduleName || "",
           course_name: material.module?.course?.courseName || "",
           watched_secs: prog ? prog.watchedSecs || 0 : 0,
