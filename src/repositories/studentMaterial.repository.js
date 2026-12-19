@@ -286,7 +286,8 @@ async function getCourseModules(courseIds) {
   if (courseIds.length === 0) return [];
 
   return await prisma.module.findMany({
-    where: { courseId: { in: courseIds }, status: "ACTIVE" },
+    // Only modules that hold materials
+    where: { courseId: { in: courseIds }, status: "ACTIVE", contentType: { in: ["MATERIALS", "BOTH"] } },
     select: {
       moduleId: true,
       courseId: true,

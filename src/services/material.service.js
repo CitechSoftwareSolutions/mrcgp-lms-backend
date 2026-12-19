@@ -85,6 +85,13 @@ const MAX_TARGET_BATCHES = 50;
  * @param {number} [statusCode]
  * @returns {Error}
  */
+/** A Recordings-only module holds no materials. */
+function assertModuleTakesMaterials(moduleRecord) {
+  if (moduleRecord.contentType === "RECORDINGS") {
+    throw httpError("This module is for recordings only. Choose a Materials module, or change its type to Both.");
+  }
+}
+
 function httpError(message, statusCode = 400) {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -552,6 +559,7 @@ async function createMaterial(inputData, file, uploaderId) {
   if (!moduleRecord) {
     throw httpError("Module not found", 404);
   }
+  assertModuleTakesMaterials(moduleRecord);
 
   if (batchRecords.some((b) => !b)) {
     throw httpError("Batch not found", 404);
@@ -1317,6 +1325,7 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     if (!moduleRecord) {
       throw httpError("Module not found", 404);
     }
+    assertModuleTakesMaterials(moduleRecord);
     resolvedModuleRecord = moduleRecord;
 
     if (effectiveBatchId !== null) {

@@ -16,6 +16,7 @@ async function getModuleById(moduleId) {
       courseId: true,
       moduleName: true,
       status: true,
+      contentType: true,
     },
   });
 }
@@ -322,6 +323,8 @@ async function getCoursesWithModules() {
       coverImageKey: true,
       status: true,
       modules: {
+        // Only modules that hold materials
+        where: { contentType: { in: ["MATERIALS", "BOTH"] } },
         select: { moduleId: true, moduleName: true, moduleOrder: true, status: true },
         orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
       },
