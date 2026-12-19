@@ -1425,13 +1425,8 @@ async function deleteMaterial(materialIdParam) {
     throw httpError(VIDEO_DISALLOWED_MESSAGE);
   }
 
-  // 3. Relational integrity check: check materialProgress dependencies
-  if (materialWithCounts._count && materialWithCounts._count.materialProgress > 0) {
-    throw httpError(
-      `Cannot delete material: dependent student progress records exist (${materialWithCounts._count.materialProgress} record(s)). Please remove or archive them first.`,
-      409
-    );
-  }
+  // 3. Students' "opened" records go with the material (the database cascades
+  //    them), so a material that has been read can still be deleted.
 
   // 4. Determine if an R2 object should be deleted after DB delete
   let r2KeyToDelete = null;
