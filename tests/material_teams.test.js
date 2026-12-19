@@ -567,6 +567,31 @@ async function run() {
     assert.strictEqual(result.moduleId, 5);
   });
 
+  await test("28b. A Recordings-only module takes no materials", async () => {
+    stubCreateRepo();
+    const original = materialRepository.getModuleById;
+    materialRepository.getModuleById = async (id) =>
+      id === 5 ? { moduleId: 5, courseId: 1, contentType: "RECORDINGS" } : null;
+    try {
+      await assert.rejects(
+        () => materialService.createMaterial({ ...LINK_MATERIAL, batchId: 10 }, null, 1),
+        /recordings only/
+      );
+    } finally {
+      materialRepository.getModuleById = original;
+    }
+  });
+
+  await test("28c. A module cannot switch away from content it still holds", async () => {
+    courseRepository.countModuleContent = async () => ({ materials: 3, recordings: 0 });
+    courseRepository.updateModule = async () => ({ moduleId: 5 });
+    await assert.rejects(() => courseService.updateModule(1, 5, { contentType: "recordings" }), /still has 3 materials/);
+    // Materials, or Both, keep what it holds
+    assert.strictEqual((await courseService.updateModule(1, 5, { contentType: "MATERIALS" })).moduleId, 5);
+    assert.strictEqual((await courseService.updateModule(1, 5, { contentType: "BOTH" })).moduleId, 5);
+    await assert.rejects(() => courseService.updateModule(1, 5, { contentType: "VIDEOS" }), /Invalid module type/);
+  });
+
   await test("29. The overview lists courses, modules in order, and each module's summary", async () => {
     materialRepository.getCoursesWithModules = async () => [
       {
