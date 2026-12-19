@@ -89,6 +89,19 @@ async function downloadMaterial(req, res) {
 }
 
 /**
+ * GET /api/students/materials/:materialId/view
+ * A short-lived inline URL for reading a PDF or image in the LMS viewer.
+ */
+async function viewMaterial(req, res) {
+  try {
+    const data = await studentMaterialService.getViewUrl(req);
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return respondWithError(error, res, "viewing student material");
+  }
+}
+
+/**
  * POST /api/students/materials/:materialId/opened
  * Records that the student opened the material.
  */
@@ -109,5 +122,6 @@ module.exports = {
   listMaterials,
   getMaterial,
   downloadMaterial,
+  viewMaterial,
   markOpened,
 };

@@ -21,6 +21,9 @@ const ALLOWED_CATEGORIES = [
   "OTHER",
 ];
 
+/** Formats the LMS viewer can show on screen. Word documents cannot be. */
+const VIEWABLE_TYPES = ["PDF", "IMAGE"];
+
 function httpError(message, statusCode = 400) {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -92,6 +95,9 @@ function formatMaterial(material, progress, isPaymentLocked) {
   // The single gate: nothing a student could read, open or fetch passes this
   // when a payment is outstanding.
   const canReachContent = !isPaymentLocked;
+  // PDFs and images can be read on screen in the LMS viewer whether or not
+  // downloading is allowed; that setting only controls saving a copy.
+  const canView = canReachContent && VIEWABLE_TYPES.includes(material.materialType);
 
   return {
     materialId: material.materialId,
@@ -120,6 +126,7 @@ function formatMaterial(material, progress, isPaymentLocked) {
       material.materialType === "LINK" || !canDownload
         ? null
         : `/api/students/materials/${material.materialId}/download`,
+    viewPath: canView ? `/api/students/materials/${material.materialId}/view` : null,
     isPaymentLocked,
     module: material.module
       ? {
@@ -399,6 +406,68 @@ async function getDownloadUrl(req) {
 }
 
 /**
+ * A short-lived URL for reading a PDF or image on screen in the LMS viewer.
+ *
+ * Every rule of getDownloadUrl applies (enrollment, visibility, deadline,
+ * payment) except allowDownload: that setting decides whether a student may
+ * keep a copy, not whether they may read the material. The URL is served
+ * inline, so the browser displays it rather than saving it.
+ *
+ * @param {object} req
+ * @returns {Promise<{ url: string, materialType: string, mimeType: string|null, fileName: string|null }>}
+ */
+async function getViewUrl(req) {
+  const student = await resolveStudentFromReq(req);
+  if (!student) {
+    throw httpError("A student account is required to view materials", 403);
+  }
+  const studentId = student.studentId;
+  const materialId = toPositiveInt(req.params.materialId, "material ID");
+
+  const enrollments = await studentMaterialRepository.accessibleEnrollments(studentId);
+  const visibleWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
+
+  const material = await studentMaterialRepository.getStudentMaterialById(materialId, visibleWhere);
+  if (!material) {
+    throw httpError("Material not found", 404);
+  }
+
+  if (!VIEWABLE_TYPES.includes(material.materialType)) {
+    throw httpError("This material cannot be viewed on screen", 400);
+  }
+
+  const accessEval = await paymentAccessService.evaluateStudentAccess(studentId);
+  const access = paymentAccessService.checkMaterialAccess(material, accessEval);
+  if (!access.isAccessible) {
+    throw httpError(
+      "This material is locked because an installment payment is pending. Please settle your installment to unlock.",
+      403
+    );
+  }
+
+  if (!material.fileUrl) {
+    throw httpError("Material does not have an associated file", 404);
+  }
+
+  const key = storageService.extractKeyFromUrl(material.fileUrl);
+  const url = key
+    ? await storageService.getSignedDownloadUrl({
+        key,
+        downloadFileName: material.fileName || undefined,
+        inline: true,
+      })
+    : // Legacy row that this application does not manage
+      material.fileUrl;
+
+  return {
+    url,
+    materialType: material.materialType,
+    mimeType: material.mimeType ?? null,
+    fileName: material.fileName ?? null,
+  };
+}
+
+/**
  * Record that a student opened a material.
  *
  * Deliberately separate from recording progress: this only marks that the
@@ -453,6 +522,8 @@ module.exports = {
   listMaterials,
   getMaterial,
   getDownloadUrl,
+  getViewUrl,
   markOpened,
   ALLOWED_CATEGORIES,
+  VIEWABLE_TYPES,
 };
