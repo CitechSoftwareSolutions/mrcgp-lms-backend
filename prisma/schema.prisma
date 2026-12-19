@@ -546,6 +546,9 @@ model LectureMaterial {
   status        MaterialStatus     @default(ACTIVE) @map("status")
   /// Teams in the batch (or course, when batchId is null) who may see this material. Empty means everyone.
   audienceTeams StudentTeam[]      @default([]) @map("audience_teams")
+  /// Shared by the copies one upload made for several batches, so an edit,
+  /// toggle or delete reaches every copy. Null for a single material.
+  copyGroupId   String?            @map("copy_group_id")
 
   module           Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
   batch            Batch?             @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
@@ -556,6 +559,7 @@ model LectureMaterial {
   @@index([moduleId, materialType])
   @@index([category])
   @@index([batchId, weekNumber])
+  @@index([copyGroupId])
   @@map("lecture_materials")
 }
 

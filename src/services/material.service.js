@@ -935,6 +935,18 @@ async function getMaterials(queryParams = {}) {
 
   const totalPages = Math.ceil(total / normalizedLimit) || 0;
 
+  // A material uploaded for several batches is listed once per batch; each row
+  // names all of them, so the admin can see that a change reaches every copy.
+  const grouped = materials.filter((m) => m.copyGroupId);
+  if (grouped.length > 0) {
+    const batchesByGroup = await materialRepository.getCopyGroupBatches(
+      grouped.map((m) => m.copyGroupId)
+    );
+    grouped.forEach((m) => {
+      m.copyBatches = batchesByGroup.get(m.copyGroupId) || [];
+    });
+  }
+
   return {
     materials,
     pagination: {
@@ -1372,6 +1384,14 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
 
   try {
     const updatedRecord = await materialRepository.updateMaterial(numericMaterialId, dataToUpdate);
+    // The other batches' copies of this upload get the same change.
+    if (existingMaterial.copyGroupId) {
+      await materialRepository.updateOtherCopies(
+        existingMaterial.copyGroupId,
+        numericMaterialId,
+        dataToUpdate
+      );
+    }
 
     // The previous R2 object is only removed once the row that referenced it is
     // gone, so a failed update can never leave a row pointing at a deleted file.
@@ -1434,7 +1454,10 @@ async function deleteMaterial(materialIdParam) {
     r2KeyToDelete = storageService.extractKeyFromUrl(materialWithCounts.fileUrl);
   }
 
-  // 5. Delete database record
+  // 5. Delete database record, and the other batches' copies of the upload
+  if (materialWithCounts.copyGroupId) {
+    await materialRepository.deleteOtherCopies(materialWithCounts.copyGroupId, numericMaterialId);
+  }
   const deletedMaterial = await materialRepository.deleteMaterial(numericMaterialId);
 
   // 6. Delete managed R2 storage object only after successful database deletion,
