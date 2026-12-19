@@ -71,10 +71,10 @@ async function expectStatus(promiseOrFn, statusCode, messagePart) {
  */
 function passesTeamRule(where, material) {
   const audience = material.audienceTeams || [];
-  if (!where.batchId.in.includes(material.batchId)) return false;
   return where.AND.every((clause) =>
     clause.OR.some((scope) => {
       if (scope.batchId !== material.batchId) return false;
+      if (scope.module && scope.module.courseId !== material.courseId) return false;
       if (scope.audienceTeams?.isEmpty) return audience.length === 0;
       return scope.OR.some((alt) =>
         alt.audienceTeams.isEmpty ? audience.length === 0 : audience.includes(alt.audienceTeams.has)
@@ -260,10 +260,39 @@ async function run() {
     );
   });
 
-  await test("12. A missing batch or an empty batch list is rejected", async () => {
-    stubCreateRepo();
+  await test("12. A missing batch is rejected while an empty batch list or omitted batch creates a course-wide material", async () => {
+    const calls = stubCreateRepo();
     await expectStatus(materialService.createMaterial({ ...LINK_MATERIAL, batchIds: [10, 99] }, null, 1), 404);
-    await expectStatus(materialService.createMaterial({ ...LINK_MATERIAL, batchIds: "[]" }, null, 1), 400, "at least one batch");
+
+    // Empty batchIds -> course-level (batchId: null)
+    const createdEmpty = await materialService.createMaterial({ ...LINK_MATERIAL, batchIds: "[]" }, null, 1);
+    assert.strictEqual(calls.single.batchId, null);
+    assert.strictEqual(createdEmpty.batchId, null);
+
+    // Neither batchId nor batchIds -> course-level (batchId: null)
+    calls.single = null;
+    const createdNoBatch = await materialService.createMaterial({ ...LINK_MATERIAL, weekNumber: 2 }, null, 1);
+    assert.strictEqual(calls.single.batchId, null);
+    assert.strictEqual(calls.single.weekNumber, 2);
+    assert.strictEqual(createdNoBatch.batchId, null);
+  });
+
+  await test("12b. A new student in any batch of a course sees previously uploaded course-wide materials (with team rules)", async () => {
+    const courseMaterials = [
+      { id: "course1-everyone", batchId: null, courseId: 1, audienceTeams: [] },
+      { id: "course1-online-group", batchId: null, courseId: 1, audienceTeams: ["ONLINE_GROUP"] },
+      { id: "course1-physical-only", batchId: null, courseId: 1, audienceTeams: ["PHYSICAL_GROUP"] },
+      { id: "course2-everyone", batchId: null, courseId: 2, audienceTeams: [] },
+      { id: "batch-old", batchId: 10, courseId: 1, audienceTeams: [] },
+      { id: "batch-new", batchId: 99, courseId: 1, audienceTeams: [] },
+    ];
+    // Brand-new student enrolled in a newly created batch 99 of course 1
+    const where = studentMaterialRepository.studentVisibleWhere(
+      [{ batchId: 99, courseId: 1, team: "ONLINE_GROUP" }],
+      new Date()
+    );
+    const seen = courseMaterials.filter((m) => passesTeamRule(where, m)).map((m) => m.id);
+    assert.deepStrictEqual(seen, ["course1-everyone", "course1-online-group", "batch-new"]);
   });
 
   await test("13. A file is uploaded once for a course-wide upload, and removed if saving fails", async () => {
@@ -322,6 +351,20 @@ async function run() {
     assert.deepStrictEqual(updated.audienceTeams, ["ONLINE_INDIVIDUAL"]);
     await materialService.updateMaterial(7, { audienceTeams: "[]" });
     assert.deepStrictEqual(updated.audienceTeams, []);
+  });
+
+  await test("15b. A course-wide material (batchId: null) can be updated without requiring a batch", async () => {
+    let updated = null;
+    materialRepository.getModuleById = async (id) => (id === 5 ? { moduleId: 5, courseId: 1 } : null);
+    materialRepository.getCourseById = async () => ({ courseId: 1, durationWeeks: 12 });
+    materialRepository.getMaterialById = async () => ({ materialId: 8, materialType: "LINK", category: "GUIDELINE", batchId: null, moduleId: 5 });
+    materialRepository.updateMaterial = async (id, data) => {
+      updated = data;
+      return { materialId: id, ...data };
+    };
+    await materialService.updateMaterial(8, { weekNumber: 4, visibility: "HIDDEN" });
+    assert.strictEqual(updated.weekNumber, 4);
+    assert.strictEqual(updated.visibility, "HIDDEN");
   });
 
   function stubDelete(othersUsingFile) {
