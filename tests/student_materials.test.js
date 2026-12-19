@@ -48,6 +48,8 @@ const MATERIALS = [
   { materialId: 92, title: "Archived Notes", materialType: "PDF", category: "OTHER", batchId: 10, moduleId: 1, courseId: 1, status: "INACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/archived.pdf", fileName: "archived.pdf", uploadedAt: new Date("2026-01-07") },
   { materialId: 93, title: "Expired Notes", materialType: "PDF", category: "OTHER", batchId: 10, moduleId: 1, courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: new Date("2020-01-01"), allowDownload: true, fileUrl: "https://cdn.test/materials/expired.pdf", fileName: "expired.pdf", uploadedAt: new Date("2026-01-08") },
   // A recording: must never appear in the materials feature
+  // In a module the admin switched off: hidden from students everywhere
+  { materialId: 95, title: "Inactive Module Notes", materialType: "PDF", category: "SHORT_NOTE", batchId: 10, moduleId: 4, moduleStatus: "INACTIVE", courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/inactive.pdf", fileName: "inactive.pdf", uploadedAt: new Date("2026-01-10") },
   { materialId: 94, title: "Lecture Recording", materialType: "VIDEO", category: "LECTURE_MATERIAL", batchId: 10, moduleId: 1, courseId: 1, status: "ACTIVE", visibility: "VISIBLE", deadlineAt: null, allowDownload: true, fileUrl: "https://cdn.test/materials/lecture.mp4", fileName: "lecture.mp4", uploadedAt: new Date("2026-01-09") },
 ];
 
@@ -82,6 +84,7 @@ function applyWhere(rows, where) {
       for (const clause of where.AND) {
         if (clause.batchId?.in && !clause.batchId.in.includes(m.batchId)) return false;
         if (typeof clause.batchId === "number" && clause.batchId !== m.batchId) return false;
+        if (clause.module?.status && (m.moduleStatus || "ACTIVE") !== clause.module.status) return false;
         if (!clause.OR) continue;
         const ok = clause.OR.some((scope) => {
           if (scope.batchId !== m.batchId) return false;
@@ -701,6 +704,22 @@ async function run() {
       STUDENT_REQ({ courseId: "2", moduleId: "9" })
     );
     assert.ok(categories.length <= 1, `expected at most one category, got ${categories}`);
+  });
+
+  await test("48. A switched-off module's materials are hidden from lists, counts and links", async () => {
+    const { materials, courses } = await studentMaterialService.listMaterials(STUDENT_REQ());
+    assert.ok(!materials.some((m) => m.materialId === 95), "listed a material of an inactive module");
+    const course = courses.find((c) => c.courseId === 1);
+    assert.ok(!course.modules.some((m) => m.moduleId === 4), "listed the inactive module");
+    const counted = await studentMaterialRepository.getCourseMaterialCounts(
+      studentMaterialRepository.studentVisibleWhere(STUDENT_ENROLLMENTS, new Date())
+    );
+    assert.strictEqual(course.materialCount, counted.get(1));
+    const error = await expectRejection(
+      () => studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 95 })),
+      "Material not found"
+    );
+    assert.strictEqual(error.statusCode, 404);
   });
 
   restoreStubs();

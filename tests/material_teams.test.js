@@ -25,17 +25,22 @@ const studentMaterialRepository = require("../src/repositories/studentMaterial.r
 const materialRepository = require("../src/repositories/material.repository");
 const storageService = require("../src/services/storage.service");
 const materialService = require("../src/services/material.service");
+const materialController = require("../src/controllers/material.controller");
+const courseRepository = require("../src/repositories/course.repository");
+const courseService = require("../src/services/course.service");
 const studentService = require("../src/services/student.service");
 const { validateUpdateEnrollment, validateBatchAssignment } = require("../src/validators/student.validator");
 
 const originals = {
   material: { ...materialRepository },
   storage: { ...storageService },
+  course: { ...courseRepository },
 };
 
 function restoreStubs() {
   Object.assign(materialRepository, originals.material);
   Object.assign(storageService, originals.storage);
+  Object.assign(courseRepository, originals.course);
 }
 
 let passed = 0;
@@ -67,11 +72,13 @@ async function expectStatus(promiseOrFn, statusCode, messagePart) {
 
 /**
  * Evaluate the team part of studentVisibleWhere against one material, the way
- * Postgres would: every AND clause must hold, and each is an OR of batch scopes.
+ * Postgres would: every AND clause must hold. The batch scopes are an OR; the
+ * active-module rule has no team part and is assumed to hold here.
  */
 function passesTeamRule(where, material) {
   const audience = material.audienceTeams || [];
   return where.AND.every((clause) =>
+    !clause.OR ||
     clause.OR.some((scope) => {
       if (scope.batchId !== material.batchId) return false;
       if (scope.module && scope.module.courseId !== material.courseId) return false;
@@ -210,7 +217,10 @@ async function run() {
   await test("7. Filters that replace batchId or OR cannot remove the team rule", async () => {
     const where = studentMaterialRepository.studentVisibleWhere([{ batchId: 10, team: "ONLINE_GROUP" }], new Date());
     where.batchId = 10; // what the batch filter in listMaterials does
-    assert.ok(Array.isArray(where.AND) && where.AND.length === 1, "team rule lives under AND");
+    assert.ok(
+      Array.isArray(where.AND) && where.AND.some((clause) => Array.isArray(clause.OR)),
+      "team rule lives under AND"
+    );
     assert.ok(Array.isArray(where.OR), "deadline rule still present");
   });
 
@@ -445,6 +455,106 @@ async function run() {
   });
 
   restoreStubs();
+
+  // -------------------------------------------------------------------------
+  // Copies of one upload, deleting, opening, modules
+  // -------------------------------------------------------------------------
+  await test("22. A multi-batch upload gives its copies one shared group", async () => {
+    const created = [];
+    const prismaStub = {
+      lectureMaterial: { create: ({ data }) => (created.push(data), data) },
+      $transaction: async (ops) => ops,
+    };
+    const dbPath = require.resolve("../src/config/db");
+    const saved = require.cache[dbPath].exports;
+    Object.assign(require.cache[dbPath].exports, prismaStub);
+    try {
+      await originals.material.createMaterialsForBatches({ title: "Notes" }, [10, 11]);
+    } finally {
+      Object.keys(prismaStub).forEach((key) => delete saved[key]);
+    }
+    assert.strictEqual(created.length, 2);
+    assert.ok(created[0].copyGroupId, "copies carry a group");
+    assert.strictEqual(created[0].copyGroupId, created[1].copyGroupId);
+  });
+
+  await test("23. Editing one copy changes every copy, batch excepted", async () => {
+    let others = null;
+    materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "LINK", category: "GUIDELINE", batchId: 10, moduleId: 5, copyGroupId: "g1" });
+    materialRepository.updateMaterial = async (id, data) => ({ materialId: id, ...data });
+    materialRepository.updateOtherCopies = async (group, excludeId, data) => {
+      others = { group, excludeId, data };
+      return 1;
+    };
+    await materialService.updateMaterial(7, { title: "Renamed", allowDownload: "false" });
+    assert.deepStrictEqual(others.group, "g1");
+    assert.strictEqual(others.excludeId, 7);
+    assert.strictEqual(others.data.title, "Renamed");
+    assert.strictEqual(others.data.allowDownload, false);
+  });
+
+  await test("24. A single material does not touch other rows", async () => {
+    let touched = false;
+    materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "LINK", category: "GUIDELINE", batchId: 10, moduleId: 5, copyGroupId: null });
+    materialRepository.updateMaterial = async (id, data) => ({ materialId: id, ...data });
+    materialRepository.updateOtherCopies = async () => ((touched = true), 0);
+    await materialService.updateMaterial(7, { title: "Renamed" });
+    assert.strictEqual(touched, false);
+  });
+
+  await test("25. A material students have opened can be deleted, with every copy", async () => {
+    let deletedOthers = null;
+    let deletedFiles = [];
+    materialRepository.getMaterialWithDependencyCounts = async () => ({
+      materialId: 7, materialType: "PDF", fileUrl: "https://acc.r2.cloudflarestorage.com/materials/a.pdf",
+      copyGroupId: "g1", _count: { materialProgress: 4 },
+    });
+    materialRepository.deleteOtherCopies = async (group, excludeId) => ((deletedOthers = { group, excludeId }), 2);
+    materialRepository.deleteMaterial = async (id) => ({ materialId: id });
+    materialRepository.countOtherMaterialsUsingFile = async () => 0;
+    storageService.extractKeyFromUrl = () => "materials/a.pdf";
+    storageService.deleteFile = async (key) => deletedFiles.push(key);
+    const result = await materialService.deleteMaterial(7);
+    assert.strictEqual(result.materialId, 7);
+    assert.deepStrictEqual(deletedOthers, { group: "g1", excludeId: 7 });
+    assert.deepStrictEqual(deletedFiles, ["materials/a.pdf"], "the shared file goes once nothing uses it");
+  });
+
+  await test("26. The admin download can answer with the link instead of redirecting", async () => {
+    materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "PDF", fileUrl: "https://acc.r2.cloudflarestorage.com/materials/a.pdf", fileName: "a.pdf" });
+    storageService.extractKeyFromUrl = () => "materials/a.pdf";
+    let signedInline = null;
+    storageService.getSignedDownloadUrl = async ({ inline }) => ((signedInline = inline), "https://signed.test/a.pdf");
+    const res = {
+      statusCode: 200, body: null, redirected: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+      redirect(code, url) { this.redirected = url; return this; },
+    };
+    await materialController.downloadMaterial(
+      { params: { materialId: "7" }, query: { format: "json", inline: "1" }, user: { role: "ADMIN" } },
+      res
+    );
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.data.url, "https://signed.test/a.pdf");
+    assert.strictEqual(signedInline, true);
+    assert.strictEqual(res.redirected, null);
+  });
+
+  await test("27. A module that still has materials or recordings cannot be deleted", async () => {
+    let deleted = false;
+    courseRepository.countModuleContent = async () => ({ materials: 2, recordings: 1 });
+    courseRepository.deleteModule = async () => ((deleted = true), { moduleId: 5 });
+    await expectStatus(() => courseService.deleteModule(1, 5), 409, "2 materials and 1 recording");
+    assert.strictEqual(deleted, false);
+  });
+
+  await test("28. An empty module can be deleted", async () => {
+    courseRepository.countModuleContent = async () => ({ materials: 0, recordings: 0 });
+    courseRepository.deleteModule = async () => ({ moduleId: 5 });
+    const result = await courseService.deleteModule(1, 5);
+    assert.strictEqual(result.moduleId, 5);
+  });
 
   console.log("\n" + "=".repeat(80));
   console.log(`MATERIAL TEAMS TESTS SUMMARY: Passed: ${passed}, Failed: ${failed}`);
