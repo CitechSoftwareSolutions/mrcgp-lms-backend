@@ -259,6 +259,22 @@ async function getModuleMaterialCounts(where) {
 }
 
 /**
+ * How many visible materials each category holds, as a Map keyed by category.
+ *
+ * @param {object} where
+ * @returns {Promise<Map<string, number>>}
+ */
+async function getCategoryCounts(where) {
+  const rows = await prisma.lectureMaterial.groupBy({
+    by: ["category"],
+    where,
+    _count: { _all: true },
+  });
+
+  return new Map(rows.map((row) => [row.category, row._count._all]));
+}
+
+/**
  * The active modules of a set of courses, in the order the admin arranged them.
  * Modules with no materials are included: the student sees them as empty.
  *
@@ -368,6 +384,7 @@ module.exports = {
   getBatchMaterialCounts,
   getCourseMaterialCounts,
   getModuleMaterialCounts,
+  getCategoryCounts,
   getCourseModules,
   getProgressMap,
   upsertProgress,

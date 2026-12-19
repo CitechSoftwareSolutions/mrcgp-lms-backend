@@ -183,15 +183,13 @@ async function listMaterials(req) {
     return {
       materials: [],
       courses: [],
+      categories: [],
       pagination: { page: normalizedPage, limit: normalizedLimit, total: 0, totalPages: 0 },
     };
   }
 
   const where = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
 
-  if (!isBlank(search) && typeof search === "string" && search.trim() !== "") {
-    where.title = { contains: search.trim(), mode: "insensitive" };
-  }
   if (!isBlank(courseId)) {
     where.module = { courseId: toPositiveInt(courseId, "courseId") };
   }
@@ -216,6 +214,14 @@ async function listMaterials(req) {
   }
   if (!isBlank(moduleId)) {
     where.moduleId = toPositiveInt(moduleId, "moduleId");
+  }
+  // The categories the open course or module actually holds, whatever the
+  // search or selected category, so the UI offers only those (and none when
+  // there is just one).
+  const categoryScopeWhere = { ...where, AND: [...where.AND] };
+
+  if (!isBlank(search) && typeof search === "string" && search.trim() !== "") {
+    where.title = { contains: search.trim(), mode: "insensitive" };
   }
   if (!isBlank(category)) {
     const upper = String(category).toUpperCase();
@@ -263,12 +269,13 @@ async function listMaterials(req) {
   // filter: the picker has to stay complete while one course is open.
   const allCoursesWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
   const courseIds = [...new Set(batches.map((b) => b.course.courseId))];
-  const [courseCounts, moduleCounts, modules] = await Promise.all([
+  const [courseCounts, moduleCounts, modules, categoryCounts] = await Promise.all([
     studentMaterialRepository.getCourseMaterialCounts(allCoursesWhere),
     // Per-module counts use the same complete scope, so a module card's number
     // does not change with whichever module is open.
     studentMaterialRepository.getModuleMaterialCounts(allCoursesWhere),
     studentMaterialRepository.getCourseModules(courseIds),
+    studentMaterialRepository.getCategoryCounts(categoryScopeWhere),
   ]);
 
   const courseMap = new Map();
@@ -301,6 +308,8 @@ async function listMaterials(req) {
   return {
     materials: formatted,
     courses: Array.from(courseMap.values()),
+    // In the fixed category order, so the filter pills never shuffle
+    categories: ALLOWED_CATEGORIES.filter((c) => categoryCounts.get(c)),
     pagination: {
       page: normalizedPage,
       limit: normalizedLimit,
