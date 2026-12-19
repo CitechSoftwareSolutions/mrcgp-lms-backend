@@ -23,6 +23,13 @@ router.get(
   studentMaterialController.downloadMaterial
 );
 
+// Read on screen (PDF, image); allowed even when downloading is switched off
+router.get(
+  "/materials/:materialId/view",
+  authenticateToken,
+  studentMaterialController.viewMaterial
+);
+
 router.post(
   "/materials/:materialId/opened",
   authenticateToken,

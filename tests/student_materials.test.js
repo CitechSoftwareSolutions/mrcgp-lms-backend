@@ -191,6 +191,25 @@ function installStubs() {
     return counts;
   };
 
+  studentMaterialRepository.getModuleMaterialCounts = async (where) => {
+    const counts = new Map();
+    applyWhere(MATERIALS, where).forEach((m) => {
+      counts.set(m.moduleId, (counts.get(m.moduleId) || 0) + 1);
+    });
+    return counts;
+  };
+
+  // Course 1 has three active modules (module 3 is empty); course 2 has one.
+  studentMaterialRepository.getCourseModules = async (courseIds) =>
+    [
+      { moduleId: 2, courseId: 1, moduleName: "Respiratory", moduleOrder: 2, description: null },
+      { moduleId: 1, courseId: 1, moduleName: "Cardiology", moduleOrder: 1, description: "Heart" },
+      { moduleId: 3, courseId: 1, moduleName: "Renal", moduleOrder: 3, description: null },
+      { moduleId: 9, courseId: 2, moduleName: "Other", moduleOrder: 1, description: null },
+    ]
+      .filter((m) => courseIds.includes(m.courseId))
+      .sort((a, b) => a.moduleOrder - b.moduleOrder);
+
   studentMaterialRepository.getStudentMaterialById = async (materialId, visibleWhere) => {
     const matched = applyWhere(MATERIALS, visibleWhere).find((m) => m.materialId === materialId);
     return matched ? decorate(matched) : null;
@@ -418,52 +437,39 @@ async function run() {
     );
   });
 
-  await test("24. Materials come back week by week, oldest first", async () => {
+  await test("24. Materials come back oldest first, not grouped by week", async () => {
     const result = await studentMaterialService.listMaterials(STUDENT_REQ());
-    const order = result.materials.map((m) => [m.weekNumber, m.materialId]);
+    assert.deepStrictEqual(result.materials.map((m) => m.materialId), [1, 2, 3, 4]);
+    assert.ok(!("weeks" in result), "the week rail is gone from the student response");
+  });
+
+  await test("25. A module filter narrows the list to that module", async () => {
+    const result = await studentMaterialService.listMaterials(STUDENT_REQ({ moduleId: 1 }));
+    assert.deepStrictEqual(result.materials.map((m) => m.materialId), [1, 3, 4]);
+  });
+
+  await test("26. A course lists its modules in the admin's order", async () => {
+    const { courses } = await studentMaterialService.listMaterials(STUDENT_REQ());
     assert.deepStrictEqual(
-      order,
-      [[1, 1], [1, 3], [2, 2], [null, 4]],
-      `Expected week-then-oldest order, got ${JSON.stringify(order)}`
+      courses[0].modules.map((m) => [m.moduleOrder, m.moduleName]),
+      [[1, "Cardiology"], [2, "Respiratory"], [3, "Renal"]]
     );
   });
 
-  await test("25. A week filter narrows the list to that week", async () => {
-    const result = await studentMaterialService.listMaterials(STUDENT_REQ({ weekNumber: 1 }));
-    assert.deepStrictEqual(result.materials.map((m) => m.materialId), [1, 3]);
+  await test("27. Module cards carry their material counts, empty modules included", async () => {
+    const { courses } = await studentMaterialService.listMaterials(STUDENT_REQ());
+    const counts = Object.fromEntries(courses[0].modules.map((m) => [m.moduleId, m.materialCount]));
+    assert.deepStrictEqual(counts, { 1: 3, 2: 1, 3: 0 }, "module 3 must be listed with 0, not dropped");
   });
 
-  await test("26. weekNumber=none returns only the unfiled materials", async () => {
-    const result = await studentMaterialService.listMaterials(STUDENT_REQ({ weekNumber: "none" }));
-    assert.deepStrictEqual(result.materials.map((m) => m.materialId), [4]);
-    assert.strictEqual(result.materials[0].weekNumber, null);
+  await test("28. Module counts stay complete while one module is open", async () => {
+    const { courses } = await studentMaterialService.listMaterials(STUDENT_REQ({ moduleId: 2 }));
+    assert.strictEqual(courses[0].modules.find((m) => m.moduleId === 1).materialCount, 3);
   });
 
-  await test("27. An invalid week is rejected", async () => {
-    await expectRejection(
-      () => studentMaterialService.listMaterials(STUDENT_REQ({ weekNumber: "0" })),
-      "weekNumber"
-    );
-  });
-
-  await test("28. The week rail lists every week that holds something", async () => {
-    const result = await studentMaterialService.listMaterials(STUDENT_REQ());
-    assert.deepStrictEqual(result.weeks, [
-      { weekNumber: 1, count: 2 },
-      { weekNumber: 2, count: 1 },
-      { weekNumber: null, count: 1 },
-    ]);
-  });
-
-  await test("29. Selecting a week leaves the week rail intact", async () => {
-    // The rail is how a student moves between weeks: narrowing it to the week
-    // already open would strand them there.
-    const result = await studentMaterialService.listMaterials(STUDENT_REQ({ weekNumber: 1 }));
-    assert.deepStrictEqual(result.weeks, [
-      { weekNumber: 1, count: 2 },
-      { weekNumber: 2, count: 1 },
-      { weekNumber: null, count: 1 },
-    ]);
+  await test("29. Another course's modules are not listed", async () => {
+    const { courses } = await studentMaterialService.listMaterials(STUDENT_REQ());
+    assert.ok(!courses[0].modules.some((m) => m.moduleId === 9));
   });
 
   await test("30. Courses carry a material count and duration for the picker", async () => {
@@ -600,6 +606,70 @@ async function run() {
       MATERIALS.splice(MATERIALS.indexOf(courseWide), 2);
     }
   });
+  await test("39. PDFs and images offer a view path; documents, links and notes do not", async () => {
+    const { materials } = await studentMaterialService.listMaterials(STUDENT_REQ());
+    const byId = Object.fromEntries(materials.map((m) => [m.materialId, m.viewPath]));
+    assert.strictEqual(byId[1], "/api/students/materials/1/view", "PDF");
+    assert.strictEqual(byId[2], null, "DOCUMENT cannot be shown on screen");
+    assert.strictEqual(byId[3], null, "LINK");
+    assert.strictEqual(byId[4], null, "TEXT is read inline");
+  });
+
+  await test("40. A PDF with downloads switched off can still be viewed", async () => {
+    MATERIALS[0].allowDownload = false;
+    try {
+      const { materials } = await studentMaterialService.listMaterials(STUDENT_REQ());
+      const pdf = materials.find((m) => m.materialId === 1);
+      assert.strictEqual(pdf.downloadPath, null, "no download when switched off");
+      assert.ok(pdf.viewPath, "viewing must still be offered");
+      const view = await studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 1 }));
+      assert.strictEqual(view.url, "https://cdn.test/signed?token=abc");
+      assert.strictEqual(view.materialType, "PDF");
+      await expectRejection(
+        () => studentMaterialService.getDownloadUrl(STUDENT_REQ({}, { materialId: 1 })),
+        "disabled by the administrator"
+      );
+    } finally {
+      MATERIALS[0].allowDownload = true;
+    }
+  });
+
+  await test("41. The view URL is signed inline, so the browser shows it rather than saving it", async () => {
+    await studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 1 }));
+    assert.strictEqual(signedCalls.length, 1);
+    assert.strictEqual(signedCalls[0].inline, true);
+  });
+
+  await test("42. Viewing a document is refused", async () => {
+    const error = await expectRejection(
+      () => studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 2 })),
+      "cannot be viewed on screen"
+    );
+    assert.strictEqual(error.statusCode, 400);
+  });
+
+  await test("43. Viewing another batch's material answers 404", async () => {
+    const error = await expectRejection(
+      () => studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 90 })),
+      "material not found"
+    );
+    assert.strictEqual(error.statusCode, 404);
+  });
+
+  await test("44. A payment-locked material can be neither viewed nor offered a view path", async () => {
+    paymentAccessService.checkMaterialAccess = () => ({ isAccessible: false, lockReason: "PAYMENT_OVERDUE" });
+    try {
+      await expectRejection(
+        () => studentMaterialService.getViewUrl(STUDENT_REQ({}, { materialId: 1 })),
+        "installment payment is pending"
+      );
+      const { materials } = await studentMaterialService.listMaterials(STUDENT_REQ());
+      materials.forEach((m) => assert.strictEqual(m.viewPath, null, `${m.title} leaked a view path`));
+    } finally {
+      paymentAccessService.checkMaterialAccess = () => ({ isAccessible: true, lockReason: null });
+    }
+  });
+
   restoreStubs();
 
   console.log("\n" + "=".repeat(80));
