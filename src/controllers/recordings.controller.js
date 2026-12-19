@@ -98,14 +98,19 @@ function parseThumbnail(value) {
 }
 
 /** The batch and module must exist, and the module must belong to the batch's course */
+/**
+ * The module a recording goes in, and its batch when one is given. A
+ * recording may be added before its batch is known: with no batch it stays
+ * hidden from students until one is assigned.
+ */
 async function resolveBatchAndModule(batchId, moduleId) {
   const [batch, moduleRow] = await Promise.all([
-    prisma.batch.findUnique({ where: { batchId } }),
+    batchId ? prisma.batch.findUnique({ where: { batchId } }) : Promise.resolve(null),
     prisma.module.findUnique({ where: { moduleId } }),
   ]);
-  if (!batch) throw new NotFoundError("Batch not found");
+  if (batchId && !batch) throw new NotFoundError("Batch not found");
   if (!moduleRow) throw new NotFoundError("Module not found");
-  if (moduleRow.courseId !== batch.courseId) {
+  if (batch && moduleRow.courseId !== batch.courseId) {
     throw new BadRequestError("The selected module does not belong to the selected batch's course");
   }
   if (moduleRow.contentType === "MATERIALS") {
@@ -284,9 +289,10 @@ async function createRecording(req, res) {
       throw new BadRequestError("Please upload a video file (up to 250MB) or provide a Vimeo link");
     }
 
-    const batchId = positiveInt(batch_id);
+    // The batch is optional: it can be assigned later
+    const batchId = isBlank(batch_id) ? null : positiveInt(batch_id);
+    if (!isBlank(batch_id) && !batchId) throw new BadRequestError("Batch is invalid");
     const moduleId = positiveInt(module_id);
-    if (!batchId) throw new BadRequestError("Batch is required");
     if (!moduleId) throw new BadRequestError("Module is required");
     await resolveBatchAndModule(batchId, moduleId);
 
@@ -361,9 +367,11 @@ async function updateRecording(req, res) {
     if (description !== undefined) data.description = isBlank(description) ? null : String(description).trim();
 
     if (batch_id !== undefined || module_id !== undefined) {
-      const batchId = batch_id !== undefined ? positiveInt(batch_id) : existing.batchId;
+      // An empty batch takes the recording off its batch (hidden from students until reassigned)
+      const batchId =
+        batch_id === undefined ? existing.batchId : isBlank(batch_id) ? null : positiveInt(batch_id);
+      if (batch_id !== undefined && !isBlank(batch_id) && !batchId) throw new BadRequestError("Batch is invalid");
       const moduleId = module_id !== undefined ? positiveInt(module_id) : existing.moduleId;
-      if (!batchId) throw new BadRequestError("Batch is invalid");
       if (!moduleId) throw new BadRequestError("Module is invalid");
       await resolveBatchAndModule(batchId, moduleId);
       data.batchId = batchId;
