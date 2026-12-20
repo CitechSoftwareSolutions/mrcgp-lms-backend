@@ -508,8 +508,12 @@ model Module {
   bannerImageUrl   String?      @map("banner_image_url")
   curriculumText   String?      @map("curriculum_text")
   curriculumPdfUrl String?      @map("curriculum_pdf_url")
+  /// A sub-module's main module; null for a main module. One level only.
+  parentModuleId   Int?         @map("parent_module_id")
 
   course             Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  parent             Module?                  @relation("ModuleSubModules", fields: [parentModuleId], references: [moduleId], onDelete: Restrict)
+  subModules         Module[]                 @relation("ModuleSubModules")
   lectureMaterials   LectureMaterial[]
   exams              Exam[]
   assignments        Assignment[]
@@ -519,6 +523,7 @@ model Module {
   bulkUploadItems    QuestionBulkUploadItem[]
   mockExams          StudentMockExam[]
 
+  @@index([parentModuleId])
   @@map("modules")
 }
 
