@@ -1106,7 +1106,31 @@ async function createModule(courseId, inputData, bannerFile = null, curriculumFi
   }
 
   const { moduleName, description, status, curriculumText } = inputData;
-  const contentType = normalizeModuleContentType(inputData.contentType);
+  let contentType = normalizeModuleContentType(inputData.contentType);
+
+  // A sub-module belongs to a main module of the same course (one level
+  // only) and always shares its type, so it shows in the same section.
+  let parentModuleId = null;
+  if (inputData.parentModuleId !== undefined && inputData.parentModuleId !== null && String(inputData.parentModuleId).trim() !== "") {
+    parentModuleId = Number(inputData.parentModuleId);
+    if (!Number.isInteger(parentModuleId) || parentModuleId <= 0) {
+      const error = new Error("Main module ID must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    const parent = await courseRepository.getModuleInCourse(parentModuleId, numericCourseId);
+    if (!parent) {
+      const error = new Error("The main module was not found in this course");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (parent.parentModuleId) {
+      const error = new Error("A sub-module cannot have its own sub-modules");
+      error.statusCode = 400;
+      throw error;
+    }
+    contentType = parent.contentType;
+  }
 
   // Validate moduleName
   if (!moduleName || typeof moduleName !== "string" || moduleName.trim().length === 0) {
@@ -1185,6 +1209,7 @@ async function createModule(courseId, inputData, bannerFile = null, curriculumFi
     bannerImageUrl,
     curriculumText: curriculumText ? curriculumText.trim() : null,
     curriculumPdfUrl,
+    parentModuleId,
   });
 }
 
@@ -1220,16 +1245,38 @@ async function updateModule(courseId, moduleId, inputData, bannerFile = null, cu
     throw error;
   }
 
+  const existingModule = await courseRepository.getModuleInCourse(numericModuleId, numericCourseId);
+  if (!existingModule) {
+    const error = new Error("Module not found or does not belong to this course");
+    error.statusCode = 404;
+    throw error;
+  }
+
   // A module cannot stop holding a kind of content it still has: that
-  // content would disappear from both sections.
-  const contentType = normalizeModuleContentType(inputData.contentType);
+  // content would disappear from both sections. A main module's type is
+  // also its sub-modules' type, so their content counts too.
+  let contentType = normalizeModuleContentType(inputData.contentType);
+  if (existingModule.parentModuleId && contentType && contentType !== existingModule.contentType) {
+    const error = new Error("A sub-module always has its main module's type. Change the main module's type instead.");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (existingModule.parentModuleId) contentType = undefined;
+  const subModules = existingModule.parentModuleId ? [] : await courseRepository.getSubModules(numericModuleId);
   if (contentType && contentType !== "BOTH") {
-    const content = await courseRepository.countModuleContent(numericModuleId);
+    const counts = await Promise.all(
+      [numericModuleId, ...subModules.map((m) => m.moduleId)].map((id) => courseRepository.countModuleContent(id))
+    );
+    const content = counts.reduce(
+      (sum, c) => ({ materials: sum.materials + c.materials, recordings: sum.recordings + c.recordings }),
+      { materials: 0, recordings: 0 }
+    );
     const blocking = contentType === "MATERIALS" ? content.recordings : content.materials;
     if (blocking > 0) {
       const kind = contentType === "MATERIALS" ? "recording" : "material";
+      const where = subModules.length > 0 ? "This module and its sub-modules still have" : "This module still has";
       const error = new Error(
-        `This module still has ${blocking} ${kind}${blocking === 1 ? "" : "s"}. Move or delete ${
+        `${where} ${blocking} ${kind}${blocking === 1 ? "" : "s"}. Move or delete ${
           blocking === 1 ? "it" : "them"
         } first, or keep the type as Both.`
       );
@@ -1292,6 +1339,10 @@ async function updateModule(courseId, moduleId, inputData, bannerFile = null, cu
     error.statusCode = 404;
     throw error;
   }
+  // Sub-modules follow their main module's type
+  if (contentType && subModules.length > 0) {
+    await courseRepository.setSubModulesContentType(numericModuleId, contentType);
+  }
   return updated;
 }
 
@@ -1313,6 +1364,18 @@ async function deleteModule(courseId, moduleId) {
   if (!numericModuleId || !Number.isInteger(numericModuleId) || numericModuleId <= 0) {
     const error = new Error("Module ID is required and must be a positive integer");
     error.statusCode = 400;
+    throw error;
+  }
+
+  // Sub-modules would be left without their main module
+  const subModules = await courseRepository.getSubModules(numericModuleId);
+  if (subModules.length > 0) {
+    const error = new Error(
+      `This module still has ${subModules.length} sub-module${subModules.length === 1 ? "" : "s"}. Delete ${
+        subModules.length === 1 ? "it" : "them"
+      } first.`
+    );
+    error.statusCode = 409;
     throw error;
   }
 

@@ -410,7 +410,35 @@ async function createModule(courseId, data) {
       bannerImageUrl: data.bannerImageUrl ?? null,
       curriculumText: data.curriculumText ?? null,
       curriculumPdfUrl: data.curriculumPdfUrl ?? null,
+      parentModuleId: data.parentModuleId ?? null,
     },
+  });
+}
+
+/**
+ * A module of this course, or null.
+ * @param {number} moduleId
+ * @param {number} courseId
+ */
+async function getModuleInCourse(moduleId, courseId) {
+  return await prisma.module.findFirst({
+    where: { moduleId: Number(moduleId), courseId: Number(courseId) },
+  });
+}
+
+/** The sub-modules of a main module. */
+async function getSubModules(moduleId) {
+  return await prisma.module.findMany({
+    where: { parentModuleId: Number(moduleId) },
+    select: { moduleId: true, moduleName: true },
+  });
+}
+
+/** Sub-modules always share their main module's type. */
+async function setSubModulesContentType(moduleId, contentType) {
+  return await prisma.module.updateMany({
+    where: { parentModuleId: Number(moduleId) },
+    data: { contentType },
   });
 }
 
@@ -672,4 +700,7 @@ module.exports = {
   setCourseCoverKey,
   getPublicFreeCourses,
   getPublicCatalogueCourses,
+  getModuleInCourse,
+  getSubModules,
+  setSubModulesContentType,
 };
