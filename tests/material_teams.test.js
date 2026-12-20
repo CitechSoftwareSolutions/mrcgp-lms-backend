@@ -58,6 +58,13 @@ async function test(name, fn) {
   }
 }
 
+// Module rules read the module and its sub-modules first; a plain main module by default
+function stubMainModule() {
+  courseRepository.getModuleInCourse = async (id) => ({ moduleId: Number(id), courseId: 1, parentModuleId: null, contentType: "BOTH" });
+  courseRepository.getSubModules = async () => [];
+  courseRepository.setSubModulesContentType = async () => ({ count: 0 });
+}
+
 async function expectStatus(promiseOrFn, statusCode, messagePart) {
   let caught = null;
   try {
@@ -553,6 +560,7 @@ async function run() {
   });
 
   await test("27. A module that still has materials or recordings cannot be deleted", async () => {
+    stubMainModule();
     let deleted = false;
     courseRepository.countModuleContent = async () => ({ materials: 2, recordings: 1 });
     courseRepository.deleteModule = async () => ((deleted = true), { moduleId: 5 });
@@ -561,6 +569,7 @@ async function run() {
   });
 
   await test("28. An empty module can be deleted", async () => {
+    stubMainModule();
     courseRepository.countModuleContent = async () => ({ materials: 0, recordings: 0 });
     courseRepository.deleteModule = async () => ({ moduleId: 5 });
     const result = await courseService.deleteModule(1, 5);
@@ -583,6 +592,7 @@ async function run() {
   });
 
   await test("28c. A module cannot switch away from content it still holds", async () => {
+    stubMainModule();
     courseRepository.countModuleContent = async () => ({ materials: 3, recordings: 0 });
     courseRepository.updateModule = async () => ({ moduleId: 5 });
     await assert.rejects(() => courseService.updateModule(1, 5, { contentType: "recordings" }), /still has 3 materials/);
@@ -590,6 +600,56 @@ async function run() {
     assert.strictEqual((await courseService.updateModule(1, 5, { contentType: "MATERIALS" })).moduleId, 5);
     assert.strictEqual((await courseService.updateModule(1, 5, { contentType: "BOTH" })).moduleId, 5);
     await assert.rejects(() => courseService.updateModule(1, 5, { contentType: "VIDEOS" }), /Invalid module type/);
+  });
+
+  await test("28d. A sub-module goes under a main module of the same course, one level only", async () => {
+    stubMainModule();
+    courseRepository.getCourseById = async () => ({ courseId: 1 });
+    courseRepository.getNextModuleOrder = async () => 7;
+    let created = null;
+    courseRepository.createModule = async (courseId, data) => (created = { courseId, ...data });
+    courseRepository.getModuleInCourse = async (id) =>
+      Number(id) === 5
+        ? { moduleId: 5, courseId: 1, parentModuleId: null, contentType: "RECORDINGS" }
+        : Number(id) === 6
+          ? { moduleId: 6, courseId: 1, parentModuleId: 5, contentType: "RECORDINGS" }
+          : null;
+    // Takes the main module's type, whatever was asked
+    await courseService.createModule(1, { moduleName: "Cardiology", parentModuleId: "5", contentType: "MATERIALS" });
+    assert.strictEqual(created.parentModuleId, 5);
+    assert.strictEqual(created.contentType, "RECORDINGS");
+    // No sub-module under a sub-module, and none under another course's module
+    await expectStatus(() => courseService.createModule(1, { moduleName: "X", parentModuleId: 6 }), 400, "cannot have its own sub-modules");
+    await expectStatus(() => courseService.createModule(1, { moduleName: "X", parentModuleId: 99 }), 400, "not found in this course");
+    // A plain module stays a main module
+    await courseService.createModule(1, { moduleName: "Renal" });
+    assert.strictEqual(created.parentModuleId, null);
+  });
+
+  await test("28e. Sub-modules follow the main module: type, and delete order", async () => {
+    stubMainModule();
+    courseRepository.countModuleContent = async (id) =>
+      Number(id) === 6 ? { materials: 2, recordings: 0 } : { materials: 0, recordings: 0 };
+    courseRepository.getModuleInCourse = async (id) =>
+      Number(id) === 6
+        ? { moduleId: 6, courseId: 1, parentModuleId: 5, contentType: "BOTH" }
+        : { moduleId: Number(id), courseId: 1, parentModuleId: null, contentType: "BOTH" };
+    courseRepository.getSubModules = async (id) => (Number(id) === 5 ? [{ moduleId: 6, moduleName: "Cardiology" }] : []);
+    let carried = null;
+    courseRepository.setSubModulesContentType = async (id, type) => ((carried = [id, type]), { count: 1 });
+    courseRepository.updateModule = async (id) => ({ moduleId: Number(id) });
+    // A sub-module's type is its main module's
+    await expectStatus(() => courseService.updateModule(1, 6, { contentType: "RECORDINGS" }), 400, "main module");
+    // The main module cannot drop a kind its sub-modules still hold
+    await expectStatus(() => courseService.updateModule(1, 5, { contentType: "RECORDINGS" }), 409, "sub-modules still have 2 materials");
+    // ...and a type it can take is carried down to them
+    await courseService.updateModule(1, 5, { contentType: "MATERIALS" });
+    assert.deepStrictEqual(carried, [5, "MATERIALS"]);
+    // A main module with sub-modules cannot be deleted
+    let deleted = false;
+    courseRepository.deleteModule = async () => ((deleted = true), { moduleId: 5 });
+    await expectStatus(() => courseService.deleteModule(1, 5), 409, "1 sub-module");
+    assert.strictEqual(deleted, false);
   });
 
   await test("29. The overview lists courses, modules in order, and each module's summary", async () => {
