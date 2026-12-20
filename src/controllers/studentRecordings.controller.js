@@ -52,8 +52,8 @@ async function studentCourseModules(courseIds, visibleWhere) {
         coverImageKey: true,
         modules: {
           // Only modules that hold recordings
-          where: { status: "ACTIVE", contentType: { in: ["RECORDINGS", "BOTH"] } },
-          select: { moduleId: true, moduleName: true, moduleOrder: true },
+          where: { contentType: { in: ["RECORDINGS", "BOTH"] }, ...{ status: "ACTIVE", OR: [{ parentModuleId: null }, { parent: { status: "ACTIVE" } }] } },
+          select: { moduleId: true, parentModuleId: true, moduleName: true, moduleOrder: true },
           orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
         },
       },
@@ -65,6 +65,7 @@ async function studentCourseModules(courseIds, visibleWhere) {
   return courses.map((course) => {
     const modules = course.modules.map((m) => ({
       module_id: m.moduleId,
+      parent_module_id: m.parentModuleId ?? null,
       module_name: m.moduleName,
       recording_count: byModule.get(m.moduleId) || 0,
     }));
@@ -85,8 +86,9 @@ function studentVisibleWhere(batchIds, now) {
     status: "ACTIVE",
     visibility: "VISIBLE",
     batchId: { in: batchIds },
-    // A module the admin switched off takes its recordings with it
-    module: { status: "ACTIVE" },
+    // A module the admin switched off takes its recordings with it, and a
+    // main module switched off takes its sub-modules' recordings too
+    module: { status: "ACTIVE", OR: [{ parentModuleId: null }, { parent: { status: "ACTIVE" } }] },
     OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
   };
 }

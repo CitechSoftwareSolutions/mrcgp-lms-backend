@@ -145,7 +145,8 @@ async function listRecordings(req, res) {
       where.module = { courseId: positiveInt(course_id) };
     }
     if (positiveInt(module_id)) {
-      where.moduleId = positiveInt(module_id);
+      // A main module brings its sub-modules' recordings along
+      where.AND = [...(where.AND || []), { OR: [{ moduleId: positiveInt(module_id) }, { module: { parentModuleId: positiveInt(module_id) } }] }];
     }
     if (status && status.trim() !== "") {
       const upperStatus = status.toUpperCase();
@@ -505,7 +506,7 @@ async function getRecordingOverview(req, res) {
           modules: {
             // Only modules that hold recordings
             where: { contentType: { in: ["RECORDINGS", "BOTH"] } },
-            select: { moduleId: true, moduleName: true, moduleOrder: true, status: true },
+            select: { moduleId: true, parentModuleId: true, moduleName: true, moduleOrder: true, status: true },
             orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
           },
         },
@@ -529,6 +530,7 @@ async function getRecordingOverview(req, res) {
     const data = courses.map((course) => {
       const modules = course.modules.map((m) => ({
         module_id: m.moduleId,
+        parent_module_id: m.parentModuleId ?? null,
         module_name: m.moduleName,
         module_order: m.moduleOrder,
         status: m.status,
