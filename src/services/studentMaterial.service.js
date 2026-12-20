@@ -2,6 +2,7 @@ const prisma = require("../config/db");
 const studentMaterialRepository = require("../repositories/studentMaterial.repository");
 const storageService = require("./storage.service");
 const paymentAccessService = require("./paymentAccess.service");
+const { sanitizeNote } = require("../utils/noteHtml");
 
 /**
  * Course materials as a student sees them (LMS-MAT-06).
@@ -120,8 +121,10 @@ function formatMaterial(material, progress, isPaymentLocked) {
     // TEXT materials carry their body inline so the student can read them
     // without a download. The body IS the material, so it is withheld while
     // the account is locked.
+    // Cleaned again on the way out, so nothing unsafe reaches a browser even
+    // if it was stored before notes were cleaned on save.
     textContent:
-      material.materialType === "TEXT" && canReachContent ? material.textContent : null,
+      material.materialType === "TEXT" && canReachContent ? sanitizeNote(material.textContent) : null,
     // External links are safe to hand over once paid; managed objects never are.
     externalUrl: material.materialType === "LINK" && canReachContent ? material.fileUrl : null,
     downloadPath:

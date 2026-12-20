@@ -1,6 +1,7 @@
 const materialRepository = require("../repositories/material.repository");
 const storageService = require("./storage.service");
 const pdfService = require("./pdf.service");
+const { sanitizeNote, noteToPlainText, noteVisibleText } = require("../utils/noteHtml");
 const { normalizeAudienceTeams } = require("../config/studentTeams");
 
 /**
@@ -284,7 +285,8 @@ function summaryFileName(title) {
 async function renderAndStoreSummaryPdf({ title, textContent, category }) {
   const pdfBuffer = await pdfService.generateSummaryPdf({
     title,
-    content: textContent,
+    // The PDF copy is plain lines; the formatted note is what students read on screen
+    content: noteToPlainText(textContent),
     subtitle: CATEGORY_LABELS[category] || undefined,
   });
 
@@ -314,12 +316,17 @@ function normalizeTextContent(value) {
   if (!value || typeof value !== "string" || value.trim().length === 0) {
     throw httpError("Summary text (textContent) is required for TEXT material");
   }
-  if (value.length > pdfService.MAX_TEXT_LENGTH) {
+  // Formatted notes keep only safe formatting; plain text is unchanged.
+  const clean = sanitizeNote(value);
+  if (noteVisibleText(clean).length === 0) {
+    throw httpError("Summary text (textContent) is required for TEXT material");
+  }
+  if (clean.length > pdfService.MAX_TEXT_LENGTH) {
     throw httpError(
       `Summary text is too long. Maximum allowed length is ${pdfService.MAX_TEXT_LENGTH} characters`
     );
   }
-  return value;
+  return clean;
 }
 
 /**
