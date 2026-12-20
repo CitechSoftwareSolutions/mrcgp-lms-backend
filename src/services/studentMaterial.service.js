@@ -218,7 +218,9 @@ async function listMaterials(req) {
     }
   }
   if (!isBlank(moduleId)) {
-    where.moduleId = toPositiveInt(moduleId, "moduleId");
+    // A main module brings its sub-modules' materials along
+    const id = toPositiveInt(moduleId, "moduleId");
+    where.AND.push({ OR: [{ moduleId: id }, { module: { parentModuleId: id } }] });
   }
   // The categories the open course or module actually holds, whatever the
   // search or selected category, so the UI offers only those (and none when
@@ -299,6 +301,7 @@ async function listMaterials(req) {
           .filter((m) => m.courseId === b.course.courseId)
           .map((m) => ({
             moduleId: m.moduleId,
+            parentModuleId: m.parentModuleId ?? null,
             moduleName: m.moduleName,
             moduleOrder: m.moduleOrder,
             description: m.description ?? null,

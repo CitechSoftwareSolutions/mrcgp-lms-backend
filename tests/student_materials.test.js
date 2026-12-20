@@ -86,6 +86,16 @@ function applyWhere(rows, where) {
         if (typeof clause.batchId === "number" && clause.batchId !== m.batchId) return false;
         if (clause.module?.status && (m.moduleStatus || "ACTIVE") !== clause.module.status) return false;
         if (!clause.OR) continue;
+        // A module filter: the module itself, or a sub-module of it
+        if (clause.OR.some((alt) => "moduleId" in alt)) {
+          const inModule = clause.OR.some(
+            (alt) =>
+              (alt.moduleId !== undefined && alt.moduleId === m.moduleId) ||
+              (alt.module?.parentModuleId !== undefined && alt.module.parentModuleId === (m.parentModuleId ?? null))
+          );
+          if (!inModule) return false;
+          continue;
+        }
         const ok = clause.OR.some((scope) => {
           if (scope.batchId !== m.batchId) return false;
           if (scope.module && scope.module.courseId !== m.courseId) return false;

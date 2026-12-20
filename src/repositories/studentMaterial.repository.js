@@ -112,8 +112,9 @@ function studentVisibleWhere(enrollments, now) {
     OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
     // Kept under AND so query filters (courseId, batchId, etc.) cannot drop the
     // enrollment membership or team rules. A module switched off by the admin
-    // hides its materials everywhere: lists, counts and direct links.
-    AND: [{ OR: accessScopes }, { module: { status: "ACTIVE" } }],
+    // hides its materials everywhere: lists, counts and direct links; a main
+    // module switched off hides its sub-modules too.
+    AND: [{ OR: accessScopes }, { module: { status: "ACTIVE", OR: [{ parentModuleId: null }, { parent: { status: "ACTIVE" } }] } }],
   };
 }
 
@@ -287,9 +288,14 @@ async function getCourseModules(courseIds) {
 
   return await prisma.module.findMany({
     // Only modules that hold materials
-    where: { courseId: { in: courseIds }, status: "ACTIVE", contentType: { in: ["MATERIALS", "BOTH"] } },
+    where: {
+      courseId: { in: courseIds },
+      contentType: { in: ["MATERIALS", "BOTH"] },
+      ...{ status: "ACTIVE", OR: [{ parentModuleId: null }, { parent: { status: "ACTIVE" } }] },
+    },
     select: {
       moduleId: true,
+      parentModuleId: true,
       courseId: true,
       moduleName: true,
       moduleOrder: true,
