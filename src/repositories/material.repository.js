@@ -325,7 +325,7 @@ async function getCoursesWithModules() {
       modules: {
         // Only modules that hold materials
         where: { contentType: { in: ["MATERIALS", "BOTH"] } },
-        select: { moduleId: true, moduleName: true, moduleOrder: true, status: true },
+        select: { moduleId: true, parentModuleId: true, moduleName: true, moduleOrder: true, status: true },
         orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
       },
     },

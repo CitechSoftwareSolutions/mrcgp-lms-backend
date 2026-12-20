@@ -777,7 +777,8 @@ async function getMaterials(queryParams = {}) {
     if (!Number.isInteger(num) || num <= 0) {
       throw httpError("Invalid moduleId. Must be a positive integer");
     }
-    where.moduleId = num;
+    // A main module brings its sub-modules' materials along
+    where.AND = [...(where.AND || []), { OR: [{ moduleId: num }, { module: { parentModuleId: num } }] }];
   }
 
   // 3. Filter by batchId
@@ -1008,6 +1009,7 @@ async function getMaterialOverview() {
   return courses.map((course) => {
     const modules = course.modules.map((m) => ({
       moduleId: m.moduleId,
+      parentModuleId: m.parentModuleId ?? null,
       moduleName: m.moduleName,
       moduleOrder: m.moduleOrder,
       status: m.status,
