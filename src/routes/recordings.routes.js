@@ -3,6 +3,7 @@ const multer = require("multer");
 const router = express.Router();
 const { authenticateToken, requireAdmin } = require("../middleware/auth.middleware");
 const {
+  getVimeoDetails,
   getRecordingOverview,
   listRecordings,
   getRecordingById,
@@ -56,6 +57,7 @@ function handleRecordingUpload(req, res, next) {
 router.get("/", authenticateToken, requireAdmin, listRecordings);
 // Declared before /:id so "overview" is not read as a recording ID
 router.get("/overview", authenticateToken, requireAdmin, getRecordingOverview);
+router.get("/vimeo-details", authenticateToken, requireAdmin, getVimeoDetails);
 router.get("/:id", authenticateToken, requireAdmin, getRecordingById);
 router.post("/", authenticateToken, requireAdmin, handleRecordingUpload, createRecording);
 router.put("/:id", authenticateToken, requireAdmin, handleRecordingUpload, updateRecording);

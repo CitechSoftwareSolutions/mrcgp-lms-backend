@@ -1,5 +1,5 @@
 const prisma = require("../config/db");
-const { parseVimeoVideoId } = require("../utils/vimeo");
+const { parseVimeoVideoId, fetchVimeoDetails } = require("../utils/vimeo");
 const { BadRequestError, NotFoundError } = require("../utils/errors");
 const storageService = require("../services/storage.service");
 
@@ -550,7 +550,42 @@ async function getRecordingOverview(req, res) {
   }
 }
 
+/**
+ * GET /api/recordings/vimeo-details?link=... (admin)
+ * The title, description, thumbnail and length Vimeo publishes for a pasted link, asked on behalf of the
+ * LMS site so it works whatever the admin's browser sends.
+ */
+async function getVimeoDetails(req, res) {
+  try {
+    const link = typeof req.query.link === "string" ? req.query.link : "";
+    if (!parseVimeoVideoId(link)) throw new BadRequestError(INVALID_VIMEO_MESSAGE);
+    const siteUrl = String(process.env.FRONTEND_URL || "").split(",")[0].trim();
+    const details = await fetchVimeoDetails(link, siteUrl);
+    let site = null;
+    try {
+      site = new URL(siteUrl).host;
+    } catch {
+      site = null;
+    }
+    return res.json({
+      success: true,
+      data: {
+        found: details.found,
+        embed_allowed: details.embedAllowed,
+        site,
+        title: details.title,
+        description: details.description,
+        thumbnail_url: details.thumbnailUrl,
+        duration_secs: details.durationSecs,
+      },
+    });
+  } catch (error) {
+    return handleError(res, error, "getVimeoDetails", "Failed to read the video details from Vimeo");
+  }
+}
+
 module.exports = {
+  getVimeoDetails,
   getRecordingOverview,
   listRecordings,
   getRecordingById,
