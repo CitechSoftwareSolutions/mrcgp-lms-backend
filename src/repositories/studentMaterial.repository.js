@@ -32,55 +32,89 @@ async function accessibleBatchIds(studentId) {
 }
 
 /**
- * The batches a student can currently open, with the team they belong to in each.
+ * The batches a student can currently open, with the course and team they belong to in each.
  * @param {number} studentId
- * @returns {Promise<Array<{ batchId: number, team: string }>>}
+ * @returns {Promise<Array<{ batchId: number, courseId: number|null, team: string }>>}
  */
 async function accessibleEnrollments(studentId) {
-  return await prisma.enrollment.findMany({
+  const rows = await prisma.enrollment.findMany({
     where: { ...ACTIVE_ENROLLMENT, studentId },
-    select: { batchId: true, team: true },
+    select: {
+      batchId: true,
+      team: true,
+      batch: { select: { courseId: true } },
+    },
   });
+  return rows.map((e) => ({
+    batchId: e.batchId,
+    courseId: e.batch?.courseId ?? null,
+    team: e.team,
+  }));
+}
+
+/**
+ * Audience clause for one enrollment's team. An unknown team fails closed
+ * (only everyone-materials match).
+ * @param {string|null} team
+ * @returns {object}
+ */
+function audienceWhere(team) {
+  return team
+    ? { OR: [{ audienceTeams: { isEmpty: true } }, { audienceTeams: { has: team } }] }
+    : { audienceTeams: { isEmpty: true } };
 }
 
 /**
  * The where-clause describing every material a student may see.
  *
  * Mirrors the recordings rule with the type axis inverted, and hides anything
- * past its access deadline. Within each batch, a material is visible when it is
- * aimed at everyone (empty audience) or at the student's own team there.
+ * past its access deadline. A student sees:
+ *   1. Materials attached to any batch they are enrolled in, AND
+ *   2. Course-wide materials (batchId = null) for any course they are enrolled
+ *      in (including materials uploaded before the student or batch existed).
  *
- * Plain batch ids carry no team, so for those only everyone-materials match:
- * an unknown team fails closed rather than open.
+ * Within each enrollment, a material is visible when it is aimed at everyone
+ * (empty audience) or at the student's own team there. Plain batch ids carry no
+ * team, so for those only everyone-materials match.
  *
- * @param {Array<number|{ batchId: number, team?: string|null }>} enrollments
+ * @param {Array<number|{ batchId: number, courseId?: number|null, team?: string|null }>} enrollments
  * @param {Date} now
  * @returns {object}
  */
 function studentVisibleWhere(enrollments, now) {
-  const scopes = enrollments.map((e) => (typeof e === "number" ? { batchId: e, team: null } : e));
-  const batchIds = scopes.map((e) => e.batchId);
+  const scopes = enrollments.map((e) =>
+    typeof e === "number"
+      ? { batchId: e, courseId: null, team: null }
+      : {
+          batchId: e.batchId,
+          courseId: e.courseId ?? e.batch?.courseId ?? null,
+          team: e.team ?? null,
+        }
+  );
+
+  const accessScopes = [];
+  for (const { batchId, courseId, team } of scopes) {
+    const teamRule = audienceWhere(team);
+    accessScopes.push({ batchId, ...teamRule });
+    if (courseId) {
+      accessScopes.push({
+        batchId: null,
+        module: { courseId },
+        ...teamRule,
+      });
+    }
+  }
 
   return {
     materialType: { in: STUDENT_MATERIAL_TYPES },
     status: "ACTIVE",
     visibility: "VISIBLE",
-    batchId: { in: batchIds },
     OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
-    // Kept under AND so filters that set batchId or OR on this clause cannot
-    // drop the team rule.
-    AND: [
-      {
-        OR: scopes.map(({ batchId, team }) =>
-          team
-            ? {
-                batchId,
-                OR: [{ audienceTeams: { isEmpty: true } }, { audienceTeams: { has: team } }],
-              }
-            : { batchId, audienceTeams: { isEmpty: true } }
-        ),
-      },
-    ],
+    // Kept under AND so query filters (courseId, batchId, etc.) cannot drop the
+    // enrollment membership or team rules. A module switched off by the admin
+    // hides its materials everywhere: lists, counts and direct links; a main
+    // module switched off hides its sub-modules too.
+    AND: [{ OR: accessScopes }, { module: { status: "ACTIVE", OR: [{ parentModuleId: null }, { parent: { status: "ACTIVE" } }] } }],
   };
 }
 
@@ -91,6 +125,7 @@ const MATERIAL_INCLUDE = {
       moduleName: true,
       moduleOrder: true,
       courseId: true,
+      course: { select: { courseId: true, courseName: true } },
     },
   },
   batch: {
@@ -168,8 +203,8 @@ async function getWeekSummary(where) {
 }
 
 /**
- * How many visible materials each batch holds, so the course picker can show a
- * count without loading the materials themselves.
+ * How many visible materials each batch holds, so callers that count per batch
+ * can do so without loading full material records.
  *
  * @param {object} where
  * @returns {Promise<Map<number, number>>}
@@ -182,6 +217,92 @@ async function getBatchMaterialCounts(where) {
   });
 
   return new Map(rows.map((row) => [row.batchId, row._count._all]));
+}
+
+/**
+ * How many visible materials each course holds (including both batch-specific
+ * and course-wide materials where batchId is null), counted once per material.
+ *
+ * @param {object} where
+ * @returns {Promise<Map<number, number>>}
+ */
+async function getCourseMaterialCounts(where) {
+  const rows = await prisma.lectureMaterial.findMany({
+    where,
+    select: {
+      module: { select: { courseId: true } },
+    },
+  });
+
+  const counts = new Map();
+  for (const row of rows) {
+    const cid = row.module?.courseId;
+    if (cid != null) {
+      counts.set(cid, (counts.get(cid) || 0) + 1);
+    }
+  }
+  return counts;
+}
+
+/**
+ * How many visible materials each module holds, for the module cards.
+ *
+ * @param {object} where
+ * @returns {Promise<Map<number, number>>}
+ */
+async function getModuleMaterialCounts(where) {
+  const rows = await prisma.lectureMaterial.groupBy({
+    by: ["moduleId"],
+    where,
+    _count: { _all: true },
+  });
+
+  return new Map(rows.map((row) => [row.moduleId, row._count._all]));
+}
+
+/**
+ * How many visible materials each category holds, as a Map keyed by category.
+ *
+ * @param {object} where
+ * @returns {Promise<Map<string, number>>}
+ */
+async function getCategoryCounts(where) {
+  const rows = await prisma.lectureMaterial.groupBy({
+    by: ["category"],
+    where,
+    _count: { _all: true },
+  });
+
+  return new Map(rows.map((row) => [row.category, row._count._all]));
+}
+
+/**
+ * The active modules of a set of courses, in the order the admin arranged them.
+ * Modules with no materials are included: the student sees them as empty.
+ *
+ * @param {number[]} courseIds
+ * @returns {Promise<object[]>}
+ */
+async function getCourseModules(courseIds) {
+  if (courseIds.length === 0) return [];
+
+  return await prisma.module.findMany({
+    // Only modules that hold materials
+    where: {
+      courseId: { in: courseIds },
+      contentType: { in: ["MATERIALS", "BOTH"] },
+      ...{ status: "ACTIVE", OR: [{ parentModuleId: null }, { parent: { status: "ACTIVE" } }] },
+    },
+    select: {
+      moduleId: true,
+      parentModuleId: true,
+      courseId: true,
+      moduleName: true,
+      moduleOrder: true,
+      description: true,
+    },
+    orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
+  });
 }
 
 /**
@@ -269,6 +390,10 @@ module.exports = {
   getEnrolledCourses,
   getWeekSummary,
   getBatchMaterialCounts,
+  getCourseMaterialCounts,
+  getModuleMaterialCounts,
+  getCategoryCounts,
+  getCourseModules,
   getProgressMap,
   upsertProgress,
 };

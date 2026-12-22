@@ -89,6 +89,24 @@ async function getMaterials(req, res, next) {
  * @param {import("express").Response} res
  * @param {import("express").NextFunction} next
  */
+/**
+ * GET /api/materials/overview
+ * Courses, their modules and each module's material summary, for the admin's
+ * course → module → materials screens.
+ */
+async function getMaterialOverview(req, res) {
+  try {
+    const data = await materialService.getMaterialOverview();
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    console.error("Error loading material overview:", error);
+    return res.status(500).json({ success: false, message: "Internal server error" });
+  }
+}
+
 async function getMaterialById(req, res, next) {
   try {
     const material = await materialService.getMaterialById(req.params.materialId);
@@ -129,7 +147,14 @@ async function downloadMaterial(req, res, next) {
 
     // The R2 bucket is private, so managed objects are handed out as a
     // short-lived presigned URL. External links redirect to themselves.
-    const targetUrl = await materialService.resolveDownloadUrl(material);
+    const inline = req.query.inline === "1" || req.query.inline === "true";
+    const targetUrl = await materialService.resolveDownloadUrl(material, { inline });
+
+    // The admin pages fetch the link with the login token and then open it: a
+    // plain link cannot send that token, so it cannot follow a redirect here.
+    if (req.query.format === "json") {
+      return res.status(200).json({ success: true, data: { url: targetUrl } });
+    }
 
     return res.redirect(302, targetUrl);
   } catch (error) {
@@ -295,6 +320,7 @@ async function createMaterialsBulk(req, res, next) {
 }
 
 module.exports = {
+  getMaterialOverview,
   createMaterial,
   createMaterialsBulk,
   getMaterials,

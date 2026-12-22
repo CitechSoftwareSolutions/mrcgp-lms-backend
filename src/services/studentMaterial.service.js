@@ -2,6 +2,7 @@ const prisma = require("../config/db");
 const studentMaterialRepository = require("../repositories/studentMaterial.repository");
 const storageService = require("./storage.service");
 const paymentAccessService = require("./paymentAccess.service");
+const { sanitizeNote } = require("../utils/noteHtml");
 
 /**
  * Course materials as a student sees them (LMS-MAT-06).
@@ -20,6 +21,9 @@ const ALLOWED_CATEGORIES = [
   "GUIDELINE",
   "OTHER",
 ];
+
+/** Formats the LMS viewer can show on screen. Word documents cannot be. */
+const VIEWABLE_TYPES = ["PDF", "IMAGE"];
 
 function httpError(message, statusCode = 400) {
   const error = new Error(message);
@@ -92,6 +96,9 @@ function formatMaterial(material, progress, isPaymentLocked) {
   // The single gate: nothing a student could read, open or fetch passes this
   // when a payment is outstanding.
   const canReachContent = !isPaymentLocked;
+  // PDFs and images can be read on screen in the LMS viewer whether or not
+  // downloading is allowed; that setting only controls saving a copy.
+  const canView = canReachContent && VIEWABLE_TYPES.includes(material.materialType);
 
   return {
     materialId: material.materialId,
@@ -109,17 +116,22 @@ function formatMaterial(material, progress, isPaymentLocked) {
     uploadedAt: material.uploadedAt,
     deadlineAt: material.deadlineAt,
     allowDownload: canDownload,
+    // Whether the LMS viewer draws the student's name and email over it
+    showWatermark: material.showWatermark !== false,
     // TEXT materials carry their body inline so the student can read them
     // without a download. The body IS the material, so it is withheld while
     // the account is locked.
+    // Cleaned again on the way out, so nothing unsafe reaches a browser even
+    // if it was stored before notes were cleaned on save.
     textContent:
-      material.materialType === "TEXT" && canReachContent ? material.textContent : null,
+      material.materialType === "TEXT" && canReachContent ? sanitizeNote(material.textContent) : null,
     // External links are safe to hand over once paid; managed objects never are.
     externalUrl: material.materialType === "LINK" && canReachContent ? material.fileUrl : null,
     downloadPath:
       material.materialType === "LINK" || !canDownload
         ? null
         : `/api/students/materials/${material.materialId}/download`,
+    viewPath: canView ? `/api/students/materials/${material.materialId}/view` : null,
     isPaymentLocked,
     module: material.module
       ? {
@@ -128,10 +140,10 @@ function formatMaterial(material, progress, isPaymentLocked) {
           moduleOrder: material.module.moduleOrder,
         }
       : null,
-    course: material.batch?.course
+    course: material.batch?.course || material.module?.course
       ? {
-          courseId: material.batch.course.courseId,
-          courseName: material.batch.course.courseName,
+          courseId: (material.batch?.course || material.module?.course).courseId,
+          courseName: (material.batch?.course || material.module?.course).courseName,
         }
       : null,
     batch: material.batch
@@ -155,7 +167,7 @@ async function listMaterials(req) {
   }
   const studentId = student.studentId;
 
-  const { page, limit, search, courseId, moduleId, batchId, weekNumber, category, materialType } =
+  const { page, limit, search, courseId, moduleId, batchId, category, materialType } =
     req.query || {};
 
   let normalizedPage = 1;
@@ -176,31 +188,47 @@ async function listMaterials(req) {
     return {
       materials: [],
       courses: [],
-      weeks: [],
+      categories: [],
       pagination: { page: normalizedPage, limit: normalizedLimit, total: 0, totalPages: 0 },
     };
   }
 
   const where = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
 
-  if (!isBlank(search) && typeof search === "string" && search.trim() !== "") {
-    where.title = { contains: search.trim(), mode: "insensitive" };
-  }
   if (!isBlank(courseId)) {
-    where.batch = { courseId: toPositiveInt(courseId, "courseId") };
+    where.module = { courseId: toPositiveInt(courseId, "courseId") };
   }
   if (!isBlank(batchId)) {
     const requested = toPositiveInt(batchId, "batchId");
     // Narrow within the student's own batches: an unrelated id yields nothing
-    // rather than widening access.
-    if (!batchIds.includes(requested)) {
-      where.batchId = { in: [] };
+    // rather than widening access. Course-wide materials (batchId = null) for
+    // that batch's course remain visible alongside the batch's own materials.
+    const enrollment = enrollments.find((e) => e.batchId === requested);
+    if (!enrollment) {
+      where.AND.push({ batchId: { in: [] } });
+    } else if (enrollment.courseId) {
+      where.AND.push({
+        OR: [
+          { batchId: requested },
+          { batchId: null, module: { courseId: enrollment.courseId } },
+        ],
+      });
     } else {
-      where.batchId = requested;
+      where.AND.push({ batchId: requested });
     }
   }
   if (!isBlank(moduleId)) {
-    where.moduleId = toPositiveInt(moduleId, "moduleId");
+    // A main module brings its sub-modules' materials along
+    const id = toPositiveInt(moduleId, "moduleId");
+    where.AND.push({ OR: [{ moduleId: id }, { module: { parentModuleId: id } }] });
+  }
+  // The categories the open course or module actually holds, whatever the
+  // search or selected category, so the UI offers only those (and none when
+  // there is just one).
+  const categoryScopeWhere = { ...where, AND: [...where.AND] };
+
+  if (!isBlank(search) && typeof search === "string" && search.trim() !== "") {
+    where.title = { contains: search.trim(), mode: "insensitive" };
   }
   if (!isBlank(category)) {
     const upper = String(category).toUpperCase();
@@ -219,31 +247,12 @@ async function listMaterials(req) {
     where.materialType = upper;
   }
 
-  // The week rail must show every week of the selected course, including the
-  // ones the current week filter excludes, so it is counted before the week is
-  // applied to the material query.
-  const whereBeforeWeek = { ...where };
-
-  if (!isBlank(weekNumber)) {
-    // "none" is how the UI asks for the materials that carry no week.
-    if (String(weekNumber).toLowerCase() === "none") {
-      where.weekNumber = null;
-    } else {
-      where.weekNumber = toPositiveInt(weekNumber, "weekNumber");
-    }
-  }
-
   const { total, materials } = await studentMaterialRepository.getStudentMaterials({
     where,
     skip: (normalizedPage - 1) * normalizedLimit,
     take: normalizedLimit,
-    // Week by week, and within a week oldest first: a student reads a course
-    // forwards, not newest-upload first.
-    orderBy: [
-      { weekNumber: { sort: "asc", nulls: "last" } },
-      { uploadedAt: "asc" },
-      { materialId: "asc" },
-    ],
+    // Oldest first: a student reads a module forwards, not newest-upload first.
+    orderBy: [{ uploadedAt: "asc" }, { materialId: "asc" }],
   });
 
   const progressMap = await studentMaterialRepository.getProgressMap(
@@ -262,11 +271,19 @@ async function listMaterials(req) {
   // a course filter without a second request.
   const batches = await studentMaterialRepository.getEnrolledCourses(studentId);
 
-  // Counts for the course picker are deliberately taken across every batch the
-  // student can reach, not through the current course filter: the picker has to
-  // stay complete while one course is open.
+  // Counts for the course picker are deliberately taken across every batch and
+  // course-wide material the student can reach, not through the current course
+  // filter: the picker has to stay complete while one course is open.
   const allCoursesWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
-  const batchCounts = await studentMaterialRepository.getBatchMaterialCounts(allCoursesWhere);
+  const courseIds = [...new Set(batches.map((b) => b.course.courseId))];
+  const [courseCounts, moduleCounts, modules, categoryCounts] = await Promise.all([
+    studentMaterialRepository.getCourseMaterialCounts(allCoursesWhere),
+    // Per-module counts use the same complete scope, so a module card's number
+    // does not change with whichever module is open.
+    studentMaterialRepository.getModuleMaterialCounts(allCoursesWhere),
+    studentMaterialRepository.getCourseModules(courseIds),
+    studentMaterialRepository.getCategoryCounts(categoryScopeWhere),
+  ]);
 
   const courseMap = new Map();
   batches.forEach((b) => {
@@ -276,24 +293,31 @@ async function listMaterials(req) {
         courseName: b.course.courseName,
         durationWeeks: b.course.durationWeeks ?? null,
         coverImageKey: b.course.coverImageKey ?? null,
-        materialCount: 0,
+        materialCount: courseCounts.get(b.course.courseId) || 0,
         batches: [],
+        // In the admin's order; empty modules are kept so the student sees
+        // "No materials yet" rather than a module silently missing.
+        modules: modules
+          .filter((m) => m.courseId === b.course.courseId)
+          .map((m) => ({
+            moduleId: m.moduleId,
+            parentModuleId: m.parentModuleId ?? null,
+            moduleName: m.moduleName,
+            moduleOrder: m.moduleOrder,
+            description: m.description ?? null,
+            materialCount: moduleCounts.get(m.moduleId) || 0,
+          })),
       });
     }
     const entry = courseMap.get(b.course.courseId);
     entry.batches.push({ batchId: b.batchId, batchName: b.batchName });
-    entry.materialCount += batchCounts.get(b.batchId) || 0;
   });
-
-  // The weeks that actually hold something, for the course currently in view.
-  // Without a course selected this spans them all, which is what the "all
-  // courses" view wants.
-  const weeks = await studentMaterialRepository.getWeekSummary(whereBeforeWeek);
 
   return {
     materials: formatted,
     courses: Array.from(courseMap.values()),
-    weeks,
+    // In the fixed category order, so the filter pills never shuffle
+    categories: ALLOWED_CATEGORIES.filter((c) => categoryCounts.get(c)),
     pagination: {
       page: normalizedPage,
       limit: normalizedLimit,
@@ -392,8 +416,72 @@ async function getDownloadUrl(req) {
   return await storageService.getSignedDownloadUrl({
     key,
     downloadFileName: material.fileName || undefined,
-    inline: material.materialType === "IMAGE",
+    // Always saved, images included: reading on screen goes through getViewUrl,
+    // so a download never navigates the student away from the LMS.
+    inline: false,
   });
+}
+
+/**
+ * A short-lived URL for reading a PDF or image on screen in the LMS viewer.
+ *
+ * Every rule of getDownloadUrl applies (enrollment, visibility, deadline,
+ * payment) except allowDownload: that setting decides whether a student may
+ * keep a copy, not whether they may read the material. The URL is served
+ * inline, so the browser displays it rather than saving it.
+ *
+ * @param {object} req
+ * @returns {Promise<{ url: string, materialType: string, mimeType: string|null, fileName: string|null }>}
+ */
+async function getViewUrl(req) {
+  const student = await resolveStudentFromReq(req);
+  if (!student) {
+    throw httpError("A student account is required to view materials", 403);
+  }
+  const studentId = student.studentId;
+  const materialId = toPositiveInt(req.params.materialId, "material ID");
+
+  const enrollments = await studentMaterialRepository.accessibleEnrollments(studentId);
+  const visibleWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
+
+  const material = await studentMaterialRepository.getStudentMaterialById(materialId, visibleWhere);
+  if (!material) {
+    throw httpError("Material not found", 404);
+  }
+
+  if (!VIEWABLE_TYPES.includes(material.materialType)) {
+    throw httpError("This material cannot be viewed on screen", 400);
+  }
+
+  const accessEval = await paymentAccessService.evaluateStudentAccess(studentId);
+  const access = paymentAccessService.checkMaterialAccess(material, accessEval);
+  if (!access.isAccessible) {
+    throw httpError(
+      "This material is locked because an installment payment is pending. Please settle your installment to unlock.",
+      403
+    );
+  }
+
+  if (!material.fileUrl) {
+    throw httpError("Material does not have an associated file", 404);
+  }
+
+  const key = storageService.extractKeyFromUrl(material.fileUrl);
+  const url = key
+    ? await storageService.getSignedDownloadUrl({
+        key,
+        downloadFileName: material.fileName || undefined,
+        inline: true,
+      })
+    : // Legacy row that this application does not manage
+      material.fileUrl;
+
+  return {
+    url,
+    materialType: material.materialType,
+    mimeType: material.mimeType ?? null,
+    fileName: material.fileName ?? null,
+  };
 }
 
 /**
@@ -451,6 +539,8 @@ module.exports = {
   listMaterials,
   getMaterial,
   getDownloadUrl,
+  getViewUrl,
   markOpened,
   ALLOWED_CATEGORIES,
+  VIEWABLE_TYPES,
 };

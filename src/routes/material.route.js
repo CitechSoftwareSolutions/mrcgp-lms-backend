@@ -89,6 +89,15 @@ router.get(
   materialController.getMaterials
 );
 
+// GET /api/materials/overview - courses, modules and their material summaries.
+// Declared before /:materialId so "overview" is not read as an ID.
+router.get(
+  "/overview",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  materialController.getMaterialOverview
+);
+
 // GET /api/materials/:materialId/download - Authenticated, ADMIN-only (LMS-MAT-03)
 router.get(
   "/:materialId/download",

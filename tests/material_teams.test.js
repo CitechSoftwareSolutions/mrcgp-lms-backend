@@ -25,17 +25,22 @@ const studentMaterialRepository = require("../src/repositories/studentMaterial.r
 const materialRepository = require("../src/repositories/material.repository");
 const storageService = require("../src/services/storage.service");
 const materialService = require("../src/services/material.service");
+const materialController = require("../src/controllers/material.controller");
+const courseRepository = require("../src/repositories/course.repository");
+const courseService = require("../src/services/course.service");
 const studentService = require("../src/services/student.service");
 const { validateUpdateEnrollment, validateBatchAssignment } = require("../src/validators/student.validator");
 
 const originals = {
   material: { ...materialRepository },
   storage: { ...storageService },
+  course: { ...courseRepository },
 };
 
 function restoreStubs() {
   Object.assign(materialRepository, originals.material);
   Object.assign(storageService, originals.storage);
+  Object.assign(courseRepository, originals.course);
 }
 
 let passed = 0;
@@ -53,6 +58,13 @@ async function test(name, fn) {
   }
 }
 
+// Module rules read the module and its sub-modules first; a plain main module by default
+function stubMainModule() {
+  courseRepository.getModuleInCourse = async (id) => ({ moduleId: Number(id), courseId: 1, parentModuleId: null, contentType: "BOTH" });
+  courseRepository.getSubModules = async () => [];
+  courseRepository.setSubModulesContentType = async () => ({ count: 0 });
+}
+
 async function expectStatus(promiseOrFn, statusCode, messagePart) {
   let caught = null;
   try {
@@ -67,14 +79,16 @@ async function expectStatus(promiseOrFn, statusCode, messagePart) {
 
 /**
  * Evaluate the team part of studentVisibleWhere against one material, the way
- * Postgres would: every AND clause must hold, and each is an OR of batch scopes.
+ * Postgres would: every AND clause must hold. The batch scopes are an OR; the
+ * active-module rule has no team part and is assumed to hold here.
  */
 function passesTeamRule(where, material) {
   const audience = material.audienceTeams || [];
-  if (!where.batchId.in.includes(material.batchId)) return false;
   return where.AND.every((clause) =>
+    !clause.OR ||
     clause.OR.some((scope) => {
       if (scope.batchId !== material.batchId) return false;
+      if (scope.module && scope.module.courseId !== material.courseId) return false;
       if (scope.audienceTeams?.isEmpty) return audience.length === 0;
       return scope.OR.some((alt) =>
         alt.audienceTeams.isEmpty ? audience.length === 0 : audience.includes(alt.audienceTeams.has)
@@ -210,7 +224,10 @@ async function run() {
   await test("7. Filters that replace batchId or OR cannot remove the team rule", async () => {
     const where = studentMaterialRepository.studentVisibleWhere([{ batchId: 10, team: "ONLINE_GROUP" }], new Date());
     where.batchId = 10; // what the batch filter in listMaterials does
-    assert.ok(Array.isArray(where.AND) && where.AND.length === 1, "team rule lives under AND");
+    assert.ok(
+      Array.isArray(where.AND) && where.AND.some((clause) => Array.isArray(clause.OR)),
+      "team rule lives under AND"
+    );
     assert.ok(Array.isArray(where.OR), "deadline rule still present");
   });
 
@@ -260,10 +277,39 @@ async function run() {
     );
   });
 
-  await test("12. A missing batch or an empty batch list is rejected", async () => {
-    stubCreateRepo();
+  await test("12. A missing batch is rejected while an empty batch list or omitted batch creates a course-wide material", async () => {
+    const calls = stubCreateRepo();
     await expectStatus(materialService.createMaterial({ ...LINK_MATERIAL, batchIds: [10, 99] }, null, 1), 404);
-    await expectStatus(materialService.createMaterial({ ...LINK_MATERIAL, batchIds: "[]" }, null, 1), 400, "at least one batch");
+
+    // Empty batchIds -> course-level (batchId: null)
+    const createdEmpty = await materialService.createMaterial({ ...LINK_MATERIAL, batchIds: "[]" }, null, 1);
+    assert.strictEqual(calls.single.batchId, null);
+    assert.strictEqual(createdEmpty.batchId, null);
+
+    // Neither batchId nor batchIds -> course-level (batchId: null)
+    calls.single = null;
+    const createdNoBatch = await materialService.createMaterial({ ...LINK_MATERIAL, weekNumber: 2 }, null, 1);
+    assert.strictEqual(calls.single.batchId, null);
+    assert.strictEqual(calls.single.weekNumber, 2);
+    assert.strictEqual(createdNoBatch.batchId, null);
+  });
+
+  await test("12b. A new student in any batch of a course sees previously uploaded course-wide materials (with team rules)", async () => {
+    const courseMaterials = [
+      { id: "course1-everyone", batchId: null, courseId: 1, audienceTeams: [] },
+      { id: "course1-online-group", batchId: null, courseId: 1, audienceTeams: ["ONLINE_GROUP"] },
+      { id: "course1-physical-only", batchId: null, courseId: 1, audienceTeams: ["PHYSICAL_GROUP"] },
+      { id: "course2-everyone", batchId: null, courseId: 2, audienceTeams: [] },
+      { id: "batch-old", batchId: 10, courseId: 1, audienceTeams: [] },
+      { id: "batch-new", batchId: 99, courseId: 1, audienceTeams: [] },
+    ];
+    // Brand-new student enrolled in a newly created batch 99 of course 1
+    const where = studentMaterialRepository.studentVisibleWhere(
+      [{ batchId: 99, courseId: 1, team: "ONLINE_GROUP" }],
+      new Date()
+    );
+    const seen = courseMaterials.filter((m) => passesTeamRule(where, m)).map((m) => m.id);
+    assert.deepStrictEqual(seen, ["course1-everyone", "course1-online-group", "batch-new"]);
   });
 
   await test("13. A file is uploaded once for a course-wide upload, and removed if saving fails", async () => {
@@ -322,6 +368,20 @@ async function run() {
     assert.deepStrictEqual(updated.audienceTeams, ["ONLINE_INDIVIDUAL"]);
     await materialService.updateMaterial(7, { audienceTeams: "[]" });
     assert.deepStrictEqual(updated.audienceTeams, []);
+  });
+
+  await test("15b. A course-wide material (batchId: null) can be updated without requiring a batch", async () => {
+    let updated = null;
+    materialRepository.getModuleById = async (id) => (id === 5 ? { moduleId: 5, courseId: 1 } : null);
+    materialRepository.getCourseById = async () => ({ courseId: 1, durationWeeks: 12 });
+    materialRepository.getMaterialById = async () => ({ materialId: 8, materialType: "LINK", category: "GUIDELINE", batchId: null, moduleId: 5 });
+    materialRepository.updateMaterial = async (id, data) => {
+      updated = data;
+      return { materialId: id, ...data };
+    };
+    await materialService.updateMaterial(8, { weekNumber: 4, visibility: "HIDDEN" });
+    assert.strictEqual(updated.weekNumber, 4);
+    assert.strictEqual(updated.visibility, "HIDDEN");
   });
 
   function stubDelete(othersUsingFile) {
@@ -402,6 +462,222 @@ async function run() {
   });
 
   restoreStubs();
+
+  // -------------------------------------------------------------------------
+  // Copies of one upload, deleting, opening, modules
+  // -------------------------------------------------------------------------
+  await test("22. A multi-batch upload gives its copies one shared group", async () => {
+    const created = [];
+    const prismaStub = {
+      lectureMaterial: { create: ({ data }) => (created.push(data), data) },
+      $transaction: async (ops) => ops,
+    };
+    const dbPath = require.resolve("../src/config/db");
+    const saved = require.cache[dbPath].exports;
+    Object.assign(require.cache[dbPath].exports, prismaStub);
+    try {
+      await originals.material.createMaterialsForBatches({ title: "Notes" }, [10, 11]);
+    } finally {
+      Object.keys(prismaStub).forEach((key) => delete saved[key]);
+    }
+    assert.strictEqual(created.length, 2);
+    assert.ok(created[0].copyGroupId, "copies carry a group");
+    assert.strictEqual(created[0].copyGroupId, created[1].copyGroupId);
+  });
+
+  await test("23. Editing one copy changes every copy, batch excepted", async () => {
+    let others = null;
+    materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "LINK", category: "GUIDELINE", batchId: 10, moduleId: 5, copyGroupId: "g1" });
+    materialRepository.updateMaterial = async (id, data) => ({ materialId: id, ...data });
+    materialRepository.updateOtherCopies = async (group, excludeId, data) => {
+      others = { group, excludeId, data };
+      return 1;
+    };
+    await materialService.updateMaterial(7, { title: "Renamed", allowDownload: "false" });
+    assert.deepStrictEqual(others.group, "g1");
+    assert.strictEqual(others.excludeId, 7);
+    assert.strictEqual(others.data.title, "Renamed");
+    assert.strictEqual(others.data.allowDownload, false);
+  });
+
+  await test("23b. Switching the watermark off is saved, on every copy", async () => {
+    let saved = null;
+    let others = null;
+    materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "PDF", category: "GUIDELINE", batchId: 10, moduleId: 5, copyGroupId: "g1" });
+    materialRepository.updateMaterial = async (id, data) => ((saved = data), { materialId: id, ...data });
+    materialRepository.updateOtherCopies = async (group, excludeId, data) => ((others = data), 1);
+    await materialService.updateMaterial(7, { showWatermark: "false" });
+    assert.strictEqual(saved.showWatermark, false);
+    assert.strictEqual(others.showWatermark, false);
+  });
+
+  await test("24. A single material does not touch other rows", async () => {
+    let touched = false;
+    materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "LINK", category: "GUIDELINE", batchId: 10, moduleId: 5, copyGroupId: null });
+    materialRepository.updateMaterial = async (id, data) => ({ materialId: id, ...data });
+    materialRepository.updateOtherCopies = async () => ((touched = true), 0);
+    await materialService.updateMaterial(7, { title: "Renamed" });
+    assert.strictEqual(touched, false);
+  });
+
+  await test("25. A material students have opened can be deleted, with every copy", async () => {
+    let deletedOthers = null;
+    let deletedFiles = [];
+    materialRepository.getMaterialWithDependencyCounts = async () => ({
+      materialId: 7, materialType: "PDF", fileUrl: "https://acc.r2.cloudflarestorage.com/materials/a.pdf",
+      copyGroupId: "g1", _count: { materialProgress: 4 },
+    });
+    materialRepository.deleteOtherCopies = async (group, excludeId) => ((deletedOthers = { group, excludeId }), 2);
+    materialRepository.deleteMaterial = async (id) => ({ materialId: id });
+    materialRepository.countOtherMaterialsUsingFile = async () => 0;
+    storageService.extractKeyFromUrl = () => "materials/a.pdf";
+    storageService.deleteFile = async (key) => deletedFiles.push(key);
+    const result = await materialService.deleteMaterial(7);
+    assert.strictEqual(result.materialId, 7);
+    assert.deepStrictEqual(deletedOthers, { group: "g1", excludeId: 7 });
+    assert.deepStrictEqual(deletedFiles, ["materials/a.pdf"], "the shared file goes once nothing uses it");
+  });
+
+  await test("26. The admin download can answer with the link instead of redirecting", async () => {
+    materialRepository.getMaterialById = async () => ({ materialId: 7, materialType: "PDF", fileUrl: "https://acc.r2.cloudflarestorage.com/materials/a.pdf", fileName: "a.pdf" });
+    storageService.extractKeyFromUrl = () => "materials/a.pdf";
+    let signedInline = null;
+    storageService.getSignedDownloadUrl = async ({ inline }) => ((signedInline = inline), "https://signed.test/a.pdf");
+    const res = {
+      statusCode: 200, body: null, redirected: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+      redirect(code, url) { this.redirected = url; return this; },
+    };
+    await materialController.downloadMaterial(
+      { params: { materialId: "7" }, query: { format: "json", inline: "1" }, user: { role: "ADMIN" } },
+      res
+    );
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.data.url, "https://signed.test/a.pdf");
+    assert.strictEqual(signedInline, true);
+    assert.strictEqual(res.redirected, null);
+  });
+
+  await test("27. A module that still has materials or recordings cannot be deleted", async () => {
+    stubMainModule();
+    let deleted = false;
+    courseRepository.countModuleContent = async () => ({ materials: 2, recordings: 1 });
+    courseRepository.deleteModule = async () => ((deleted = true), { moduleId: 5 });
+    await expectStatus(() => courseService.deleteModule(1, 5), 409, "2 materials and 1 recording");
+    assert.strictEqual(deleted, false);
+  });
+
+  await test("28. An empty module can be deleted", async () => {
+    stubMainModule();
+    courseRepository.countModuleContent = async () => ({ materials: 0, recordings: 0 });
+    courseRepository.deleteModule = async () => ({ moduleId: 5 });
+    const result = await courseService.deleteModule(1, 5);
+    assert.strictEqual(result.moduleId, 5);
+  });
+
+  await test("28b. A Recordings-only module takes no materials", async () => {
+    stubCreateRepo();
+    const original = materialRepository.getModuleById;
+    materialRepository.getModuleById = async (id) =>
+      id === 5 ? { moduleId: 5, courseId: 1, contentType: "RECORDINGS" } : null;
+    try {
+      await assert.rejects(
+        () => materialService.createMaterial({ ...LINK_MATERIAL, batchId: 10 }, null, 1),
+        /recordings only/
+      );
+    } finally {
+      materialRepository.getModuleById = original;
+    }
+  });
+
+  await test("28c. A module cannot switch away from content it still holds", async () => {
+    stubMainModule();
+    courseRepository.countModuleContent = async () => ({ materials: 3, recordings: 0 });
+    courseRepository.updateModule = async () => ({ moduleId: 5 });
+    await assert.rejects(() => courseService.updateModule(1, 5, { contentType: "recordings" }), /still has 3 materials/);
+    // Materials, or Both, keep what it holds
+    assert.strictEqual((await courseService.updateModule(1, 5, { contentType: "MATERIALS" })).moduleId, 5);
+    assert.strictEqual((await courseService.updateModule(1, 5, { contentType: "BOTH" })).moduleId, 5);
+    await assert.rejects(() => courseService.updateModule(1, 5, { contentType: "VIDEOS" }), /Invalid module type/);
+  });
+
+  await test("28d. A sub-module goes under a main module of the same course, one level only", async () => {
+    stubMainModule();
+    courseRepository.getCourseById = async () => ({ courseId: 1 });
+    courseRepository.getNextModuleOrder = async () => 7;
+    let created = null;
+    courseRepository.createModule = async (courseId, data) => (created = { courseId, ...data });
+    courseRepository.getModuleInCourse = async (id) =>
+      Number(id) === 5
+        ? { moduleId: 5, courseId: 1, parentModuleId: null, contentType: "RECORDINGS" }
+        : Number(id) === 6
+          ? { moduleId: 6, courseId: 1, parentModuleId: 5, contentType: "RECORDINGS" }
+          : null;
+    // Takes the main module's type, whatever was asked
+    await courseService.createModule(1, { moduleName: "Cardiology", parentModuleId: "5", contentType: "MATERIALS" });
+    assert.strictEqual(created.parentModuleId, 5);
+    assert.strictEqual(created.contentType, "RECORDINGS");
+    // No sub-module under a sub-module, and none under another course's module
+    await expectStatus(() => courseService.createModule(1, { moduleName: "X", parentModuleId: 6 }), 400, "cannot have its own sub-modules");
+    await expectStatus(() => courseService.createModule(1, { moduleName: "X", parentModuleId: 99 }), 400, "not found in this course");
+    // A plain module stays a main module
+    await courseService.createModule(1, { moduleName: "Renal" });
+    assert.strictEqual(created.parentModuleId, null);
+  });
+
+  await test("28e. Sub-modules follow the main module: type, and delete order", async () => {
+    stubMainModule();
+    courseRepository.countModuleContent = async (id) =>
+      Number(id) === 6 ? { materials: 2, recordings: 0 } : { materials: 0, recordings: 0 };
+    courseRepository.getModuleInCourse = async (id) =>
+      Number(id) === 6
+        ? { moduleId: 6, courseId: 1, parentModuleId: 5, contentType: "BOTH" }
+        : { moduleId: Number(id), courseId: 1, parentModuleId: null, contentType: "BOTH" };
+    courseRepository.getSubModules = async (id) => (Number(id) === 5 ? [{ moduleId: 6, moduleName: "Cardiology" }] : []);
+    let carried = null;
+    courseRepository.setSubModulesContentType = async (id, type) => ((carried = [id, type]), { count: 1 });
+    courseRepository.updateModule = async (id) => ({ moduleId: Number(id) });
+    // A sub-module's type is its main module's
+    await expectStatus(() => courseService.updateModule(1, 6, { contentType: "RECORDINGS" }), 400, "main module");
+    // The main module cannot drop a kind its sub-modules still hold
+    await expectStatus(() => courseService.updateModule(1, 5, { contentType: "RECORDINGS" }), 409, "sub-modules still have 2 materials");
+    // ...and a type it can take is carried down to them
+    await courseService.updateModule(1, 5, { contentType: "MATERIALS" });
+    assert.deepStrictEqual(carried, [5, "MATERIALS"]);
+    // A main module with sub-modules cannot be deleted
+    let deleted = false;
+    courseRepository.deleteModule = async () => ((deleted = true), { moduleId: 5 });
+    await expectStatus(() => courseService.deleteModule(1, 5), 409, "1 sub-module");
+    assert.strictEqual(deleted, false);
+  });
+
+  await test("29. The overview lists courses, modules in order, and each module's summary", async () => {
+    materialRepository.getCoursesWithModules = async () => [
+      {
+        courseId: 1, courseName: "MRCGP", coverImageKey: null, status: "ACTIVE",
+        modules: [
+          { moduleId: 5, moduleName: "Cardiology", moduleOrder: 1, status: "ACTIVE" },
+          { moduleId: 6, moduleName: "Renal", moduleOrder: 2, status: "INACTIVE" },
+        ],
+      },
+    ];
+    materialRepository.getModuleMaterialBreakdown = async () => [
+      { moduleId: 5, category: "SHORT_NOTE", visibility: "VISIBLE", status: "ACTIVE", allowDownload: true, _count: { _all: 2 } },
+      { moduleId: 5, category: "GUIDELINE", visibility: "HIDDEN", status: "INACTIVE", allowDownload: false, _count: { _all: 1 } },
+    ];
+    const [course] = await materialService.getMaterialOverview();
+    assert.strictEqual(course.materialCount, 3);
+    assert.deepStrictEqual(course.modules.map((m) => m.moduleId), [5, 6]);
+    const cardio = course.modules[0].summary;
+    assert.strictEqual(cardio.total, 3);
+    assert.strictEqual(cardio.hidden, 1);
+    assert.strictEqual(cardio.noDownload, 1);
+    assert.strictEqual(cardio.byCategory.SHORT_NOTE, 2);
+    assert.strictEqual(cardio.byCategory.GUIDELINE, 1);
+    assert.strictEqual(course.modules[1].summary.total, 0, "an empty module is listed with zero");
+    assert.strictEqual(course.modules[1].status, "INACTIVE");
+  });
 
   console.log("\n" + "=".repeat(80));
   console.log(`MATERIAL TEAMS TESTS SUMMARY: Passed: ${passed}, Failed: ${failed}`);
