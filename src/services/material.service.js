@@ -1,6 +1,7 @@
 const materialRepository = require("../repositories/material.repository");
 const storageService = require("./storage.service");
 const pdfService = require("./pdf.service");
+const { sanitizeNote, noteToPlainText, noteVisibleText } = require("../utils/noteHtml");
 const { normalizeAudienceTeams } = require("../config/studentTeams");
 
 /**
@@ -85,6 +86,13 @@ const MAX_TARGET_BATCHES = 50;
  * @param {number} [statusCode]
  * @returns {Error}
  */
+/** A Recordings-only module holds no materials. */
+function assertModuleTakesMaterials(moduleRecord) {
+  if (moduleRecord.contentType === "RECORDINGS") {
+    throw httpError("This module is for recordings only. Choose a Materials module, or change its type to Both.");
+  }
+}
+
 function httpError(message, statusCode = 400) {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -277,7 +285,8 @@ function summaryFileName(title) {
 async function renderAndStoreSummaryPdf({ title, textContent, category }) {
   const pdfBuffer = await pdfService.generateSummaryPdf({
     title,
-    content: textContent,
+    // The PDF copy is plain lines; the formatted note is what students read on screen
+    content: noteToPlainText(textContent),
     subtitle: CATEGORY_LABELS[category] || undefined,
   });
 
@@ -307,20 +316,27 @@ function normalizeTextContent(value) {
   if (!value || typeof value !== "string" || value.trim().length === 0) {
     throw httpError("Summary text (textContent) is required for TEXT material");
   }
-  if (value.length > pdfService.MAX_TEXT_LENGTH) {
+  // Formatted notes keep only safe formatting; plain text is unchanged.
+  const clean = sanitizeNote(value);
+  if (noteVisibleText(clean).length === 0) {
+    throw httpError("Summary text (textContent) is required for TEXT material");
+  }
+  if (clean.length > pdfService.MAX_TEXT_LENGTH) {
     throw httpError(
       `Summary text is too long. Maximum allowed length is ${pdfService.MAX_TEXT_LENGTH} characters`
     );
   }
-  return value;
+  return clean;
 }
 
 /**
  * The batches a new material goes to.
  *
- * A course-wide upload sends batchIds (an array, JSON array string or
- * comma-separated string, since materials arrive as multipart form data); a
- * single-batch upload sends batchId as before.
+ * A course-wide upload with specific batches sends batchIds (an array, JSON
+ * array string or comma-separated string, since materials arrive as multipart
+ * form data); a single-batch upload sends batchId; leaving both blank (or
+ * sending an empty batchIds list) returns [] to store a course-level material
+ * (batchId = null) visible to all current and future batches of the course.
  *
  * @param {*} batchIds
  * @param {*} batchId
@@ -328,8 +344,11 @@ function normalizeTextContent(value) {
  */
 function normalizeTargetBatchIds(batchIds, batchId) {
   if (isBlank(batchIds)) {
-    if (isBlank(batchId) || !Number.isInteger(Number(batchId)) || Number(batchId) <= 0) {
-      throw httpError("Batch ID is required and must be a positive integer");
+    if (isBlank(batchId)) {
+      return [];
+    }
+    if (!Number.isInteger(Number(batchId)) || Number(batchId) <= 0) {
+      throw httpError("Batch ID must be a positive integer");
     }
     return [Number(batchId)];
   }
@@ -353,7 +372,7 @@ function normalizeTargetBatchIds(batchIds, batchId) {
 
   const ids = [...new Set(list.filter((v) => !isBlank(v) && String(v).trim() !== "").map(Number))];
   if (ids.length === 0) {
-    throw httpError("Select at least one batch");
+    return [];
   }
   if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
     throw httpError("Every batch ID must be a positive integer");
@@ -538,7 +557,7 @@ async function createMaterial(inputData, file, uploaderId) {
     assertFileMatchesType(upperMaterialType, file);
   }
 
-  // 14. Verify Module and Batch existence in DB
+  // 14. Verify Module and (if provided) Batch existence in DB
   const [moduleRecord, ...batchRecords] = await Promise.all([
     materialRepository.getModuleById(numericModuleId),
     ...targetBatchIds.map((id) => materialRepository.getBatchById(id)),
@@ -547,13 +566,13 @@ async function createMaterial(inputData, file, uploaderId) {
   if (!moduleRecord) {
     throw httpError("Module not found", 404);
   }
+  assertModuleTakesMaterials(moduleRecord);
 
   if (batchRecords.some((b) => !b)) {
     throw httpError("Batch not found", 404);
   }
-  const batchRecord = batchRecords[0];
 
-  // 15. Cross-relation validation: Module and every Batch must belong to the same Course
+  // 15. Cross-relation validation: Module and every selected Batch must belong to the same Course
   if (batchRecords.some((b) => b.courseId !== moduleRecord.courseId)) {
     throw httpError(
       targetBatchIds.length > 1
@@ -564,7 +583,7 @@ async function createMaterial(inputData, file, uploaderId) {
 
   // 15b. A week only means something relative to its course's length.
   if (normalizedWeekNumber !== null) {
-    const courseRecord = await materialRepository.getCourseById(batchRecord.courseId);
+    const courseRecord = await materialRepository.getCourseById(moduleRecord.courseId);
     assertWeekFitsCourse(normalizedWeekNumber, courseRecord);
   }
 
@@ -627,6 +646,10 @@ async function createMaterial(inputData, file, uploaderId) {
       status: normalizedStatus,
       audienceTeams: normalizedAudienceTeams,
     };
+
+    if (targetBatchIds.length === 0) {
+      return await materialRepository.createMaterial({ ...materialPayload, batchId: null });
+    }
 
     if (targetBatchIds.length === 1) {
       return await materialRepository.createMaterial({ ...materialPayload, batchId: targetBatchIds[0] });
@@ -734,20 +757,18 @@ async function getMaterials(queryParams = {}) {
     }
   }
 
-  // 1b. Filter by courseId, resolved through the batch relation.
+  // 1b. Filter by courseId, resolved through the module relation.
   //
-  //     A material has no courseId column of its own: it reaches a course via
-  //     its batch and via its module. createMaterial and updateMaterial both
-  //     refuse to link a module and a batch from different courses, so the two
-  //     paths always agree and the batch relation is the deterministic one to
-  //     filter on. Combining courseId with batchId narrows rather than
-  //     conflicts: the batch must match and belong to that course.
+  //     Every material belongs to a module (which belongs to a course), while
+  //     batchId is optional for course-wide materials. Filtering through module
+  //     therefore returns both batch-specific and course-wide materials for the
+  //     course, and combining courseId with batchId still narrows cleanly.
   if (!isBlank(courseId)) {
     const num = Number(courseId);
     if (!Number.isInteger(num) || num <= 0) {
       throw httpError("Invalid courseId. Must be a positive integer");
     }
-    where.batch = { courseId: num };
+    where.module = { courseId: num };
   }
 
   // 2. Filter by moduleId
@@ -756,7 +777,8 @@ async function getMaterials(queryParams = {}) {
     if (!Number.isInteger(num) || num <= 0) {
       throw httpError("Invalid moduleId. Must be a positive integer");
     }
-    where.moduleId = num;
+    // A main module brings its sub-modules' materials along
+    where.AND = [...(where.AND || []), { OR: [{ moduleId: num }, { module: { parentModuleId: num } }] }];
   }
 
   // 3. Filter by batchId
@@ -929,6 +951,18 @@ async function getMaterials(queryParams = {}) {
 
   const totalPages = Math.ceil(total / normalizedLimit) || 0;
 
+  // A material uploaded for several batches is listed once per batch; each row
+  // names all of them, so the admin can see that a change reaches every copy.
+  const grouped = materials.filter((m) => m.copyGroupId);
+  if (grouped.length > 0) {
+    const batchesByGroup = await materialRepository.getCopyGroupBatches(
+      grouped.map((m) => m.copyGroupId)
+    );
+    grouped.forEach((m) => {
+      m.copyBatches = batchesByGroup.get(m.copyGroupId) || [];
+    });
+  }
+
   return {
     materials,
     pagination: {
@@ -938,6 +972,58 @@ async function getMaterials(queryParams = {}) {
       totalPages,
     },
   };
+}
+
+/**
+ * The admin's way into materials: every course, its modules, and a summary of
+ * each module's materials (by category, hidden, download blocked). Recordings
+ * are left out; they live in the Recordings module.
+ *
+ * @returns {Promise<object[]>}
+ */
+async function getMaterialOverview() {
+  const [courses, rows] = await Promise.all([
+    materialRepository.getCoursesWithModules(),
+    materialRepository.getModuleMaterialBreakdown(),
+  ]);
+
+  const emptySummary = () => ({
+    total: 0,
+    hidden: 0,
+    noDownload: 0,
+    byCategory: Object.fromEntries(ALLOWED_CATEGORIES.map((c) => [c, 0])),
+  });
+
+  const byModule = new Map();
+  rows.forEach((row) => {
+    if (!byModule.has(row.moduleId)) byModule.set(row.moduleId, emptySummary());
+    const summary = byModule.get(row.moduleId);
+    const count = row._count._all;
+    summary.total += count;
+    summary.byCategory[row.category] = (summary.byCategory[row.category] || 0) + count;
+    // Hiding a material in the admin sets both fields; either one hides it.
+    if (row.visibility === "HIDDEN" || row.status === "INACTIVE") summary.hidden += count;
+    if (!row.allowDownload) summary.noDownload += count;
+  });
+
+  return courses.map((course) => {
+    const modules = course.modules.map((m) => ({
+      moduleId: m.moduleId,
+      parentModuleId: m.parentModuleId ?? null,
+      moduleName: m.moduleName,
+      moduleOrder: m.moduleOrder,
+      status: m.status,
+      summary: byModule.get(m.moduleId) || emptySummary(),
+    }));
+    return {
+      courseId: course.courseId,
+      courseName: course.courseName,
+      coverImageKey: course.coverImageKey ?? null,
+      status: course.status,
+      materialCount: modules.reduce((sum, m) => sum + m.summary.total, 0),
+      modules,
+    };
+  });
 }
 
 /**
@@ -1026,7 +1112,7 @@ async function getMaterialForDownload(materialIdParam, requester = null) {
  * @param {object} material
  * @returns {Promise<string>}
  */
-async function resolveDownloadUrl(material) {
+async function resolveDownloadUrl(material, { inline = false } = {}) {
   if (material.materialType === "LINK") {
     return material.fileUrl;
   }
@@ -1040,7 +1126,8 @@ async function resolveDownloadUrl(material) {
   return await storageService.getSignedDownloadUrl({
     key,
     downloadFileName: material.fileName || undefined,
-    inline: material.materialType === "IMAGE",
+    // Opening shows PDFs and images in the browser; downloading saves them
+    inline: inline || material.materialType === "IMAGE",
   });
 }
 
@@ -1070,6 +1157,7 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     fileUrl,
     textContent,
     allowDownload,
+    showWatermark,
     durationSecs,
     pageCount,
     version,
@@ -1154,6 +1242,11 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     dataToUpdate.allowDownload = normalizeBoolean(allowDownload, "allowDownload");
   }
 
+  // 7b. showWatermark (the LMS viewer's name-and-email overlay)
+  if (!isBlank(showWatermark)) {
+    dataToUpdate.showWatermark = normalizeBoolean(showWatermark, "showWatermark");
+  }
+
   // 8. Numeric fields
   if (durationSecs !== undefined) {
     if (durationSecs === null || durationSecs === "") {
@@ -1206,7 +1299,7 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
 
   // 10. Effective Module and Batch validation
   let effectiveModuleId = existingMaterial.moduleId;
-  let effectiveBatchId = existingMaterial.batchId;
+  let effectiveBatchId = existingMaterial.batchId ?? null;
 
   if (!isBlank(moduleId)) {
     const num = Number(moduleId);
@@ -1217,31 +1310,41 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
     effectiveModuleId = num;
   }
 
-  if (!isBlank(batchId)) {
-    const num = Number(batchId);
-    if (!Number.isInteger(num) || num <= 0) {
-      throw httpError("Invalid batchId. Must be a positive integer");
+  if (batchId !== undefined) {
+    if (batchId === null || batchId === "") {
+      dataToUpdate.batchId = null;
+      effectiveBatchId = null;
+    } else {
+      const num = Number(batchId);
+      if (!Number.isInteger(num) || num <= 0) {
+        throw httpError("Invalid batchId. Must be a positive integer");
+      }
+      dataToUpdate.batchId = num;
+      effectiveBatchId = num;
     }
-    dataToUpdate.batchId = num;
-    effectiveBatchId = num;
   }
 
+  let resolvedModuleRecord = null;
   if (dataToUpdate.moduleId !== undefined || dataToUpdate.batchId !== undefined) {
     const [moduleRecord, batchRecord] = await Promise.all([
       materialRepository.getModuleById(effectiveModuleId),
-      materialRepository.getBatchById(effectiveBatchId),
+      effectiveBatchId !== null ? materialRepository.getBatchById(effectiveBatchId) : Promise.resolve(null),
     ]);
 
     if (!moduleRecord) {
       throw httpError("Module not found", 404);
     }
+    assertModuleTakesMaterials(moduleRecord);
+    resolvedModuleRecord = moduleRecord;
 
-    if (!batchRecord) {
-      throw httpError("Batch not found", 404);
-    }
+    if (effectiveBatchId !== null) {
+      if (!batchRecord) {
+        throw httpError("Batch not found", 404);
+      }
 
-    if (moduleRecord.courseId !== batchRecord.courseId) {
-      throw httpError("Module and Batch belong to different courses and cannot be linked");
+      if (moduleRecord.courseId !== batchRecord.courseId) {
+        throw httpError("Module and Batch belong to different courses and cannot be linked");
+      }
     }
   }
 
@@ -1257,16 +1360,19 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
       ? dataToUpdate.weekNumber
       : existingMaterial.weekNumber ?? null;
 
-  // Re-check the week whenever it moved or the batch under it did.
+  // Re-check the week whenever it moved or the module/batch under it did.
   if (
     effectiveWeekNumber !== null &&
-    (dataToUpdate.weekNumber !== undefined || dataToUpdate.batchId !== undefined)
+    (dataToUpdate.weekNumber !== undefined ||
+      dataToUpdate.moduleId !== undefined ||
+      dataToUpdate.batchId !== undefined)
   ) {
-    const batchRecord = await materialRepository.getBatchById(effectiveBatchId);
-    if (!batchRecord) {
-      throw httpError("Batch not found", 404);
+    const moduleRecord =
+      resolvedModuleRecord || (await materialRepository.getModuleById(effectiveModuleId));
+    if (!moduleRecord) {
+      throw httpError("Module not found", 404);
     }
-    const courseRecord = await materialRepository.getCourseById(batchRecord.courseId);
+    const courseRecord = await materialRepository.getCourseById(moduleRecord.courseId);
     assertWeekFitsCourse(effectiveWeekNumber, courseRecord);
   }
 
@@ -1353,6 +1459,14 @@ async function updateMaterial(materialIdParam, updateData = {}, replacementFile 
 
   try {
     const updatedRecord = await materialRepository.updateMaterial(numericMaterialId, dataToUpdate);
+    // The other batches' copies of this upload get the same change.
+    if (existingMaterial.copyGroupId) {
+      await materialRepository.updateOtherCopies(
+        existingMaterial.copyGroupId,
+        numericMaterialId,
+        dataToUpdate
+      );
+    }
 
     // The previous R2 object is only removed once the row that referenced it is
     // gone, so a failed update can never leave a row pointing at a deleted file.
@@ -1406,13 +1520,8 @@ async function deleteMaterial(materialIdParam) {
     throw httpError(VIDEO_DISALLOWED_MESSAGE);
   }
 
-  // 3. Relational integrity check: check materialProgress dependencies
-  if (materialWithCounts._count && materialWithCounts._count.materialProgress > 0) {
-    throw httpError(
-      `Cannot delete material: dependent student progress records exist (${materialWithCounts._count.materialProgress} record(s)). Please remove or archive them first.`,
-      409
-    );
-  }
+  // 3. Students' "opened" records go with the material (the database cascades
+  //    them), so a material that has been read can still be deleted.
 
   // 4. Determine if an R2 object should be deleted after DB delete
   let r2KeyToDelete = null;
@@ -1420,7 +1529,10 @@ async function deleteMaterial(materialIdParam) {
     r2KeyToDelete = storageService.extractKeyFromUrl(materialWithCounts.fileUrl);
   }
 
-  // 5. Delete database record
+  // 5. Delete database record, and the other batches' copies of the upload
+  if (materialWithCounts.copyGroupId) {
+    await materialRepository.deleteOtherCopies(materialWithCounts.copyGroupId, numericMaterialId);
+  }
   const deletedMaterial = await materialRepository.deleteMaterial(numericMaterialId);
 
   // 6. Delete managed R2 storage object only after successful database deletion,
@@ -1479,6 +1591,7 @@ async function createMaterialsBulk(inputData, files = [], uploaderId) {
 }
 
 module.exports = {
+  getMaterialOverview,
   createMaterial,
   createMaterialsBulk,
   getMaterials,

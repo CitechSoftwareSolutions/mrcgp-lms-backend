@@ -111,6 +111,17 @@ function setupStubs() {
       }
       // moduleId filter
       if (where.moduleId && mat.moduleId !== where.moduleId) return false;
+      // a module filter that also takes its sub-modules
+      for (const clause of where.AND || []) {
+        if (Array.isArray(clause.OR) && clause.OR.some((alt) => "moduleId" in alt)) {
+          const ok = clause.OR.some(
+            (alt) =>
+              (alt.moduleId !== undefined && alt.moduleId === mat.moduleId) ||
+              (alt.module?.parentModuleId !== undefined && alt.module.parentModuleId === (mat.parentModuleId ?? null))
+          );
+          if (!ok) return false;
+        }
+      }
       // batchId filter
       if (where.batchId && mat.batchId !== where.batchId) return false;
       // visibility filter

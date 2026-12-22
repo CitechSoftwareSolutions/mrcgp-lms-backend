@@ -56,6 +56,13 @@ enum ModuleStatus {
   INACTIVE
 }
 
+/// What a module holds: it is shown under Materials, Recordings, or both
+enum ModuleContentType {
+  MATERIALS
+  RECORDINGS
+  BOTH
+}
+
 // How a material is delivered. VIDEO is owned by the Recordings module
 // (/api/recordings) and is never produced or returned by /api/materials.
 enum MaterialType {
@@ -497,11 +504,16 @@ model Module {
   moduleOrder      Int          @map("module_order")
   description      String?      @map("description")
   status           ModuleStatus @map("status")
+  contentType      ModuleContentType @default(BOTH) @map("content_type")
   bannerImageUrl   String?      @map("banner_image_url")
   curriculumText   String?      @map("curriculum_text")
   curriculumPdfUrl String?      @map("curriculum_pdf_url")
+  /// A sub-module's main module; null for a main module. One level only.
+  parentModuleId   Int?         @map("parent_module_id")
 
   course             Course                   @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+  parent             Module?                  @relation("ModuleSubModules", fields: [parentModuleId], references: [moduleId], onDelete: Restrict)
+  subModules         Module[]                 @relation("ModuleSubModules")
   lectureMaterials   LectureMaterial[]
   exams              Exam[]
   assignments        Assignment[]
@@ -511,13 +523,14 @@ model Module {
   bulkUploadItems    QuestionBulkUploadItem[]
   mockExams          StudentMockExam[]
 
+  @@index([parentModuleId])
   @@map("modules")
 }
 
 model LectureMaterial {
   materialId    Int                @id @default(autoincrement()) @map("material_id")
   moduleId      Int                @map("module_id")
-  batchId       Int                @map("batch_id")
+  batchId       Int?               @map("batch_id")
   category      MaterialCategory   @default(OTHER) @map("category")
   materialType  MaterialType       @map("material_type")
   // Which week of the course this material belongs to, 1-based. Optional: a
@@ -534,6 +547,8 @@ model LectureMaterial {
   // lives in R2 at fileUrl; this column keeps the source so it stays editable.
   textContent   String?            @map("text_content")
   allowDownload Boolean            @default(true) @map("allow_download")
+  /// Draw the student's name and email over the material in the LMS viewer
+  showWatermark Boolean            @default(true) @map("show_watermark")
   vimeoVideoId  String?            @map("vimeo_video_id")
   thumbnailUrl  String?            @map("thumbnail_url")
   durationSecs  Int?               @map("duration_secs")
@@ -544,17 +559,22 @@ model LectureMaterial {
   uploadedBy    Int                @map("uploaded_by")
   uploadedAt    DateTime           @default(now()) @map("uploaded_at")
   status        MaterialStatus     @default(ACTIVE) @map("status")
-  /// Teams in the batch who may see this material. Empty means every student of the batch.
+  /// Teams in the batch (or course, when batchId is null) who may see this material. Empty means everyone.
   audienceTeams StudentTeam[]      @default([]) @map("audience_teams")
+  /// Shared by the copies one upload made for several batches, so an edit,
+  /// toggle or delete reaches every copy. Null for a single material.
+  copyGroupId   String?            @map("copy_group_id")
 
   module           Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
-  batch            Batch              @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  batch            Batch?             @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
   uploader         User               @relation(fields: [uploadedBy], references: [userId], onDelete: Restrict)
   materialProgress MaterialProgress[]
 
   @@index([batchId, materialType])
+  @@index([moduleId, materialType])
   @@index([category])
   @@index([batchId, weekNumber])
+  @@index([copyGroupId])
   @@map("lecture_materials")
 }
 

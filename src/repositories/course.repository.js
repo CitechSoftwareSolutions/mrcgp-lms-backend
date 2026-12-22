@@ -406,10 +406,39 @@ async function createModule(courseId, data) {
       moduleOrder: data.moduleOrder,
       description: data.description ?? null,
       status: data.status || "ACTIVE",
+      contentType: data.contentType || "BOTH",
       bannerImageUrl: data.bannerImageUrl ?? null,
       curriculumText: data.curriculumText ?? null,
       curriculumPdfUrl: data.curriculumPdfUrl ?? null,
+      parentModuleId: data.parentModuleId ?? null,
     },
+  });
+}
+
+/**
+ * A module of this course, or null.
+ * @param {number} moduleId
+ * @param {number} courseId
+ */
+async function getModuleInCourse(moduleId, courseId) {
+  return await prisma.module.findFirst({
+    where: { moduleId: Number(moduleId), courseId: Number(courseId) },
+  });
+}
+
+/** The sub-modules of a main module. */
+async function getSubModules(moduleId) {
+  return await prisma.module.findMany({
+    where: { parentModuleId: Number(moduleId) },
+    select: { moduleId: true, moduleName: true },
+  });
+}
+
+/** Sub-modules always share their main module's type. */
+async function setSubModulesContentType(moduleId, contentType) {
+  return await prisma.module.updateMany({
+    where: { parentModuleId: Number(moduleId) },
+    data: { contentType },
   });
 }
 
@@ -434,6 +463,7 @@ async function updateModule(moduleId, courseId, data) {
       ...(data.moduleOrder !== undefined && { moduleOrder: data.moduleOrder }),
       ...(data.description !== undefined && { description: data.description }),
       ...(data.status !== undefined && { status: data.status }),
+      ...(data.contentType !== undefined && { contentType: data.contentType }),
       ...(data.bannerImageUrl !== undefined && { bannerImageUrl: data.bannerImageUrl }),
       ...(data.curriculumText !== undefined && { curriculumText: data.curriculumText }),
       ...(data.curriculumPdfUrl !== undefined && { curriculumPdfUrl: data.curriculumPdfUrl }),
@@ -447,6 +477,23 @@ async function updateModule(moduleId, courseId, data) {
  * @param {number} courseId
  * @returns {Promise<object|null>}
  */
+/**
+ * How many materials and recordings a module holds. Deleting the module would
+ * delete them (and students' progress on them) with it.
+ *
+ * @param {number} moduleId
+ * @returns {Promise<{ materials: number, recordings: number }>}
+ */
+async function countModuleContent(moduleId) {
+  const [materials, recordings] = await Promise.all([
+    prisma.lectureMaterial.count({
+      where: { moduleId: Number(moduleId), materialType: { not: "VIDEO" } },
+    }),
+    prisma.lectureMaterial.count({ where: { moduleId: Number(moduleId), materialType: "VIDEO" } }),
+  ]);
+  return { materials, recordings };
+}
+
 async function deleteModule(moduleId, courseId) {
   const existing = await prisma.module.findFirst({
     where: { moduleId: Number(moduleId), courseId: Number(courseId) },
@@ -647,9 +694,13 @@ module.exports = {
   createModule,
   updateModule,
   deleteModule,
+  countModuleContent,
   getNextModuleOrder,
   getCourseSharingInfo,
   setCourseCoverKey,
   getPublicFreeCourses,
   getPublicCatalogueCourses,
+  getModuleInCourse,
+  getSubModules,
+  setSubModulesContentType,
 };

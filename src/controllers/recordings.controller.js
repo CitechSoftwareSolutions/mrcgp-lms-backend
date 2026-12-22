@@ -1,5 +1,5 @@
 const prisma = require("../config/db");
-const { parseVimeoVideoId } = require("../utils/vimeo");
+const { parseVimeoVideoId, fetchVimeoDetails } = require("../utils/vimeo");
 const { BadRequestError, NotFoundError } = require("../utils/errors");
 const storageService = require("../services/storage.service");
 
@@ -98,15 +98,25 @@ function parseThumbnail(value) {
 }
 
 /** The batch and module must exist, and the module must belong to the batch's course */
+/**
+ * The module a recording goes in, and its batch when one is given. A
+ * recording may be added before its batch is known: with no batch it stays
+ * hidden from students until one is assigned.
+ */
 async function resolveBatchAndModule(batchId, moduleId) {
   const [batch, moduleRow] = await Promise.all([
-    prisma.batch.findUnique({ where: { batchId } }),
+    batchId ? prisma.batch.findUnique({ where: { batchId } }) : Promise.resolve(null),
     prisma.module.findUnique({ where: { moduleId } }),
   ]);
-  if (!batch) throw new NotFoundError("Batch not found");
+  if (batchId && !batch) throw new NotFoundError("Batch not found");
   if (!moduleRow) throw new NotFoundError("Module not found");
-  if (moduleRow.courseId !== batch.courseId) {
+  if (batch && moduleRow.courseId !== batch.courseId) {
     throw new BadRequestError("The selected module does not belong to the selected batch's course");
+  }
+  if (moduleRow.contentType === "MATERIALS") {
+    throw new BadRequestError(
+      "This module is for materials only. Choose a Recordings module, or change its type to Both."
+    );
   }
   return { batch, module: moduleRow };
 }
@@ -117,7 +127,7 @@ async function resolveBatchAndModule(batchId, moduleId) {
  */
 async function listRecordings(req, res) {
   try {
-    const { search, course_id, batch_id, status, page = 1, limit = 10 } = req.query;
+    const { search, course_id, module_id, batch_id, status, page = 1, limit = 10 } = req.query;
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
@@ -133,6 +143,10 @@ async function listRecordings(req, res) {
     }
     if (positiveInt(course_id)) {
       where.module = { courseId: positiveInt(course_id) };
+    }
+    if (positiveInt(module_id)) {
+      // A main module brings its sub-modules' recordings along
+      where.AND = [...(where.AND || []), { OR: [{ moduleId: positiveInt(module_id) }, { module: { parentModuleId: positiveInt(module_id) } }] }];
     }
     if (status && status.trim() !== "") {
       const upperStatus = status.toUpperCase();
@@ -154,7 +168,8 @@ async function listRecordings(req, res) {
         where,
         skip,
         take: limitNum,
-        orderBy: { uploadedAt: "desc" },
+        // Inside one module, in the order they were given; otherwise newest first
+        orderBy: { uploadedAt: positiveInt(module_id) ? "asc" : "desc" },
         include: RECORDING_INCLUDE,
       }),
       prisma.lectureMaterial.count({ where: all }),
@@ -275,9 +290,10 @@ async function createRecording(req, res) {
       throw new BadRequestError("Please upload a video file (up to 250MB) or provide a Vimeo link");
     }
 
-    const batchId = positiveInt(batch_id);
+    // The batch is optional: it can be assigned later
+    const batchId = isBlank(batch_id) ? null : positiveInt(batch_id);
+    if (!isBlank(batch_id) && !batchId) throw new BadRequestError("Batch is invalid");
     const moduleId = positiveInt(module_id);
-    if (!batchId) throw new BadRequestError("Batch is required");
     if (!moduleId) throw new BadRequestError("Module is required");
     await resolveBatchAndModule(batchId, moduleId);
 
@@ -352,9 +368,11 @@ async function updateRecording(req, res) {
     if (description !== undefined) data.description = isBlank(description) ? null : String(description).trim();
 
     if (batch_id !== undefined || module_id !== undefined) {
-      const batchId = batch_id !== undefined ? positiveInt(batch_id) : existing.batchId;
+      // An empty batch takes the recording off its batch (hidden from students until reassigned)
+      const batchId =
+        batch_id === undefined ? existing.batchId : isBlank(batch_id) ? null : positiveInt(batch_id);
+      if (batch_id !== undefined && !isBlank(batch_id) && !batchId) throw new BadRequestError("Batch is invalid");
       const moduleId = module_id !== undefined ? positiveInt(module_id) : existing.moduleId;
-      if (!batchId) throw new BadRequestError("Batch is invalid");
       if (!moduleId) throw new BadRequestError("Module is invalid");
       await resolveBatchAndModule(batchId, moduleId);
       data.batchId = batchId;
@@ -472,7 +490,105 @@ async function deleteRecording(req, res) {
   }
 }
 
+/**
+ * GET /api/recordings/overview
+ * Every course with its modules (in module order, any status) and how many
+ * recordings each module holds, for the course → module → recordings screens.
+ */
+async function getRecordingOverview(req, res) {
+  try {
+    const [courses, counts] = await Promise.all([
+      prisma.course.findMany({
+        select: {
+          courseId: true,
+          courseName: true,
+          coverImageKey: true,
+          modules: {
+            // Only modules that hold recordings
+            where: { contentType: { in: ["RECORDINGS", "BOTH"] } },
+            select: { moduleId: true, parentModuleId: true, moduleName: true, moduleOrder: true, status: true },
+            orderBy: [{ moduleOrder: "asc" }, { moduleId: "asc" }],
+          },
+        },
+        orderBy: { courseName: "asc" },
+      }),
+      prisma.lectureMaterial.groupBy({
+        by: ["moduleId", "visibility", "status"],
+        where: { materialType: "VIDEO" },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const byModule = new Map();
+    for (const row of counts) {
+      const entry = byModule.get(row.moduleId) || { total: 0, hidden: 0 };
+      entry.total += row._count._all;
+      if (row.visibility === "HIDDEN" || row.status === "INACTIVE") entry.hidden += row._count._all;
+      byModule.set(row.moduleId, entry);
+    }
+
+    const data = courses.map((course) => {
+      const modules = course.modules.map((m) => ({
+        module_id: m.moduleId,
+        parent_module_id: m.parentModuleId ?? null,
+        module_name: m.moduleName,
+        module_order: m.moduleOrder,
+        status: m.status,
+        recording_count: byModule.get(m.moduleId)?.total || 0,
+        hidden_count: byModule.get(m.moduleId)?.hidden || 0,
+      }));
+      return {
+        course_id: course.courseId,
+        course_name: course.courseName,
+        cover_image_key: course.coverImageKey,
+        recording_count: modules.reduce((sum, m) => sum + m.recording_count, 0),
+        modules,
+      };
+    });
+
+    return res.json({ success: true, data });
+  } catch (error) {
+    return handleError(res, error, "getRecordingOverview", "Failed to load the recordings overview");
+  }
+}
+
+/**
+ * GET /api/recordings/vimeo-details?link=... (admin)
+ * The title, description, thumbnail and length Vimeo publishes for a pasted link, asked on behalf of the
+ * LMS site so it works whatever the admin's browser sends.
+ */
+async function getVimeoDetails(req, res) {
+  try {
+    const link = typeof req.query.link === "string" ? req.query.link : "";
+    if (!parseVimeoVideoId(link)) throw new BadRequestError(INVALID_VIMEO_MESSAGE);
+    const siteUrl = String(process.env.FRONTEND_URL || "").split(",")[0].trim();
+    const details = await fetchVimeoDetails(link, siteUrl);
+    let site = null;
+    try {
+      site = new URL(siteUrl).host;
+    } catch {
+      site = null;
+    }
+    return res.json({
+      success: true,
+      data: {
+        found: details.found,
+        embed_allowed: details.embedAllowed,
+        site,
+        title: details.title,
+        description: details.description,
+        thumbnail_url: details.thumbnailUrl,
+        duration_secs: details.durationSecs,
+      },
+    });
+  } catch (error) {
+    return handleError(res, error, "getVimeoDetails", "Failed to read the video details from Vimeo");
+  }
+}
+
 module.exports = {
+  getVimeoDetails,
+  getRecordingOverview,
   listRecordings,
   getRecordingById,
   createRecording,
