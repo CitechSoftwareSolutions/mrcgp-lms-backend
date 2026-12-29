@@ -1,24 +1,104 @@
 const prisma = require("../config/db");
-const { BadRequestError } = require("../utils/errors");
+const { BadRequestError, ServiceUnavailableError } = require("../utils/errors");
+const exchangeRate = require("./exchangeRate.service");
 const { courseChargeUsd, chargeFields, chargeView, round2 } = require("../utils/lmsCharge");
 
 const MAX_CHARGE_USD = 1000;
 const MAX_TIERS = 12;
 
+const HOUR_MS = 60 * 60 * 1000;
+const REFRESH_AFTER_MS = 12 * HOUR_MS;
+const RETRY_AFTER_MS = HOUR_MS;
+/** A bigger move than this in one update is more likely a bad feed than a real one, so the old rate stays */
+const MAX_JUMP = 0.1;
+
 function shape(row) {
   return {
     isEnabled: row.isEnabled,
     usdToLkrRate: row.usdToLkrRate === null ? null : Number(row.usdToLkrRate),
+    autoRate: row.autoRate,
+    rateUpdatedAt: row.rateUpdatedAt,
     eventChargeUsd: Number(row.eventChargeUsd),
     courseTiers: row.courseTiers,
     updatedAt: row.createdAt,
   };
 }
 
+/** Due for an automatic update. Never true before a first rate is saved, so charging cannot start by itself */
+function rateIsDue(row) {
+  if (!row.isEnabled || !row.autoRate || row.usdToLkrRate === null) return false;
+  return !row.rateCheckedAt || Date.now() - new Date(row.rateCheckedAt).getTime() > REFRESH_AFTER_MS;
+}
+
+/**
+ * Bring an automatic rate up to date. There is no background job on Vercel, so the first
+ * request after the rate is due does it. A failure keeps the last rate and retries in an hour.
+ */
+async function refreshRate(row) {
+  const { settingId } = row;
+  try {
+    // One request claims the update; the others carry on with the rate they have
+    const claimed = await prisma.lmsChargeSetting.updateMany({
+      where: { settingId, OR: [{ rateCheckedAt: null }, { rateCheckedAt: { lt: new Date(Date.now() - REFRESH_AFTER_MS) } }] },
+      data: { rateCheckedAt: new Date() },
+    });
+    if (claimed.count === 0) return row;
+
+    const latest = await exchangeRate.fetchUsdToLkr();
+    const jump = latest ? Math.abs(latest.rate / Number(row.usdToLkrRate) - 1) : 0;
+    if (latest && jump <= MAX_JUMP) {
+      return await prisma.lmsChargeSetting.update({
+        where: { settingId },
+        data: { usdToLkrRate: latest.rate, rateUpdatedAt: new Date() },
+      });
+    }
+    if (latest) console.error(`[lms-charge] rate ${latest.rate} is too far from ${row.usdToLkrRate}; keeping the old one`);
+    await prisma.lmsChargeSetting.update({
+      where: { settingId },
+      data: { rateCheckedAt: new Date(Date.now() - REFRESH_AFTER_MS + RETRY_AFTER_MS) },
+    });
+  } catch (error) {
+    // Prices must still load when the rate cannot be updated
+    console.error(`[lms-charge] rate update failed: ${error.message}`);
+  }
+  return row;
+}
+
+const latestRow = () => prisma.lmsChargeSetting.findFirst({ orderBy: { settingId: "desc" } });
+
 /** The settings in force, or null when none were ever saved */
 async function getSettings() {
-  const row = await prisma.lmsChargeSetting.findFirst({ orderBy: { settingId: "desc" } });
-  return row ? shape(row) : null;
+  const row = await latestRow();
+  if (!row) return null;
+  return shape(rateIsDue(row) ? await refreshRate(row) : row);
+}
+
+/** Today's market rate, for the super admin to see before saving */
+async function getMarketRate() {
+  const latest = await exchangeRate.fetchUsdToLkr();
+  if (!latest) throw new ServiceUnavailableError("Today's exchange rate could not be loaded. Try again shortly, or type your own rate.");
+  return latest;
+}
+
+/** The rate to save: today's market rate, or the one typed in */
+async function rateToSave(body) {
+  if (body.autoRate !== true) {
+    const rate = Number(body.usdToLkrRate);
+    if (!exchangeRate.isSaneRate(rate)) {
+      throw new BadRequestError(`Enter how many rupees one US dollar is worth (between ${exchangeRate.MIN_RATE} and ${exchangeRate.MAX_RATE})`);
+    }
+    return { autoRate: false, usdToLkrRate: Math.round(rate * 10000) / 10000 };
+  }
+  const now = new Date();
+  const latest = await exchangeRate.fetchUsdToLkr();
+  if (latest) return { autoRate: true, usdToLkrRate: latest.rate, rateCheckedAt: now, rateUpdatedAt: now };
+
+  // The feed is down: other changes can still be saved on the last automatic rate
+  const current = await latestRow();
+  if (current?.autoRate && current.usdToLkrRate !== null) {
+    return { autoRate: true, usdToLkrRate: current.usdToLkrRate, rateCheckedAt: current.rateCheckedAt, rateUpdatedAt: current.rateUpdatedAt };
+  }
+  throw new ServiceUnavailableError("Today's exchange rate could not be loaded. Try again shortly, or type your own rate.");
 }
 
 function parseUsd(value, label) {
@@ -51,20 +131,13 @@ function parseTiers(value) {
 }
 
 async function saveSettings(body = {}, userId) {
-  const rate = Number(body.usdToLkrRate);
-  // Wide enough for any real rate; catches a rate typed upside down (0.003) or without its decimal point
-  if (!Number.isFinite(rate) || rate < 50 || rate > 5000) {
-    throw new BadRequestError("Enter how many rupees one US dollar is worth (between 50 and 5000)");
-  }
   if (typeof body.isEnabled !== "boolean") throw new BadRequestError("isEnabled must be true or false");
+  const charges = {
+    eventChargeUsd: parseUsd(body.eventChargeUsd, "The one-day event charge"),
+    courseTiers: parseTiers(body.courseTiers),
+  };
   const row = await prisma.lmsChargeSetting.create({
-    data: {
-      isEnabled: body.isEnabled,
-      usdToLkrRate: Math.round(rate * 10000) / 10000,
-      eventChargeUsd: parseUsd(body.eventChargeUsd, "The one-day event charge"),
-      courseTiers: parseTiers(body.courseTiers),
-      updatedBy: userId,
-    },
+    data: { isEnabled: body.isEnabled, ...charges, ...(await rateToSave(body)), updatedBy: userId },
   });
   return shape(row);
 }
@@ -171,4 +244,25 @@ async function getEarnings(query = {}) {
   };
 }
 
-module.exports = { getSettings, saveSettings, forCourse, forEvent, withEventCharge, withCourseCharge, getEarnings };
+/** What the LMS charge has earned: all time, and in a period. Super admin only */
+async function getChargeTotals(from, to) {
+  const args = {
+    where: { status: "PAID", lmsChargeAmount: { gt: 0 } },
+    select: { lmsChargeUsd: true, lmsChargeAmount: true, currencyCode: true, paidAt: true },
+  };
+  const rows = (
+    await Promise.all([
+      prisma.courseRegistration.findMany(args),
+      prisma.workshopBooking.findMany(args),
+      prisma.mockExamBooking.findMany(args),
+    ])
+  ).flat();
+  const total = (list) => ({
+    count: list.length,
+    usd: round2(list.reduce((sum, r) => sum + Number(r.lmsChargeUsd), 0)),
+    lkr: round2(list.filter((r) => r.currencyCode === "LKR").reduce((sum, r) => sum + Number(r.lmsChargeAmount), 0)),
+  });
+  return { total: total(rows), period: total(rows.filter((r) => r.paidAt >= from && r.paidAt <= to)) };
+}
+
+module.exports = { getMarketRate, getChargeTotals, getSettings, saveSettings, forCourse, forEvent, withEventCharge, withCourseCharge, getEarnings };

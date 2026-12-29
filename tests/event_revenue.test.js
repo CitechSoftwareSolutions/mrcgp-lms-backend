@@ -138,9 +138,15 @@ async function run() {
       getRecentSystemActivities: async () => [],
       getAttentionRequired: async () => [],
       getStudentEnrollmentTrend: async () => ({ users: [], enrollments: [] }),
+      getRegistrationCounts: async () => ({}),
+      getOverdueStudentCount: async () => 0,
     });
     const dash = await adminService.getAdminDashboard({ timeRange: "month" });
     assert.strictEqual(dash.summaryMetrics.totalRevenue, 20000 + 13000);
+    assert.deepStrictEqual(dash.overview.revenue, {
+      courses: { total: 20000, period: 15000 }, workshops: { total: 10000, period: 5000 }, mockExams: { total: 3000, period: 3000 },
+    });
+    assert.ok(!("systemCharges" in dash.overview), "only a super admin is sent the LMS charge");
     assert.strictEqual(dash.summaryMetrics.periodRevenue, 15000 + 5000 + 3000);
     assert.strictEqual(dash.summaryMetrics.periodPaymentsCount, 4);
     assert.strictEqual(dash.revenueAnalytics.totalPeriodRevenue, 23000);

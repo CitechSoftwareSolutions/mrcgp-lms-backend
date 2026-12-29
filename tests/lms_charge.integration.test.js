@@ -28,6 +28,13 @@ const mpgs = require("../src/services/mpgs.service");
 const app = require("../src/app");
 const { courseChargeUsd, chargeFields } = require("../src/utils/lmsCharge");
 
+// No request leaves the machine: tests choose what the exchange rate feed answers
+const exchangeRate = require("../src/services/exchangeRate.service");
+const realFetchRate = exchangeRate.fetchUsdToLkr;
+let feed = null;
+let feedCalls = 0;
+exchangeRate.fetchUsdToLkr = async () => { feedCalls += 1; return feed; };
+
 const orders = new Map();
 mpgs.createCheckoutSession = async (order) => { orders.set(order.orderId, order); return { sessionId: `S-${order.orderId}` }; };
 mpgs.checkoutScriptUrl = () => "https://gateway.test/checkout.js";
@@ -116,7 +123,8 @@ async function main() {
   console.log("\nSuper admin settings");
   await test("only the super admin can read or change the charge, earnings and accounts", async () => {
     const studentToken = (await login(student.email)).accessToken;
-    for (const path of ["/super-admin/lms-charge", "/super-admin/lms-earnings", "/super-admin/accounts"]) {
+    feed = { rate: 330, date: "2026-12-29" };
+    for (const path of ["/super-admin/lms-charge", "/super-admin/exchange-rate", "/super-admin/lms-earnings", "/super-admin/accounts"]) {
       assert.strictEqual((await call("GET", path, { token: bossToken })).status, 200, path);
       assert.strictEqual((await call("GET", path, { token: adminToken })).status, 403, path);
       assert.strictEqual((await call("GET", path, { token: studentToken })).status, 403, path);
@@ -277,6 +285,114 @@ async function main() {
     const check = await call("GET", "/auth/session-check", { token: adminToken });
     assert.strictEqual(check.body.data?.active ?? check.body.active, true, JSON.stringify(check.body));
     assert.strictEqual((await call("POST", "/auth/refresh", { body: { refreshToken: adminLogin.refreshToken } })).status, 200);
+  });
+
+  console.log("\nAutomatic exchange rate");
+  const save = (body) => call("PUT", "/super-admin/lms-charge", { token: bossToken, body: { ...settings(), usdToLkrRate: null, autoRate: true, ...body } });
+  const latest = () => prisma.lmsChargeSetting.findFirst({ orderBy: { settingId: "desc" } });
+  const age = async (hours) => prisma.lmsChargeSetting.update({ where: { settingId: (await latest()).settingId }, data: { rateCheckedAt: new Date(Date.now() - hours * 3600000) } });
+  const shownRate = async () => (await call("GET", "/public/courses")).body.data.find((c) => c.courseId === course.courseId).lmsCharge?.rate ?? null;
+
+  await test("an automatic rate never starts charging by itself", async () => {
+    feed = { rate: 334, date: "2026-12-29" };
+    await prisma.lmsChargeSetting.create({ data: { eventChargeUsd: 2, courseTiers: TIERS } });
+    feedCalls = 0;
+    assert.strictEqual((await latest()).autoRate, true);
+    assert.strictEqual(await shownRate(), null);
+    assert.strictEqual(feedCalls, 0);
+  });
+  await test("saving on automatic uses today's rate; with no rate available it is refused", async () => {
+    feed = null;
+    assert.strictEqual((await save()).status, 503);
+    assert.strictEqual(await shownRate(), null);
+    feed = { rate: 334.05, date: "2026-12-29" };
+    const r = await save();
+    assert.deepStrictEqual([r.status, r.body.data.usdToLkrRate, r.body.data.autoRate], [200, 334.05, true]);
+    assert.ok(r.body.data.rateUpdatedAt);
+    assert.strictEqual(await shownRate(), 334.05);
+  });
+  await test("the rate updates once when due, however many requests arrive", async () => {
+    feed = { rate: 336.1, date: "2026-12-30" };
+    feedCalls = 0;
+    assert.strictEqual(await shownRate(), 334.05, "not due yet");
+    assert.strictEqual(feedCalls, 0);
+    await age(13);
+    await Promise.all(Array.from({ length: 8 }, shownRate));
+    assert.strictEqual(feedCalls, 1);
+    assert.strictEqual(await shownRate(), 336.1);
+  });
+  await test("a failed or wildly different rate keeps the old one and tries again in an hour", async () => {
+    for (const bad of [null, { rate: 3.36, date: "x" }, { rate: 500, date: "x" }]) {
+      feed = bad;
+      feedCalls = 0;
+      await age(13);
+      assert.strictEqual(await shownRate(), 336.1);
+      assert.strictEqual(await shownRate(), 336.1);
+      assert.strictEqual(feedCalls, 1);
+      const wait = 12 * 3600000 - (Date.now() - new Date((await latest()).rateCheckedAt).getTime());
+      assert.ok(wait > 55 * 60000 && wait <= 60 * 60000, String(wait));
+    }
+    assert.strictEqual((await save({ eventChargeUsd: 3 })).body.data.usdToLkrRate, 500, "saving accepts today's rate");
+  });
+  await test("with the feed down, other changes are saved on the last automatic rate", async () => {
+    feed = null;
+    const r = await save({ eventChargeUsd: 2 });
+    assert.deepStrictEqual([r.status, r.body.data.usdToLkrRate, r.body.data.eventChargeUsd], [200, 500, 2]);
+  });
+  await test("a typed rate is never changed automatically", async () => {
+    feed = { rate: 340, date: "x" };
+    assert.strictEqual((await save({ autoRate: false, usdToLkrRate: 325 })).status, 200);
+    feedCalls = 0;
+    await age(48);
+    assert.strictEqual(await shownRate(), 325);
+    assert.strictEqual(feedCalls, 0);
+    for (const bad of [null, "", 0.003, 334000]) assert.strictEqual((await save({ autoRate: false, usdToLkrRate: bad })).status, 400, String(bad));
+  });
+  await test("only a usable, recent answer from the feed is accepted, and the mirror is tried", async () => {
+    const realFetch = global.fetch;
+    const today = new Date().toISOString().slice(0, 10);
+    const answers = (...list) => { global.fetch = async () => { const a = list.shift(); if (a instanceof Error) throw a; return { ok: true, json: async () => a }; }; };
+    try {
+      answers(new Error("down"), { date: today, usd: { lkr: 334.0524 } });
+      assert.deepStrictEqual(await realFetchRate(), { rate: 334.05, date: today });
+      for (const bad of [{ date: today, usd: { lkr: 0.003 } }, { date: today, usd: {} }, { date: "2020-01-01", usd: { lkr: 334 } }, { usd: { lkr: 334 } }, null]) {
+        answers(bad, bad);
+        assert.strictEqual(await realFetchRate(), null, JSON.stringify(bad));
+      }
+    } finally { global.fetch = realFetch; }
+  });
+
+  console.log("\nDashboards");
+  await test("only the super admin is sent the system charges; they match the earnings page", async () => {
+    const dash = async (token) => (await call("GET", "/admin/dashboard?timeRange=month", { token })).body.data;
+    const [bossDash, adminDash] = await Promise.all([dash(bossToken), dash(adminToken)]);
+    const earned = (await call("GET", "/super-admin/lms-earnings", { token: bossToken })).body.data.total;
+    assert.ok(earned.count > 0);
+    assert.deepStrictEqual(bossDash.overview.systemCharges.total, earned);
+    assert.deepStrictEqual(bossDash.overview.systemCharges.period, earned);
+    assert.ok(!hasCharge(adminDash) && !/systemCharges/.test(JSON.stringify(adminDash)));
+    const { systemCharges, ...rest } = bossDash.overview;
+    assert.deepStrictEqual(rest, adminDash.overview);
+    // The institute's figures leave the charge out
+    const paid = await prisma.payment.aggregate({ where: { status: "SUCCESS" }, _sum: { amount: true } });
+    assert.strictEqual(rest.revenue.courses.total, Number(paid._sum.amount));
+  });
+  await test("registrations today count Sri Lanka's day; overdue students are counted once each", async () => {
+    const get = async () => (await call("GET", "/admin/dashboard", { token: adminToken })).body.data.overview;
+    const before = await get();
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(new Date());
+    const start = new Date(`${day}T00:00:00+05:30`);
+    const book = (createdAt, over) => prisma.workshopBooking.create({ data: { workshopId: workshop.workshopId, ...person(`d${crypto.randomBytes(3).toString("hex")}`), amount: 5000, currencyCode: "LKR", source: "WEBSITE", createdAt, ...over } });
+    await book(new Date(start.getTime() + 1000), { status: "PENDING" });
+    await book(new Date(start.getTime() - 1000), { status: "PENDING" });
+    const owing = await prisma.student.create({ data: { studentCode: `S-${tag}`, user: { connect: { userId: student.userId } } } });
+    const batch = await prisma.batch.findFirst({ where: { courseId: course.courseId } });
+    const enrollment = await prisma.enrollment.create({ data: { studentId: owing.studentId, batchId: batch.batchId, accessStatus: "OPEN", status: "ACTIVE" } });
+    const plan = await prisma.paymentPlan.create({ data: { courseId: course.courseId, planName: `P-${tag}`, totalAmount: 2000, numInstallments: 2, status: "ACTIVE" } });
+    for (const no of [1, 2]) await prisma.paymentInstallment.create({ data: { planId: plan.planId, enrollmentId: enrollment.enrollmentId, installmentNo: no, amountDue: 1000, dueDate: new Date(Date.now() - no * 86400000), status: "UNPAID" } });
+    const after = await get();
+    assert.strictEqual(after.registrationsToday.workshops.registered - before.registrationsToday.workshops.registered, 1);
+    assert.deepStrictEqual([after.overdue.students - before.overdue.students, after.overdue.installments - before.overdue.installments, after.overdue.amount - before.overdue.amount], [1, 2, 2000]);
   });
 
   server.close();
