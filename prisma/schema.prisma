@@ -1750,6 +1750,11 @@ model LmsChargeSetting {
   isEnabled      Boolean  @default(true) @map("is_enabled")
   /// LKR per 1 USD. Null until the super admin sets it; nothing is charged before then
   usdToLkrRate   Decimal? @map("usd_to_lkr_rate") @db.Decimal(12, 4)
+  /// True: the rate follows the daily market rate. False: the super admin typed it
+  autoRate       Boolean  @default(true) @map("auto_rate")
+  /// Last time an automatic update was tried, and last time it worked
+  rateCheckedAt  DateTime? @map("rate_checked_at")
+  rateUpdatedAt  DateTime? @map("rate_updated_at")
   /// One-day events: mock exams and workshops
   eventChargeUsd Decimal  @map("event_charge_usd") @db.Decimal(10, 2)
   /// [{ maxWeeks: number|null, chargeUsd: number }], shortest first; null means "any longer course"

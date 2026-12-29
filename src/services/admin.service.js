@@ -1,5 +1,6 @@
 const adminRepository = require("../repositories/admin.repository");
 const eventRevenue = require("./eventRevenue.service");
+const lmsChargeService = require("./lmsCharge.service");
 
 /**
  * Format relative time (e.g. "5m ago", "2h ago", "Yesterday")
@@ -63,13 +64,22 @@ function getDateRange(timeRange = "month") {
   return { startDate, endDate };
 }
 
+/** Today in Sri Lanka, whatever time zone the server runs in */
+function sriLankaToday(now = new Date()) {
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Colombo" }).format(now);
+  return { from: new Date(`${day}T00:00:00.000+05:30`), to: new Date(`${day}T23:59:59.999+05:30`) };
+}
+
 class AdminService {
   /**
    * Get complete admin dashboard payload
+   * @param {object} query
+   * @param {{ isSuperAdmin?: boolean }} viewer Only a super admin is sent the LMS charge figures
    */
-  async getAdminDashboard(query = {}) {
+  async getAdminDashboard(query = {}, { isSuperAdmin = false } = {}) {
     const timeRange = (query.timeRange || "month").toLowerCase();
     const { startDate, endDate } = getDateRange(timeRange);
+    const today = sriLankaToday();
 
     let [
       summaryMetrics,
@@ -84,7 +94,10 @@ class AdminService {
       recentActivitiesRaw,
       attentionRequired,
       studentTrendRaw,
-      paidEventBookings
+      paidEventBookings,
+      registrationsToday,
+      overdueStudents,
+      systemCharges
     ] = await Promise.all([
       adminRepository.getSummaryMetrics(startDate, endDate),
       adminRepository.getRevenueData(startDate, endDate),
@@ -98,7 +111,10 @@ class AdminService {
       adminRepository.getRecentSystemActivities(25),
       adminRepository.getAttentionRequired(),
       adminRepository.getStudentEnrollmentTrend(),
-      eventRevenue.listPaidBookings()
+      eventRevenue.listPaidBookings(),
+      adminRepository.getRegistrationCounts(today.from, today.to),
+      adminRepository.getOverdueStudentCount(),
+      isSuperAdmin ? lmsChargeService.getChargeTotals(startDate, endDate) : null
     ]);
 
     // Workshops and mock exams are paid through their own booking tables, so fold them in here:
@@ -109,6 +125,28 @@ class AdminService {
     summaryMetrics.periodRevenue += eventRevenue.totalOf(eventsInPeriod).amount;
     summaryMetrics.periodPaymentsCount += eventsInPeriod.length;
     const courseRevenuePayments = rawPayments;
+
+    // The figures on the dashboard cards. Amounts are the institute's fees, without the LMS charge
+    const eventIncome = (kind) => ({
+      total: eventRevenue.totalOf(paidEventBookings, kind).amount,
+      period: eventRevenue.totalOf(eventsInPeriod, kind).amount
+    });
+    const overview = {
+      courses: { total: summaryMetrics.totalCourses, active: summaryMetrics.activeCourses },
+      batches: { total: summaryMetrics.totalBatches, active: summaryMetrics.activeBatches },
+      revenue: {
+        courses: { total: courseTotals.total, period: courseTotals.period },
+        workshops: eventIncome("WORKSHOP"),
+        mockExams: eventIncome("MOCK_EXAM")
+      },
+      registrationsToday,
+      overdue: {
+        amount: summaryMetrics.overduePayments,
+        installments: summaryMetrics.overdueInstallmentsCount,
+        students: overdueStudents
+      },
+      ...(systemCharges && { systemCharges })
+    };
     rawPayments = [...rawPayments, ...eventsInPeriod.map((r) => ({ amount: r.amount, paidAt: r.paidAt }))];
 
     // 1. Process Revenue Chart Time-Series
@@ -248,6 +286,7 @@ class AdminService {
     const studentEnrollmentTrend = this.buildStudentTrend(studentTrendRaw);
 
     return {
+      overview,
       summaryMetrics,
       revenueAnalytics: {
         timeRange,

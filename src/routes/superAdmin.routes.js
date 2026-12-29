@@ -18,6 +18,7 @@ const handle = (message, run, status = 200) => async (req, res, next) => {
 // LMS charge: rates, and what it has earned
 router.get("/lms-charge", handle("LMS charge settings retrieved", () => lmsChargeService.getSettings()));
 router.put("/lms-charge", handle("LMS charge settings saved", (req) => lmsChargeService.saveSettings(req.body, req.user.userId)));
+router.get("/exchange-rate", handle("Market exchange rate retrieved", () => lmsChargeService.getMarketRate()));
 router.get("/lms-earnings", handle("LMS earnings retrieved", (req) => lmsChargeService.getEarnings(req.query)));
 
 // Admin and manager accounts
