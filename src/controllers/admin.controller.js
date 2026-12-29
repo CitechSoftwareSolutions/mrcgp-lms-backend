@@ -7,7 +7,7 @@ class AdminController {
    */
   async getAdminDashboard(req, res, next) {
     try {
-      const data = await adminService.getAdminDashboard(req.query);
+      const data = await adminService.getAdminDashboard(req.query, { isSuperAdmin: req.user.staffRole === "SUPER_ADMIN" });
       return res.status(200).json({
         success: true,
         message: "Admin dashboard data retrieved successfully",

@@ -2,6 +2,36 @@ const prisma = require("../config/db");
 
 class AdminRepository {
   /**
+   * Course, workshop and mock exam registrations in a day: how many were made, and how many
+   * were confirmed (paid, or a free place). Someone can register one day and pay the next.
+   */
+  async getRegistrationCounts(from, to) {
+    const made = { createdAt: { gte: from, lte: to } };
+    const confirmed = { status: "PAID", paidAt: { gte: from, lte: to } };
+    const count = async (model) => {
+      const [registered, paid] = await Promise.all([model.count({ where: made }), model.count({ where: confirmed })]);
+      return { registered, confirmed: paid };
+    };
+    const [courses, workshops, mockExams] = await Promise.all([
+      count(prisma.courseRegistration),
+      count(prisma.workshopBooking),
+      count(prisma.mockExamBooking),
+    ]);
+    return { courses, workshops, mockExams };
+  }
+
+  /** How many students have at least one installment past its due date */
+  async getOverdueStudentCount(now = new Date()) {
+    return prisma.student.count({
+      where: {
+        enrollments: {
+          some: { paymentInstallments: { some: { OR: [{ status: "OVERDUE" }, { status: "UNPAID", dueDate: { lt: now } }] } } },
+        },
+      },
+    });
+  }
+
+  /**
    * Get KPI and platform-wide summary counts, with period-specific breakdown
    */
   async getSummaryMetrics(startDate, endDate) {
@@ -921,7 +951,7 @@ class AdminRepository {
         title: `${overdueInstallments.length} Overdue Payment${overdueInstallments.length > 1 ? "s" : ""}`,
         description: `Total of Rs. ${totalOverdueAmount.toLocaleString()} is currently past due across enrolled cohorts.`,
         actionLabel: "Review Overdue Payments",
-        actionHref: "/admin/dashboard#payments",
+        actionHref: "/admin/payments/overdue",
         count: overdueInstallments.length
       });
     }
