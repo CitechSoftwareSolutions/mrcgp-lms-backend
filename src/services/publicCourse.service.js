@@ -1,5 +1,6 @@
 const courseRepository = require("../repositories/course.repository");
 const { findRunningOffer, offerPriceFor, offerEffectiveEnd } = require("../utils/coursePricing");
+const lmsChargeService = require("./lmsCharge.service");
 const { FRONTEND_URL } = require("../config/env");
 
 // The public course catalogue: every ACTIVE course, paid and free, in a shape
@@ -127,7 +128,7 @@ function toPublicCatalogueCourse(course, now = new Date()) {
 async function listPublicCourses() {
   const courses = await courseRepository.getPublicCatalogueCourses();
   const now = new Date();
-  return courses.map((course) => toPublicCatalogueCourse(course, now));
+  return lmsChargeService.withCourseCharge(courses.map((course) => toPublicCatalogueCourse(course, now)));
 }
 
 /**
@@ -140,7 +141,8 @@ async function getPublicCourse(courseIdParam) {
   const courseId = parseCourseId(courseIdParam);
   const [course] = await courseRepository.getPublicCatalogueCourses({ courseId });
   if (!course) throw httpError("Course not found", 404);
-  return toPublicCatalogueCourse(course);
+  const [view] = await lmsChargeService.withCourseCharge([toPublicCatalogueCourse(course)]);
+  return view;
 }
 
 module.exports = {

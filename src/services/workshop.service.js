@@ -2,6 +2,8 @@ const crypto = require("crypto");
 const workshopRepository = require("../repositories/workshop.repository");
 const storageService = require("./storage.service");
 const mpgsService = require("./mpgs.service");
+const lmsChargeService = require("./lmsCharge.service");
+const { chargeView, totalPayable } = require("../utils/lmsCharge");
 const emailService = require("./email.service");
 const eventPassService = require("./eventPass.service");
 const groupInviteService = require("./groupInvite.service");
@@ -206,6 +208,9 @@ function formatBooking(booking, bookedSlots) {
     email: booking.email,
     phone: booking.phone,
     amount: Number(booking.amount),
+    /** Added to the fee above; null when none applies. Never part of the admin view */
+    lmsCharge: chargeView(booking),
+    totalAmount: totalPayable(booking),
     currencyCode: booking.currencyCode,
     slotNumber: booking.slotNumber,
     paidAt: booking.paidAt,
@@ -414,14 +419,15 @@ async function sendPaymentLink(workshopIdParam, bookingIdParam) {
 async function listPublicWorkshops() {
   const workshops = await workshopRepository.listWorkshops({ status: "PUBLISHED", upcomingOnly: true });
   const counts = await workshopRepository.countPaidBookings(workshops.map((e) => e.workshopId));
-  return workshops.map((workshop) => formatPublicWorkshop(workshop, counts.get(workshop.workshopId) || 0));
+  return lmsChargeService.withEventCharge(workshops.map((workshop) => formatPublicWorkshop(workshop, counts.get(workshop.workshopId) || 0)));
 }
 
 async function getPublicWorkshop(workshopIdParam) {
   const workshopId = parseId(workshopIdParam, "workshop ID");
   const workshop = await workshopRepository.findWorkshopById(workshopId);
   if (!workshop || workshop.status !== "PUBLISHED") throw new NotFoundError("Workshop not found");
-  return formatPublicWorkshop(workshop, await bookedSlotsFor(workshopId));
+  const [view] = await lmsChargeService.withEventCharge([formatPublicWorkshop(workshop, await bookedSlotsFor(workshopId))]);
+  return view;
 }
 
 async function getPosterUrl(workshopIdParam) {
@@ -488,7 +494,8 @@ async function createBooking(workshopIdParam, body, { studentId = null } = {}) {
   // Registering again before paying reuses the earlier registration, so the
   // admin sees one row per candidate and the old "pay now" link keeps working.
   const existing = await workshopRepository.findOpenBooking(workshopId, form.email, studentId);
-  const fields = { ...form, amount: workshop.price, currencyCode: workshop.currencyCode };
+  const charge = await lmsChargeService.forEvent({ fee: workshop.price, currencyCode: workshop.currencyCode });
+  const fields = { ...form, amount: workshop.price, currencyCode: workshop.currencyCode, ...charge };
   let booking = existing
     ? await workshopRepository.updateBooking(existing.bookingId, { ...fields, status: "PENDING" })
     : await workshopRepository.createBooking({
@@ -554,7 +561,7 @@ async function startCheckout(reference, body = {}, options) {
   const orderId = `WS${booking.bookingId}T${Date.now().toString().slice(-10)}`;
   const { sessionId } = await mpgsService.createCheckoutSession({
     orderId,
-    amount: Number(booking.amount),
+    amount: totalPayable(booking),
     currency: booking.currencyCode,
     description: `Workshop: ${booking.workshop.title}`,
     reference: `WORKSHOP-${booking.bookingId}`,
@@ -590,11 +597,11 @@ async function settleWithGateway(booking) {
   if (order.isPaid) {
     const amountMatches =
       order.amount === null ||
-      (Math.abs(order.amount - Number(booking.amount)) < 0.005 &&
+      (Math.abs(order.amount - totalPayable(booking)) < 0.005 &&
         (!order.currency || order.currency === booking.currencyCode));
     if (!amountMatches) {
       console.error(
-        `[workshop] booking ${booking.bookingId}: gateway amount ${order.amount} ${order.currency} does not match ${booking.amount} ${booking.currencyCode}`
+        `[workshop] booking ${booking.bookingId}: gateway amount ${order.amount} ${order.currency} does not match ${totalPayable(booking)} ${booking.currencyCode}`
       );
       return booking;
     }
@@ -630,7 +637,8 @@ async function sendPaymentRequestEmail(booking) {
     workshopTitle: booking.workshop.title,
     startsAt: booking.workshop.startsAt,
     venue: booking.workshop.venue,
-    amount: Number(booking.amount),
+    amount: totalPayable(booking),
+    lmsChargeAmount: Number(booking.lmsChargeAmount || 0),
     currencyCode: booking.currencyCode,
     reference: booking.reference,
     payUrl: paymentLink(booking),
@@ -655,7 +663,8 @@ async function sendConfirmationEmail(booking) {
     slotNumber: booking.slotNumber,
     startsAt: event.startsAt,
     venue: event.venue,
-    amount: Number(booking.amount),
+    amount: totalPayable(booking),
+    lmsChargeAmount: Number(booking.lmsChargeAmount || 0),
     currencyCode: booking.currencyCode,
     reference: booking.reference,
     // An LMS student joins through the portal; a website guest through their personal session link

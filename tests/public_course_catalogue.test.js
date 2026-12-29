@@ -16,7 +16,7 @@ require.cache[dbModulePath] = {
   id: dbModulePath,
   filename: dbModulePath,
   loaded: true,
-  exports: {},
+  exports: { lmsChargeSetting: { findFirst: async () => null } },
 };
 
 // 2. Import modules under test
@@ -116,6 +116,8 @@ const PUBLIC_KEYS = [
   "whoCanApply",
   "durationWeeks",
   "isFree",
+  "joinUrl",
+  "lmsCharge",
   "isFeatured",
   "currencyCode",
   "coverImageKey",

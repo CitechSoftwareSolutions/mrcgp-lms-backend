@@ -15,6 +15,7 @@ const assert = require("assert");
 
 // 1. A fake database that src/config/db.js hands to everything that requires it
 const fakeDb = {
+  lmsChargeSetting: { findFirst: async () => null },
   workshopBooking: {},
   mockExamBooking: {},
 };

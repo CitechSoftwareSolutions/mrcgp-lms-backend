@@ -22,6 +22,10 @@ require("nodemailer").createTestAccount = async () => {
   throw new Error("offline in tests");
 };
 
+// Staff requests are checked against the user table (staffAccess.middleware.js)
+const prisma = require("../src/config/db");
+prisma.user.findUnique = async () => ({ role: "ADMIN", status: "ACTIVE", staffPermissions: [] });
+
 const app = require("../src/app");
 const { createToken } = require("../src/middleware/auth.middleware");
 const repo = require("../src/repositories/payment.repository");
