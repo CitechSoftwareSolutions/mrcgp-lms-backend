@@ -5,6 +5,8 @@ const coursePriceService = require("./coursePrice.service");
 const studentService = require("./student.service");
 const mpgsService = require("./mpgs.service");
 const emailService = require("./email.service");
+const lmsChargeService = require("./lmsCharge.service");
+const { chargeView, totalPayable } = require("../utils/lmsCharge");
 const { parseReturnUrl } = require("../utils/paymentReturn");
 const { MPGS, FRONTEND_URL, WEBSITE_URL, REGISTRATION_NOTIFY_EMAIL } = require("../config/env");
 const { BadRequestError, NotFoundError, ConflictError } = require("../utils/errors");
@@ -115,8 +117,10 @@ async function quote(course, option) {
   if (!(result.price > 0)) {
     throw new BadRequestError("This study option has no price set. Please contact us to enroll.");
   }
+  const amount = Math.round(result.price * 100) / 100;
   return {
-    amount: Math.round(result.price * 100) / 100,
+    amount,
+    ...(await lmsChargeService.forCourse({ durationWeeks: course.durationWeeks, fee: amount, currencyCode: course.currencyCode })),
     listPrice: result.fields.listPrice ?? null,
     offerPrice: result.fields.offerPrice ?? null,
     courseOfferId: result.fields.courseOfferId ?? null,
@@ -153,6 +157,9 @@ function formatRegistration(reg) {
     email: reg.email,
     phone: reg.phone,
     amount: Number(reg.amount),
+    /** Added to the fee above; null when none applies */
+    lmsCharge: chargeView(reg),
+    totalAmount: totalPayable(reg),
     currencyCode: reg.currencyCode,
     orderId: reg.orderId,
     paidAt: reg.paidAt,
@@ -164,8 +171,10 @@ function formatRegistration(reg) {
 }
 
 function formatAdminRegistration(reg) {
+  // Admins and managers see the institute's fee only; the LMS charge is the super admin's
+  const { lmsCharge: _charge, totalAmount: _total, ...visible } = formatRegistration(reg);
   return {
-    ...formatRegistration(reg),
+    ...visible,
     registrationId: reg.registrationId,
     country: reg.country,
     address: reg.address,
@@ -241,7 +250,8 @@ async function createRegistration(body = {}, { websiteUserId = null } = {}) {
       to: reg.email,
       fullName: [reg.firstName, reg.lastName].filter(Boolean).join(" "),
       courseLabel: courseLabel(reg),
-      amount: Number(reg.amount),
+      amount: totalPayable(reg),
+      lmsChargeAmount: Number(reg.lmsChargeAmount || 0),
       currencyCode: reg.currencyCode,
       reference: reg.reference,
       payUrl: payLink(reg),
@@ -271,8 +281,8 @@ async function startCheckout(reference, body = {}) {
   if (reg.status === "PAID") throw new ConflictError("This registration is already paid");
 
   const price = await quote(reg.course, { format: reg.format, mode: reg.mode });
-  if (Math.abs(price.amount - Number(reg.amount)) >= 0.005) {
-    const previousAmount = Number(reg.amount);
+  if (Math.abs(totalPayable(price) - totalPayable(reg)) >= 0.005 || Math.abs(price.amount - Number(reg.amount)) >= 0.005) {
+    const previousAmount = totalPayable(reg);
     reg = await courseRegistrationRepository.update(reg.registrationId, price);
     return { priceChanged: true, previousAmount, registration: formatRegistration(reg) };
   }
@@ -280,7 +290,7 @@ async function startCheckout(reference, body = {}) {
   const orderId = `CR${reg.registrationId}T${Date.now().toString().slice(-10)}`;
   const { sessionId } = await mpgsService.createCheckoutSession({
     orderId,
-    amount: Number(reg.amount),
+    amount: totalPayable(reg),
     currency: reg.currencyCode,
     description: courseLabel(reg),
     reference: `COURSE-${reg.registrationId}`,
@@ -319,10 +329,10 @@ async function settleWithGateway(reg) {
   if (order.isPaid) {
     const amountMatches =
       order.amount === null ||
-      (Math.abs(order.amount - Number(reg.amount)) < 0.005 && (!order.currency || order.currency === reg.currencyCode));
+      (Math.abs(order.amount - totalPayable(reg)) < 0.005 && (!order.currency || order.currency === reg.currencyCode));
     if (!amountMatches) {
       console.error(
-        `[course-registration] ${reg.registrationId}: gateway amount ${order.amount} ${order.currency} does not match ${reg.amount} ${reg.currencyCode}`
+        `[course-registration] ${reg.registrationId}: gateway amount ${order.amount} ${order.currency} does not match ${totalPayable(reg)} ${reg.currencyCode}`
       );
       return reg;
     }
@@ -371,7 +381,8 @@ async function completePaidRegistration(registrationId) {
       fullName,
       courseLabel: label,
       batchName,
-      amount: Number(registration.amount),
+      amount: totalPayable(registration),
+      lmsChargeAmount: Number(registration.lmsChargeAmount || 0),
       currencyCode: registration.currencyCode,
       reference: registration.reference,
       loginUrl,

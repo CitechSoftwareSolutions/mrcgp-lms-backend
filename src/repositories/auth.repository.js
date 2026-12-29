@@ -42,6 +42,7 @@ async function findUserByIdWithProfile(userId) {
       email: true,
       phone: true,
       role: true,
+      staffPermissions: true,
       profileImage: true,
       status: true,
       currentSessionId: true,

@@ -8,6 +8,7 @@ const courseSelect = {
   courseName: true,
   status: true,
   isFree: true,
+  durationWeeks: true,
   currencyCode: true,
   deliveryOptions: { where: { isActive: true }, select: { format: true, mode: true, price: true } },
 };
