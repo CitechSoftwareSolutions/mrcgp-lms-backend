@@ -1007,12 +1007,18 @@ MRCGP LMS Support Team
     `;
   }
 
-  _mockExamFacts({ examDate, amount, currencyCode }) {
+  _mockExamFacts({ examDate, amount, currencyCode, lmsChargeAmount = 0 }) {
+    const money = (value) =>
+      `${currencyCode} ${Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    // `amount` is the full amount the candidate pays; the LMS charge is spelled out when there is one
+    const breakdown = lmsChargeAmount > 0
+      ? ` (fee ${money(amount - lmsChargeAmount)} + LMS charge ${money(lmsChargeAmount)})`
+      : "";
     const date = new Date(examDate);
     return {
       dateText: date.toLocaleDateString("en-GB", { timeZone: EXAM_TIMEZONE, weekday: "long", day: "numeric", month: "long", year: "numeric" }),
       timeText: date.toLocaleTimeString("en-US", { timeZone: EXAM_TIMEZONE, hour: "numeric", minute: "2-digit" }),
-      amountText: `${currencyCode} ${Number(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      amountText: `${money(amount)}${breakdown}`,
     };
   }
 
@@ -1061,8 +1067,8 @@ MRCGP LMS Support Team
    * @param {string} params.payUrl
    * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
    */
-  async sendMockExamPaymentRequest({ to, fullName, examTitle, examDate, venue, amount, currencyCode, reference, payUrl }) {
-    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate, amount, currencyCode });
+  async sendMockExamPaymentRequest({ to, fullName, examTitle, examDate, venue, amount, lmsChargeAmount, currencyCode, reference, payUrl }) {
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate, amount, lmsChargeAmount, currencyCode });
     const subject = `Registration received - complete your payment - ${examTitle}`;
 
     const html = this._mockExamEmailHtml({
@@ -1119,11 +1125,11 @@ MRCGP Fast Track
    * @param {string} params.reference
    * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
    */
-  async sendMockExamBookingConfirmation({ to, fullName, examTitle, slotNumber, examDate, venue, amount, currencyCode, reference, joinUrl, passUrl, onlineExam, examDurationMins, whatsappUrl }) {
+  async sendMockExamBookingConfirmation({ to, fullName, examTitle, slotNumber, examDate, venue, amount, lmsChargeAmount, currencyCode, reference, joinUrl, passUrl, onlineExam, examDurationMins, whatsappUrl }) {
     const examNote = onlineExam
       ? `This is an online exam. Open your personal page at the start time and press Start; you answer the questions there${examDurationMins ? `, and you have ${examDurationMins} minutes once you start` : ""}. Use a device with a stable connection.`
       : null;
-    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate, amount, currencyCode });
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate, amount, lmsChargeAmount, currencyCode });
     const subject = `Mock Exam Booking Confirmed - Slot ${slotNumber} - ${examTitle}`;
 
     const html = this._mockExamEmailHtml({
@@ -1187,8 +1193,8 @@ MRCGP Fast Track
    * @param {string} params.payUrl
    * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
    */
-  async sendWorkshopPaymentRequest({ to, fullName, workshopTitle, startsAt, venue, amount, currencyCode, reference, payUrl }) {
-    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, currencyCode });
+  async sendWorkshopPaymentRequest({ to, fullName, workshopTitle, startsAt, venue, amount, lmsChargeAmount, currencyCode, reference, payUrl }) {
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, lmsChargeAmount, currencyCode });
     const subject = `Registration received - complete your payment - ${workshopTitle}`;
 
     const html = this._mockExamEmailHtml({
@@ -1247,8 +1253,8 @@ MRCGP Fast Track
    * @param {string|null} [params.joinUrl]
    * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
    */
-  async sendWorkshopBookingConfirmation({ to, fullName, workshopTitle, slotNumber, startsAt, venue, amount, currencyCode, reference, joinUrl, passUrl, whatsappUrl }) {
-    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, currencyCode });
+  async sendWorkshopBookingConfirmation({ to, fullName, workshopTitle, slotNumber, startsAt, venue, amount, lmsChargeAmount, currencyCode, reference, joinUrl, passUrl, whatsappUrl }) {
+    const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, lmsChargeAmount, currencyCode });
     const subject = `Workshop Booking Confirmed - Seat ${slotNumber} - ${workshopTitle}`;
 
     const html = this._mockExamEmailHtml({
@@ -1345,8 +1351,8 @@ MRCGP Fast Track
    * @param {string} params.payUrl
    * @returns {Promise<{ sent: boolean, error?: string }>}
    */
-  async sendCourseRegistrationPaymentRequest({ to, fullName, courseLabel, amount, currencyCode, reference, payUrl }) {
-    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
+  async sendCourseRegistrationPaymentRequest({ to, fullName, courseLabel, amount, lmsChargeAmount, currencyCode, reference, payUrl }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, lmsChargeAmount, currencyCode });
     const subject = `Registration Received - ${courseLabel} (MRCGP Fast Track)`;
 
     const html = this._mockExamEmailHtml({
@@ -1395,8 +1401,8 @@ MRCGP Fast Track
    * @param {string} params.reference
    * @param {string} params.loginUrl
    */
-  async sendCourseRegistrationConfirmation({ to, fullName, courseLabel, batchName, amount, currencyCode, reference, loginUrl, whatsappUrl }) {
-    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
+  async sendCourseRegistrationConfirmation({ to, fullName, courseLabel, batchName, amount, lmsChargeAmount, currencyCode, reference, loginUrl, whatsappUrl }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, lmsChargeAmount, currencyCode });
     const subject = `Payment Received - ${courseLabel} (MRCGP Fast Track)`;
 
     const rows = [

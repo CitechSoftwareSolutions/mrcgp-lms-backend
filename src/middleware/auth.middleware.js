@@ -5,6 +5,26 @@ const ACCESS_TOKEN_EXPIRY = 900; // 15 minutes
 const REFRESH_TOKEN_EXPIRY = 604800; // 7 days
 
 /**
+ * Super admins and managers work through the same admin routes as an ADMIN, so their
+ * tokens are read as ADMIN with the real role kept in `staffRole`. What a manager may
+ * reach is decided before the routes run (staffAccess.middleware.js).
+ */
+function withStaffRole(payload) {
+  if (!["SUPER_ADMIN", "ADMIN", "MANAGER"].includes(payload.role)) return payload;
+  return { ...payload, staffRole: payload.role, role: "ADMIN" };
+}
+
+/** Only the super admin, never an ordinary admin or manager */
+function requireSuperAdmin(req, res, next) {
+  if (req.user?.staffRole === "SUPER_ADMIN") return next();
+  return res.status(403).json({
+    success: false,
+    status: "fail",
+    message: "Access denied: super admin only",
+  });
+}
+
+/**
  * Verify HMAC-SHA256 JWT token using Node crypto
  * @param {string} token
  * @param {string} secret
@@ -37,7 +57,7 @@ function verifyToken(token, secret = JWT_ACCESS_SECRET) {
       return null;
     }
 
-    return payload;
+    return withStaffRole(payload);
   } catch {
     return null;
   }
@@ -243,6 +263,7 @@ module.exports = {
   authorizeRoles,
   authorize: authorizeRoles,
   requireAdmin: authorizeRoles("ADMIN"),
+  requireSuperAdmin,
   requireStudent: authorizeRoles("STUDENT"),
   requireInstructor: authorizeRoles("INSTRUCTOR"),
   requireAdminOrInstructor: authorizeRoles("ADMIN", "INSTRUCTOR"),

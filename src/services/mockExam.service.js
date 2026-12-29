@@ -2,6 +2,8 @@ const crypto = require("crypto");
 const mockExamRepository = require("../repositories/mockExam.repository");
 const storageService = require("./storage.service");
 const mpgsService = require("./mpgs.service");
+const lmsChargeService = require("./lmsCharge.service");
+const { chargeView, totalPayable } = require("../utils/lmsCharge");
 const emailService = require("./email.service");
 const eventPassService = require("./eventPass.service");
 const groupInviteService = require("./groupInvite.service");
@@ -224,6 +226,9 @@ function formatBooking(booking, bookedSlots) {
     email: booking.email,
     phone: booking.phone,
     amount: Number(booking.amount),
+    /** Added to the fee above; null when none applies. Never part of the admin view */
+    lmsCharge: chargeView(booking),
+    totalAmount: totalPayable(booking),
     currencyCode: booking.currencyCode,
     slotNumber: booking.slotNumber,
     paidAt: booking.paidAt,
@@ -440,14 +445,15 @@ async function sendPaymentLink(mockExamIdParam, bookingIdParam) {
 async function listPublicExams() {
   const exams = await mockExamRepository.listExams({ status: "PUBLISHED", upcomingOnly: true });
   const counts = await mockExamRepository.countPaidBookings(exams.map((e) => e.mockExamId));
-  return exams.map((exam) => formatPublicExam(exam, counts.get(exam.mockExamId) || 0));
+  return lmsChargeService.withEventCharge(exams.map((exam) => formatPublicExam(exam, counts.get(exam.mockExamId) || 0)));
 }
 
 async function getPublicExam(mockExamIdParam) {
   const mockExamId = parseId(mockExamIdParam, "mock exam ID");
   const exam = await mockExamRepository.findExamById(mockExamId);
   if (!exam || exam.status !== "PUBLISHED") throw new NotFoundError("Mock exam not found");
-  return formatPublicExam(exam, await bookedSlotsFor(mockExamId));
+  const [view] = await lmsChargeService.withEventCharge([formatPublicExam(exam, await bookedSlotsFor(mockExamId))]);
+  return view;
 }
 
 async function getPosterUrl(mockExamIdParam) {
@@ -514,7 +520,8 @@ async function createBooking(mockExamIdParam, body, { studentId = null } = {}) {
   // Registering again before paying reuses the earlier registration, so the
   // admin sees one row per candidate and the old "pay now" link keeps working.
   const existing = await mockExamRepository.findOpenBooking(mockExamId, form.email, studentId);
-  const fields = { ...form, amount: exam.price, currencyCode: exam.currencyCode };
+  const charge = await lmsChargeService.forEvent({ fee: exam.price, currencyCode: exam.currencyCode });
+  const fields = { ...form, amount: exam.price, currencyCode: exam.currencyCode, ...charge };
   let booking = existing
     ? await mockExamRepository.updateBooking(existing.bookingId, { ...fields, status: "PENDING" })
     : await mockExamRepository.createBooking({
@@ -580,7 +587,7 @@ async function startCheckout(reference, body = {}, options) {
   const orderId = `MX${booking.bookingId}T${Date.now().toString().slice(-10)}`;
   const { sessionId } = await mpgsService.createCheckoutSession({
     orderId,
-    amount: Number(booking.amount),
+    amount: totalPayable(booking),
     currency: booking.currencyCode,
     description: `Mock exam: ${booking.mockExam.title}`,
     reference: `MOCK-${booking.bookingId}`,
@@ -616,11 +623,11 @@ async function settleWithGateway(booking) {
   if (order.isPaid) {
     const amountMatches =
       order.amount === null ||
-      (Math.abs(order.amount - Number(booking.amount)) < 0.005 &&
+      (Math.abs(order.amount - totalPayable(booking)) < 0.005 &&
         (!order.currency || order.currency === booking.currencyCode));
     if (!amountMatches) {
       console.error(
-        `[mock-exam] booking ${booking.bookingId}: gateway amount ${order.amount} ${order.currency} does not match ${booking.amount} ${booking.currencyCode}`
+        `[mock-exam] booking ${booking.bookingId}: gateway amount ${order.amount} ${order.currency} does not match ${totalPayable(booking)} ${booking.currencyCode}`
       );
       return booking;
     }
@@ -656,7 +663,8 @@ async function sendPaymentRequestEmail(booking) {
     examTitle: booking.mockExam.title,
     examDate: booking.mockExam.examDate,
     venue: booking.mockExam.venue,
-    amount: Number(booking.amount),
+    amount: totalPayable(booking),
+    lmsChargeAmount: Number(booking.lmsChargeAmount || 0),
     currencyCode: booking.currencyCode,
     reference: booking.reference,
     payUrl: paymentLink(booking),
@@ -681,7 +689,8 @@ async function sendConfirmationEmail(booking) {
     slotNumber: booking.slotNumber,
     examDate: event.examDate,
     venue: event.venue,
-    amount: Number(booking.amount),
+    amount: totalPayable(booking),
+    lmsChargeAmount: Number(booking.lmsChargeAmount || 0),
     currencyCode: booking.currencyCode,
     reference: booking.reference,
     joinUrl: booking.source === "LMS" ? event.joinUrl : null,

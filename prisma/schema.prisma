@@ -12,7 +12,11 @@ generator client {
 // ==========================================
 
 enum UserRole {
+  /// Runs the LMS itself: sees the LMS charge earnings and manages staff accounts
+  SUPER_ADMIN
   ADMIN
+  /// Staff with only the areas in User.staffPermissions
+  MANAGER
   INSTRUCTOR
   STUDENT
 }
@@ -316,6 +320,8 @@ model User {
   profileImage     String?    @map("profile_image")
   status           UserStatus @map("status")
   currentSessionId String?    @map("current_session_id")
+  /// Areas a MANAGER may use (see config/staffPermissions.js); ignored for every other role
+  staffPermissions String[]   @default([]) @map("staff_permissions")
   createdAt        DateTime   @default(now()) @map("created_at")
   updatedAt        DateTime   @updatedAt @map("updated_at")
 
@@ -1392,6 +1398,13 @@ model MockExamBooking {
   /// Price at the time of booking, so a later price change never alters it
   amount           Decimal               @map("amount") @db.Decimal(10, 2)
   currencyCode     String                @map("currency_code") @db.VarChar(3)
+  /// LMS charge, kept apart from `amount` (the institute's fee) so finance figures never include it.
+  /// The candidate pays amount + lmsChargeAmount.
+  lmsChargeUsd     Decimal?  @map("lms_charge_usd") @db.Decimal(10, 2)
+  /// currencyCode units per 1 USD when the charge was worked out
+  lmsChargeRate    Decimal?  @map("lms_charge_rate") @db.Decimal(12, 4)
+  /// The charge in currencyCode; 0 when none applies
+  lmsChargeAmount  Decimal   @default(0) @map("lms_charge_amount") @db.Decimal(10, 2)
   status           MockExamBookingStatus @default(PENDING) @map("status")
   /// The latest payment gateway order started for this booking
   orderId          String?               @unique @map("order_id")
@@ -1439,6 +1452,13 @@ model CourseRegistration {
   /// What the candidate pays; re-quoted before each payment attempt (an offer may end)
   amount         Decimal                  @map("amount") @db.Decimal(10, 2)
   currencyCode   String                   @map("currency_code") @db.VarChar(3)
+  /// LMS charge, kept apart from `amount` (the institute's fee) so finance figures never include it.
+  /// The candidate pays amount + lmsChargeAmount.
+  lmsChargeUsd     Decimal?  @map("lms_charge_usd") @db.Decimal(10, 2)
+  /// currencyCode units per 1 USD when the charge was worked out
+  lmsChargeRate    Decimal?  @map("lms_charge_rate") @db.Decimal(12, 4)
+  /// The charge in currencyCode; 0 when none applies
+  lmsChargeAmount  Decimal   @default(0) @map("lms_charge_amount") @db.Decimal(10, 2)
   /// Price snapshot copied to the enrollment when paid
   listPrice      Decimal?                 @map("list_price") @db.Decimal(10, 2)
   offerPrice     Decimal?                 @map("offer_price") @db.Decimal(10, 2)
@@ -1625,6 +1645,13 @@ model WorkshopBooking {
   /// Price at the time of booking, so a later price change never alters it
   amount           Decimal               @map("amount") @db.Decimal(10, 2)
   currencyCode     String                @map("currency_code") @db.VarChar(3)
+  /// LMS charge, kept apart from `amount` (the institute's fee) so finance figures never include it.
+  /// The candidate pays amount + lmsChargeAmount.
+  lmsChargeUsd     Decimal?  @map("lms_charge_usd") @db.Decimal(10, 2)
+  /// currencyCode units per 1 USD when the charge was worked out
+  lmsChargeRate    Decimal?  @map("lms_charge_rate") @db.Decimal(12, 4)
+  /// The charge in currencyCode; 0 when none applies
+  lmsChargeAmount  Decimal   @default(0) @map("lms_charge_amount") @db.Decimal(10, 2)
   status           WorkshopBookingStatus @default(PENDING) @map("status")
   /// The latest payment gateway order started for this booking
   orderId          String?               @unique @map("order_id")
@@ -1714,4 +1741,21 @@ model MockExamSittingAnswer {
 
   @@unique([sittingId, questionId])
   @@map("mock_exam_sitting_answers")
+}
+
+/// LMS charge settings. Every save adds a row, so who changed what stays on record;
+/// the newest row is the one in force.
+model LmsChargeSetting {
+  settingId      Int      @id @default(autoincrement()) @map("setting_id")
+  isEnabled      Boolean  @default(true) @map("is_enabled")
+  /// LKR per 1 USD. Null until the super admin sets it; nothing is charged before then
+  usdToLkrRate   Decimal? @map("usd_to_lkr_rate") @db.Decimal(12, 4)
+  /// One-day events: mock exams and workshops
+  eventChargeUsd Decimal  @map("event_charge_usd") @db.Decimal(10, 2)
+  /// [{ maxWeeks: number|null, chargeUsd: number }], shortest first; null means "any longer course"
+  courseTiers    Json     @map("course_tiers")
+  updatedBy      Int?     @map("updated_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@map("lms_charge_settings")
 }

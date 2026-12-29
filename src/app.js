@@ -34,6 +34,8 @@ const studentWorkshopsRoutes = require("./routes/studentWorkshops.routes");
 const studentMockExamBookingsRoutes = require("./routes/studentMockExamBookings.routes");
 const courseRegistrationRoutes = require("./routes/courseRegistration.routes");
 const websiteAccountRoutes = require("./routes/websiteAccount.routes");
+const superAdminRoutes = require("./routes/superAdmin.routes");
+const { staffAccess } = require("./middleware/staffAccess.middleware");
 
 
 const app = express();
@@ -45,6 +47,9 @@ app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 app.get("/", (req, res) => {
   res.json({ success: true, data: { service: "MedLMS API", url: process.env.API_URL }, message: "API is running" });
 });
+
+// Limits managers to the areas the super admin gave them; must stay ahead of every router
+app.use("/api", staffAccess);
 
 // API Routes
 // No-login routes (public free-courses page). Mounted ahead of the routers
@@ -61,6 +66,7 @@ app.use("/api/admin/course-registrations", courseRegistrationRoutes.adminRouter)
 app.use("/api/website/course-registrations", courseRegistrationRoutes.websiteRouter);
 app.use("/api/website/users", websiteAccountRoutes);
 app.use("/api/auth", authRoutes);
+app.use("/api/super-admin", superAdminRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/courses", courseRoutes);
 app.use("/api/payments", paymentRoute);

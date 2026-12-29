@@ -12,7 +12,7 @@ const assert = require("assert");
 
 // 1. Prevent src/config/db.js from instantiating pg.Pool or connecting anywhere
 const dbModulePath = require.resolve("../src/config/db");
-require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: {} };
+require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: { lmsChargeSetting: { findFirst: async () => null } } };
 
 // 2. Replace the email service so no SMTP transporter is created on import
 const sentEmails = [];

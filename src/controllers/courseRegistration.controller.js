@@ -25,12 +25,12 @@ const getRegistration = handle(async (req, res) => {
 const startCheckout = handle(async (req, res) => {
   const data = await courseRegistrationService.startCheckout(req.params.reference, req.body);
   if (data.priceChanged) {
-    const cheaper = data.registration.amount < data.previousAmount;
+    const cheaper = data.registration.totalAmount < data.previousAmount;
     return res.status(409).json({
       success: false,
       message: cheaper
-        ? "Good news: a lower price now applies to this course. Please review the new amount and continue."
-        : "The limited-time offer for this course has ended, so the current price applies. Please review the new amount before paying.",
+        ? "Good news: a lower amount now applies to this course. Please review the new amount and continue."
+        : "The price of this course has changed since you registered. Please review the new amount before paying.",
       priceChanged: true,
       previousAmount: data.previousAmount,
       data: data.registration,
