@@ -75,6 +75,18 @@ async function login(inputData) {
     throw error;
   }
 
+  // A one-time password set by staff never signs anyone in: it only starts the
+  // "enter the emailed code and choose a password" step (firstTimePasswordReset)
+  if (user.mustChangePassword) {
+    const { sent } = await issueOtp(user.email, user);
+    if (!sent) {
+      const error = new Error("We could not email your verification code. Please try again in a moment.");
+      error.statusCode = 502;
+      throw error;
+    }
+    return { passwordChangeRequired: true, email: user.email };
+  }
+
   // 6. Generate a new unique sessionId and persist to DB (invalidates any older session for this user)
   const newSessionId = crypto.randomUUID();
   await authRepository.updateUserActiveSession(user.userId, newSessionId);
@@ -268,6 +280,7 @@ async function checkSession(requestingUser) {
  * @param {string} inputData.email
  * @param {string} inputData.currentPassword
  * @param {string} inputData.newPassword
+ * @param {string} [inputData.otp] - emailed code; required after staff set the password
  * @returns {Promise<object>}
  */
 async function firstTimePasswordReset(inputData) {
@@ -277,7 +290,7 @@ async function firstTimePasswordReset(inputData) {
     throw error;
   }
 
-  const { email, currentPassword, newPassword } = inputData;
+  const { email, currentPassword, newPassword, otp } = inputData;
 
   if (!isValidEmail(email)) {
     const error = new Error("A valid email address is required");
@@ -316,6 +329,15 @@ async function firstTimePasswordReset(inputData) {
     const error = new Error("Your access to the LMS portal has been suspended by an administrator. Please contact support.");
     error.statusCode = 403;
     throw error;
+  }
+
+  if (user.mustChangePassword) {
+    if (newPassword === currentPassword) {
+      const error = new Error("Choose a new password that is different from the one-time password");
+      error.statusCode = 400;
+      throw error;
+    }
+    await consumeOtp(normalizedEmail, otp);
   }
 
   // Hash new password and update
@@ -361,6 +383,7 @@ async function firstTimePasswordReset(inputData) {
 // SHA-256 of the code is stored.
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
+const OTP_RESEND_MS = 60 * 1000;
 
 const hashOtp = (code) => crypto.createHash("sha256").update(String(code)).digest("hex");
 
@@ -370,50 +393,100 @@ function otpMatches(code, codeHash) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+function badRequest(message) {
+  const error = new Error(message);
+  error.statusCode = 400;
+  return error;
+}
+
+/**
+ * Email a 6-digit code to an address, replacing any earlier one. Within a minute of the
+ * last code that one stays valid and nothing is sent, which also caps how fast codes can
+ * be guessed.
+ * @param {string} email
+ * @param {object|null} user - the account, or null for an unknown address (nothing is sent)
+ * @returns {Promise<{ sent: boolean }>}
+ */
+async function issueOtp(email, user) {
+  const normalizedEmail = normalizeEmail(email);
+  await prisma.passwordResetOtp.deleteMany({ where: { expiresAt: { lte: new Date() } } });
+
+  const current = await prisma.passwordResetOtp.findUnique({ where: { email: normalizedEmail } });
+  if (current && current.userId === (user?.userId ?? null) && Date.now() - current.createdAt.getTime() < OTP_RESEND_MS) {
+    return { sent: true };
+  }
+
+  const code = crypto.randomInt(100000, 1000000).toString();
+  const fields = {
+    codeHash: hashOtp(code),
+    userId: user ? user.userId : null,
+    attempts: 0,
+    expiresAt: new Date(Date.now() + OTP_TTL_MS),
+    createdAt: new Date(),
+  };
+  await prisma.passwordResetOtp.upsert({
+    where: { email: normalizedEmail },
+    create: { email: normalizedEmail, ...fields },
+    update: fields,
+  });
+  if (!user) return { sent: false };
+
+  const result = await emailService.sendPasswordResetOtpEmail({
+    to: user.email,
+    fullName: user.fullName,
+    otpCode: code,
+    expiresInMins: OTP_TTL_MS / 60000,
+  });
+  if (result?.sent === false) {
+    // Let them ask again straight away: this code never reached them
+    await prisma.passwordResetOtp.deleteMany({ where: { email: normalizedEmail, codeHash: fields.codeHash } });
+    return { sent: false };
+  }
+  return { sent: true };
+}
+
+/**
+ * Check a code and use it up, or throw. Returns the account it was sent to.
+ * @returns {Promise<{ userId: number|null }>}
+ */
+async function consumeOtp(normalizedEmail, otp) {
+  if (!isNonEmptyString(otp) || otp.trim().length !== 6) {
+    throw badRequest("Please enter a valid 6-digit verification code");
+  }
+  const expired = "Verification code has expired or is invalid. Please request a new code.";
+  const entry = await prisma.passwordResetOtp.findUnique({ where: { email: normalizedEmail } });
+  if (!entry || entry.expiresAt.getTime() <= Date.now()) throw badRequest(expired);
+
+  // The attempt is counted before the code is compared, in the database, so parallel
+  // guesses on any instance cannot go past the limit
+  const counted = await prisma.passwordResetOtp.updateMany({
+    where: { email: normalizedEmail, codeHash: entry.codeHash, attempts: { lt: OTP_MAX_ATTEMPTS } },
+    data: { attempts: { increment: 1 } },
+  });
+  if (counted.count === 0) {
+    throw badRequest("Too many failed attempts. Please wait a minute, then request a new verification code.");
+  }
+  if (!otpMatches(otp.trim(), entry.codeHash)) {
+    const remaining = OTP_MAX_ATTEMPTS - entry.attempts - 1;
+    throw badRequest(`Incorrect verification code. ${remaining > 0 ? `${remaining} attempts remaining.` : "Please request a new code."}`);
+  }
+
+  // deleteMany reports how many rows went, so two simultaneous correct submissions
+  // cannot both succeed
+  const consumed = await prisma.passwordResetOtp.deleteMany({ where: { email: normalizedEmail, codeHash: entry.codeHash } });
+  if (consumed.count === 0) throw badRequest(expired);
+  return { userId: entry.userId };
+}
+
 /**
  * Request password reset with 6-digit OTP email
  * @param {string} email
  * @returns {Promise<{ message: string }>}
  */
 async function requestPasswordReset(email) {
-  if (!isValidEmail(email)) {
-    const error = new Error("A valid email address is required");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const normalizedEmail = normalizeEmail(email);
-  const user = await authRepository.findUserByEmailWithProfile(normalizedEmail);
-
-  // Generate 6-digit numeric OTP
-  const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-
-  // Save OTP with 10-minute expiry, replacing any earlier code for this email,
-  // and clear out codes that have expired for anyone.
-  const otpFields = {
-    codeHash: hashOtp(generatedOtp),
-    userId: user ? user.userId : null,
-    attempts: 0,
-    expiresAt: new Date(Date.now() + OTP_TTL_MS),
-    createdAt: new Date(),
-  };
-  await prisma.passwordResetOtp.deleteMany({ where: { expiresAt: { lte: new Date() } } });
-  await prisma.passwordResetOtp.upsert({
-    where: { email: normalizedEmail },
-    create: { email: normalizedEmail, ...otpFields },
-    update: otpFields,
-  });
-
-  if (user) {
-    // Send email with 6-digit OTP
-    await emailService.sendPasswordResetOtpEmail({
-      to: user.email,
-      fullName: user.fullName,
-      otpCode: generatedOtp,
-      expiresInMins: 10,
-    });
-  }
-
+  if (!isValidEmail(email)) throw badRequest("A valid email address is required");
+  await issueOtp(email, await authRepository.findUserByEmailWithProfile(normalizeEmail(email)));
+  // The same answer whether or not the account exists
   return {
     message: "A 6-digit verification code has been sent to your email address.",
   };
@@ -427,72 +500,16 @@ async function requestPasswordReset(email) {
  * @returns {Promise<{ message: string, resetToken: string }>}
  */
 async function verifyPasswordResetOtp(inputData) {
-  if (!inputData || typeof inputData !== "object") {
-    const error = new Error("Request body is required");
-    error.statusCode = 400;
-    throw error;
-  }
-
+  if (!inputData || typeof inputData !== "object") throw badRequest("Request body is required");
   const { email, otp } = inputData;
-
-  if (!isValidEmail(email)) {
-    const error = new Error("A valid email address is required");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  if (!isNonEmptyString(otp) || otp.trim().length !== 6) {
-    const error = new Error("Please enter a valid 6-digit verification code");
-    error.statusCode = 400;
-    throw error;
-  }
+  if (!isValidEmail(email)) throw badRequest("A valid email address is required");
 
   const normalizedEmail = normalizeEmail(email);
-  const entry = await prisma.passwordResetOtp.findUnique({ where: { email: normalizedEmail } });
-
-  if (!entry || entry.expiresAt.getTime() <= Date.now()) {
-    const error = new Error("Verification code has expired or is invalid. Please request a new code.");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  if (entry.attempts >= OTP_MAX_ATTEMPTS) {
-    await prisma.passwordResetOtp.deleteMany({ where: { email: normalizedEmail } });
-    const error = new Error("Too many failed attempts. Please request a new verification code.");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  if (!otpMatches(otp.trim(), entry.codeHash)) {
-    // Counted in the database, so parallel guesses on other instances add up too
-    const updated = await prisma.passwordResetOtp.update({
-      where: { email: normalizedEmail },
-      data: { attempts: { increment: 1 } },
-    });
-    const remaining = OTP_MAX_ATTEMPTS - updated.attempts;
-    const error = new Error(`Incorrect verification code. ${remaining > 0 ? `${remaining} attempts remaining.` : ""}`);
-    error.statusCode = 400;
-    throw error;
-  }
-
-  // OTP is valid - consume it. deleteMany reports how many rows went, so two
-  // simultaneous correct submissions cannot both get a reset token.
-  const consumed = await prisma.passwordResetOtp.deleteMany({
-    where: { email: normalizedEmail, codeHash: entry.codeHash },
-  });
-  if (consumed.count === 0) {
-    const error = new Error("Verification code has expired or is invalid. Please request a new code.");
-    error.statusCode = 400;
-    throw error;
-  }
+  const { userId } = await consumeOtp(normalizedEmail, otp);
 
   // Generate a temporary 15-minute reset token
   const resetToken = jwt.sign(
-    {
-      userId: entry.userId,
-      email: normalizedEmail,
-      purpose: "otp_verified_reset",
-    },
+    { userId, email: normalizedEmail, purpose: "otp_verified_reset" },
     JWT_ACCESS_SECRET,
     { expiresIn: "15m" }
   );

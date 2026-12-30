@@ -141,6 +141,8 @@ async function run() {
       getRegistrationCounts: async () => ({}),
       getOverdueStudentCount: async () => 0,
     });
+    Object.assign(fakeDb, { $queryRaw: async () => [{ count: 0 }],
+    });
     const dash = await adminService.getAdminDashboard({ timeRange: "month" });
     assert.strictEqual(dash.summaryMetrics.totalRevenue, 20000 + 13000);
     assert.deepStrictEqual(dash.overview.revenue, {

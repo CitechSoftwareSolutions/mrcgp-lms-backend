@@ -1,5 +1,6 @@
 const adminRepository = require("../repositories/admin.repository");
 const eventRevenue = require("./eventRevenue.service");
+const paymentReminderService = require("./paymentReminder.service");
 const lmsChargeService = require("./lmsCharge.service");
 
 /**
@@ -97,6 +98,7 @@ class AdminService {
       paidEventBookings,
       registrationsToday,
       overdueStudents,
+      unpaidRegistrations,
       systemCharges
     ] = await Promise.all([
       adminRepository.getSummaryMetrics(startDate, endDate),
@@ -114,6 +116,7 @@ class AdminService {
       eventRevenue.listPaidBookings(),
       adminRepository.getRegistrationCounts(today.from, today.to),
       adminRepository.getOverdueStudentCount(),
+      paymentReminderService.countUnpaid(),
       isSuperAdmin ? lmsChargeService.getChargeTotals(startDate, endDate) : null
     ]);
 
@@ -140,6 +143,7 @@ class AdminService {
         mockExams: eventIncome("MOCK_EXAM")
       },
       registrationsToday,
+      unpaidRegistrations,
       overdue: {
         amount: summaryMetrics.overduePayments,
         installments: summaryMetrics.overdueInstallmentsCount,

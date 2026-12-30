@@ -34,6 +34,7 @@ const RULES = [
 
   [null, /^\/admin\/(mock-exams|workshops)(\/|$)/, ["EVENTS"]],
   [READ, /^\/admin\/course-registrations(\/|$)/, ["STUDENTS", "FINANCE"]],
+  [null, /^\/admin\/registrations(\/|$)/, ["STUDENTS", "FINANCE"]],
   [READ, /^\/admin\/dashboard$/, ["FINANCE"]],
 
   // Lists other screens need to fill their filters

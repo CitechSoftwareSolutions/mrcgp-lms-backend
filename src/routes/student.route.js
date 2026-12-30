@@ -4,6 +4,7 @@ const studentController = require("../controllers/student.controller");
 const studentSettingsController = require("../controllers/student-settings.controller");
 const paymentController = require("../controllers/payment.controller");
 const slipController = require("../controllers/paymentSlip.controller");
+const oneTimePasswordService = require("../services/oneTimePassword.service");
 const { handleSlipUpload } = require("../middleware/uploadSlip");
 const {
   authenticateToken,
@@ -182,6 +183,16 @@ router.patch(
   requireSelfOrAdmin("id"),
   studentController.updateStudent
 );
+
+// POST /api/students/:id/reset-password { enableLogin? } - email the student a one-time password
+router.post("/:id/reset-password", authenticateToken, requireAdmin, async (req, res, next) => {
+  try {
+    const data = await oneTimePasswordService.resetStudentPassword(req.params.id, req.body);
+    res.status(200).json({ success: true, message: "One-time password emailed", data });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // DELETE /api/students/:id - Delete student account (ADMIN only)
 router.delete(

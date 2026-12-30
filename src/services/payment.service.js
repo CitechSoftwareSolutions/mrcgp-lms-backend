@@ -815,6 +815,8 @@ class PaymentService {
       amountDue: parseFloat(inst.amountDue),
       dueDate: inst.dueDate,
       status: inst.status,
+      lastReminderAt: inst.lastReminderAt,
+      reminderCount: inst.reminderCount,
       daysOverdue: Math.max(0, Math.floor((now.getTime() - new Date(inst.dueDate).getTime()) / dayMs)),
       enrollmentId: inst.enrollment.enrollmentId,
       studentId: inst.enrollment.studentId,

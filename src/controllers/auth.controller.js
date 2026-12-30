@@ -12,7 +12,7 @@ async function login(req, res, next) {
 
     return res.status(200).json({
       success: true,
-      message: "Login successful",
+      message: data.passwordChangeRequired ? "Enter the code we emailed you and choose a new password" : "Login successful",
       data,
     });
   } catch (error) {
