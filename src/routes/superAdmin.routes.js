@@ -25,5 +25,6 @@ router.get("/lms-earnings", handle("LMS earnings retrieved", (req) => lmsChargeS
 router.get("/accounts", handle("Staff accounts retrieved", () => staffAccountService.listAccounts()));
 router.post("/accounts", handle("Staff account created", (req) => staffAccountService.createAccount(req.body), 201));
 router.patch("/accounts/:userId", handle("Staff account updated", (req) => staffAccountService.updateAccount(req.params.userId, req.body)));
+router.post("/accounts/:userId/reset-password", handle("One-time password emailed", (req) => staffAccountService.resetPassword(req.params.userId)));
 
 module.exports = router;

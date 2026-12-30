@@ -418,6 +418,49 @@ async function listPaidForWebsiteUser(websiteUserId) {
   return regs.map(formatRegistration);
 }
 
+// ── Reminders ───────────────────────────────────────────────────────────────
+
+/**
+ * What a payment reminder for this registration says, or { paid: true } when the bank turns
+ * out to have the money already (the candidate is then enrolled). See paymentReminder.service.
+ */
+async function prepareReminder(registrationId) {
+  let reg = await courseRegistrationRepository.findById(registrationId);
+  if (!reg) throw new NotFoundError("Registration not found");
+  if (reg.status !== "PAID" && reg.orderId) {
+    try {
+      reg = await settleWithGateway(reg);
+    } catch (err) {
+      // The payment page checks again before charging, so the reminder can still go out
+      console.warn(`[course-registration] ${registrationId}: could not check the bank before a reminder: ${err.message}`);
+    }
+  }
+  if (reg.status === "PAID") return { paid: true };
+  if (
+    (await courseRegistrationRepository.isEmailEnrolledInCourse(reg.email, reg.courseId)) ||
+    (await courseRegistrationRepository.findPaidRegistration(reg.courseId, reg.email))
+  ) {
+    throw new ConflictError("This person already has a place on the course");
+  }
+
+  // Today's price, so the email matches what the payment page asks for
+  const price = await quote(reg.course, { format: reg.format, mode: reg.mode });
+  reg = await courseRegistrationRepository.update(reg.registrationId, price);
+  return {
+    email: {
+      to: reg.email,
+      fullName: [reg.firstName, reg.lastName].filter(Boolean).join(" "),
+      itemType: "Course",
+      itemLabel: courseLabel(reg),
+      amount: totalPayable(reg),
+      lmsChargeAmount: Number(reg.lmsChargeAmount || 0),
+      currencyCode: reg.currencyCode,
+      reference: reg.reference,
+      payUrl: payLink(reg),
+    },
+  };
+}
+
 // ── Admin ───────────────────────────────────────────────────────────────────
 
 async function listForAdmin(query = {}) {
@@ -449,6 +492,7 @@ module.exports = {
   verifyRegistration,
   listPaidForWebsiteUser,
   listForAdmin,
+  prepareReminder,
   // exported for tests
   formatRegistration,
 };

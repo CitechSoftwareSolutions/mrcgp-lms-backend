@@ -9,7 +9,7 @@ const eventPassService = require("./eventPass.service");
 const groupInviteService = require("./groupInvite.service");
 const { parseWhatsappGroupUrl } = require("../utils/whatsappGroupUrl");
 const { detectSlipFileType } = require("../utils/fileSignature");
-const { MPGS, FRONTEND_URL, WEBSITE_URL } = require("../config/env");
+const { MPGS, FRONTEND_URL, WEBSITE_URL, EXAM_TIMEZONE } = require("../config/env");
 const { parseReturnUrl } = require("../utils/paymentReturn");
 const { BadRequestError, NotFoundError, ConflictError } = require("../utils/errors");
 
@@ -439,6 +439,45 @@ async function sendPaymentLink(mockExamIdParam, bookingIdParam) {
   return formatAdminBooking(booking, booking.mockExam);
 }
 
+/**
+ * What a payment reminder for this booking says, or { paid: true } when the bank turns out
+ * to have the money already (the booking is then confirmed). See paymentReminder.service.
+ */
+async function prepareReminder(bookingId) {
+  let booking = await mockExamRepository.findBookingById(bookingId);
+  if (!booking) throw new NotFoundError("Booking not found");
+  if (booking.status !== "PAID" && booking.orderId) {
+    try {
+      booking = await settleWithGateway(booking);
+    } catch (err) {
+      // The payment page checks again before charging, so the reminder can still go out
+      console.warn(`[mock-exam] booking ${bookingId}: could not check the bank before a reminder: ${err.message}`);
+    }
+  }
+  if (booking.status === "PAID") return { paid: true };
+
+  const event = booking.mockExam;
+  assertBookable(event, await bookedSlotsFor(booking.mockExamId));
+  if (await mockExamRepository.findPaidBookingByEmail(booking.mockExamId, booking.email)) {
+    throw new ConflictError("This email address already has a confirmed place");
+  }
+  return {
+    email: {
+      to: booking.email,
+      fullName: [booking.firstName, booking.lastName].filter(Boolean).join(" "),
+      itemType: "Mock exam",
+      itemLabel: event.title,
+      dateLabel: "Date",
+      dateText: new Date(event.examDate).toLocaleString("en-GB", { timeZone: EXAM_TIMEZONE, dateStyle: "full", timeStyle: "short" }),
+      amount: totalPayable(booking),
+      lmsChargeAmount: Number(booking.lmsChargeAmount || 0),
+      currencyCode: booking.currencyCode,
+      reference: booking.reference,
+      payUrl: paymentLink(booking),
+    },
+  };
+}
+
 // ── Public / student ────────────────────────────────────────────────────────
 
 /** Published exams that have not happened yet, soonest first */
@@ -761,6 +800,7 @@ module.exports = {
   removePoster,
   resendConfirmation,
   sendPaymentLink,
+  prepareReminder,
   sendGroupLink,
   deactivatePass,
   reactivatePass,

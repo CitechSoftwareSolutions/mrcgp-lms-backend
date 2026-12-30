@@ -618,7 +618,7 @@ MRCGP LMS Security Team
             console.log(`🔗 [Preview in Browser]: ${previewUrl}`);
           }
         } else {
-          console.log(`📧 [Nodemailer] 🚀 LIVE OTP email delivered to: ${to} (MessageId: ${info.messageId}, Code: ${otpCode})`);
+          console.log(`📧 [Nodemailer] 🚀 LIVE OTP email delivered to: ${to} (MessageId: ${info.messageId})`);
         }
         console.log("--------------------------------------------------------------------------------");
 
@@ -1336,6 +1336,106 @@ Regards,
 MRCGP Fast Track
     `;
     return this._sendMockExamEmail({ to, subject, html, text, label: "Online mock exam result" });
+  }
+
+  /**
+   * A one-time password set by staff: a new staff account, or a reset. It is only good for
+   * starting the "enter the emailed code and choose a password" step.
+   * @param {Object} params
+   * @param {string} params.to - also the username
+   * @param {string} params.fullName
+   * @param {string} params.password
+   * @param {boolean} [params.isNew]
+   * @param {string} [params.roleLabel] - e.g. "Manager", for staff
+   * @param {string} [params.studentCode]
+   * @returns {Promise<{ sent: boolean, error?: string }>}
+   */
+  async sendOneTimePasswordEmail({ to, fullName, password, isNew = false, roleLabel, studentCode }) {
+    const loginUrl = `${FRONTEND_URL.replace(/\/$/, "")}/login?email=${encodeURIComponent(to)}`;
+    const intro = isNew
+      ? "An LMS account has been created for you. Sign in with the one-time password below."
+      : "Your LMS password has been reset by our team. Sign in with the one-time password below.";
+    const next = "We will then email you a 6-digit code. Enter it and choose your own password.";
+    const facts = [
+      ["Username", to],
+      ["One-time password", password],
+      ...(roleLabel ? [["Account type", roleLabel]] : []),
+      ...(studentCode ? [["Student ID", studentCode]] : []),
+    ];
+    const footer = isNew
+      ? "If you were not expecting this account, please ignore this email."
+      : "Your old password no longer works. If you did not ask for this, please contact us.";
+    const html = this._mockExamEmailHtml({
+      title: isNew ? "Your LMS Account" : "Password Reset",
+      fullName,
+      introHtml: `${escapeHtml(intro)} ${escapeHtml(next)}`,
+      boxTitle: "Your Sign-in Details",
+      rows: facts.map(([label, value]) => [label, label === "One-time password" ? `<span style="font-family: monospace;">${escapeHtml(value)}</span>` : escapeHtml(value), label === "One-time password"]),
+      button: { label: "Sign In", url: loginUrl },
+      footerHtml: escapeHtml(footer),
+    });
+    const text = `Dear ${fullName},
+
+${intro} ${next}
+
+${facts.map(([label, value]) => `${label}: ${value}`).join("\n")}
+
+Sign in: ${loginUrl}
+
+${footer}
+
+Regards,
+MRCGP Fast Track
+    `;
+    return this._sendMockExamEmail({
+      to,
+      subject: isNew ? "Your MRCGP Fast Track LMS account" : "Your MRCGP Fast Track LMS password was reset",
+      html,
+      text,
+      label: "One-time password",
+    });
+  }
+
+  /**
+   * Reminder about an unpaid course, mock exam or workshop registration, or an unpaid
+   * installment. `lmsChargeAmount` is part of `amount`.
+   * @returns {Promise<{ sent: boolean, error?: string }>}
+   */
+  async sendPaymentReminder({ to, fullName, itemType, itemLabel, dateLabel, dateText, amount, lmsChargeAmount, currencyCode, reference, payUrl, isInstallment = false }) {
+    const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, lmsChargeAmount, currencyCode });
+    const intro = isInstallment
+      ? `Your payment for ${itemLabel} has not been received yet. Please pay it to keep your access to the LMS.`
+      : `Thank you for registering for ${itemLabel}. We have not received your payment yet, so your place is not confirmed.`;
+    const facts = [
+      [itemType, itemLabel],
+      ...(dateText ? [[dateLabel, dateText]] : []),
+      ["Amount due", amountText],
+      ...(reference ? [["Reference", reference]] : []),
+    ];
+    const footer = "If you have already paid, please reply to this email and we will check it.";
+    const html = this._mockExamEmailHtml({
+      title: "Payment Reminder",
+      fullName,
+      introHtml: escapeHtml(intro),
+      boxTitle: isInstallment ? "Your Payment" : "Your Registration",
+      rows: facts.map(([label, value]) => [escapeHtml(label), escapeHtml(value), label === "Amount due"]),
+      button: { label: "Pay Now", url: payUrl },
+      footerHtml: footer,
+    });
+    const text = `Dear ${fullName},
+
+${intro}
+
+${facts.map(([label, value]) => `${label}: ${value}`).join("\n")}
+
+Pay now: ${payUrl}
+
+${footer}
+
+Regards,
+MRCGP Fast Track
+    `;
+    return this._sendMockExamEmail({ to, subject: `Payment reminder - ${itemLabel} (MRCGP Fast Track)`, html, text, label: "Payment reminder" });
   }
 
   /**

@@ -68,7 +68,7 @@ async function findUserByIdWithProfile(userId) {
 }
 
 /**
- * Update user password hash
+ * Save a password its owner chose, which also ends any "must change" state
  * @param {number} userId
  * @param {string} passwordHash
  * @returns {Promise<object>}
@@ -76,7 +76,7 @@ async function findUserByIdWithProfile(userId) {
 async function updateUserPassword(userId, passwordHash) {
   return await prisma.user.update({
     where: { userId },
-    data: { passwordHash },
+    data: { passwordHash, mustChangePassword: false },
   });
 }
 

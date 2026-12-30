@@ -1,3 +1,4 @@
+const paymentReminderService = require("../services/paymentReminder.service");
 const paymentService = require("../services/payment.service");
 const eventRevenueService = require("../services/eventRevenue.service");
 
@@ -171,6 +172,15 @@ class PaymentController {
         message: "Payment deadline extended",
         data: result,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async remindInstallment(req, res, next) {
+    try {
+      const data = await paymentReminderService.sendReminder("INSTALLMENT", req.params.installmentId);
+      return res.status(200).json({ status: "success", message: data.sent ? "Reminder sent" : "Already paid", data });
     } catch (error) {
       next(error);
     }
