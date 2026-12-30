@@ -23,6 +23,8 @@ router.post("/enrollments/:enrollmentId/installments", paymentController.setupIn
 // Payment extensions: an admin agrees a later deadline with a student
 // PATCH /api/payments/installments/:installmentId/extend   { dueDate | days, note? }
 router.patch("/installments/:installmentId/extend", paymentController.extendInstallment);
+// POST /api/payments/installments/:installmentId/reminder - email the student to pay it
+router.post("/installments/:installmentId/reminder", paymentController.remindInstallment);
 // POST /api/payments/students/:studentId/extend-overdue    { dueDate | days, note? }
 // Reopens the LMS for a student locked by overdue installments
 router.post("/students/:studentId/extend-overdue", paymentController.extendStudentOverdue);

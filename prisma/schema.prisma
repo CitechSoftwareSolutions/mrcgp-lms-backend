@@ -322,6 +322,8 @@ model User {
   currentSessionId String?    @map("current_session_id")
   /// Areas a MANAGER may use (see config/staffPermissions.js); ignored for every other role
   staffPermissions String[]   @default([]) @map("staff_permissions")
+  /// Staff set a one-time password: the next sign-in must confirm an emailed code and choose a new one
+  mustChangePassword Boolean  @default(false) @map("must_change_password")
   createdAt        DateTime   @default(now()) @map("created_at")
   updatedAt        DateTime   @updatedAt @map("updated_at")
 
@@ -1061,6 +1063,9 @@ model PaymentInstallment {
   extendedBy      Int?              @map("extended_by")
   /// Internal note (e.g. "agreed by phone"); never shown to the student
   extensionNote   String?           @map("extension_note")
+  /// When staff last emailed a payment reminder, and how many they have sent
+  lastReminderAt   DateTime? @map("last_reminder_at")
+  reminderCount    Int       @default(0) @map("reminder_count")
 
   enrollment Enrollment    @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   plan       PaymentPlan   @relation(fields: [planId], references: [planId], onDelete: Cascade)
@@ -1417,6 +1422,9 @@ model MockExamBooking {
   /// Set by an admin to switch the link off; the row is kept, and clearing it switches the link back on
   passRevokedAt    DateTime?             @map("pass_revoked_at")
   passLastOpenedAt DateTime?             @map("pass_last_opened_at")
+  /// When staff last emailed a payment reminder, and how many they have sent
+  lastReminderAt   DateTime? @map("last_reminder_at")
+  reminderCount    Int       @default(0) @map("reminder_count")
   createdAt        DateTime              @default(now()) @map("created_at")
   updatedAt        DateTime              @updatedAt @map("updated_at")
 
@@ -1479,6 +1487,9 @@ model CourseRegistration {
   newAccount     Boolean                  @default(false) @map("new_account")
   /// Why a paid registration could not be enrolled automatically (an admin must act)
   needsAttention String?                  @map("needs_attention")
+  /// When staff last emailed a payment reminder, and how many they have sent
+  lastReminderAt   DateTime? @map("last_reminder_at")
+  reminderCount    Int       @default(0) @map("reminder_count")
   createdAt      DateTime                 @default(now()) @map("created_at")
   updatedAt      DateTime                 @updatedAt @map("updated_at")
 
@@ -1664,6 +1675,9 @@ model WorkshopBooking {
   /// Set by an admin to switch the link off; the row is kept, and clearing it switches the link back on
   passRevokedAt    DateTime?             @map("pass_revoked_at")
   passLastOpenedAt DateTime?             @map("pass_last_opened_at")
+  /// When staff last emailed a payment reminder, and how many they have sent
+  lastReminderAt   DateTime? @map("last_reminder_at")
+  reminderCount    Int       @default(0) @map("reminder_count")
   createdAt        DateTime              @default(now()) @map("created_at")
   updatedAt        DateTime              @updatedAt @map("updated_at")
 

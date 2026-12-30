@@ -231,7 +231,7 @@ async function main() {
   });
 
   console.log("\nManagers");
-  const create = (body) => call("POST", "/super-admin/accounts", { token: bossToken, body: { fullName: "Mgr", password: PASSWORD, role: "MANAGER", ...body } });
+  const create = (body) => call("POST", "/super-admin/accounts", { token: bossToken, body: { fullName: "Mgr", role: "MANAGER", ...body } });
   let manager;
   let managerToken;
   await test("the super admin creates a manager with chosen areas", async () => {
@@ -239,13 +239,15 @@ async function main() {
     assert.strictEqual(r.status, 201, JSON.stringify(r.body));
     assert.ok(!("passwordHash" in r.body.data));
     manager = r.body.data;
+    // Past the one-time password step, which resets_reminders.integration.test.js covers
+    await prisma.user.update({ where: { userId: manager.userId }, data: { passwordHash, mustChangePassword: false } });
     const session = await login(manager.email);
     assert.deepStrictEqual([session.user.role, session.user.staffPermissions], ["MANAGER", ["EVENTS"]]);
     managerToken = session.accessToken;
   });
   await test("bad accounts are refused", async () => {
     const email = `x-${tag}@example.test`;
-    for (const bad of [{ email, permissions: [] }, { email, permissions: ["EVERYTHING"] }, { email, permissions: ["constructor"] }, { email, role: "SUPER_ADMIN" }, { email, role: "STUDENT" }, { email: "nope", permissions: ["EVENTS"] }, { email, permissions: ["EVENTS"], password: "short" }]) {
+    for (const bad of [{ email, permissions: [] }, { email, permissions: ["EVERYTHING"] }, { email, permissions: ["constructor"] }, { email, role: "SUPER_ADMIN" }, { email, role: "STUDENT" }, { email: "nope", permissions: ["EVENTS"] }]) {
       assert.strictEqual((await create(bad)).status, 400, JSON.stringify(bad));
     }
     assert.strictEqual((await create({ email: manager.email.toUpperCase(), permissions: ["EVENTS"] })).status, 409);

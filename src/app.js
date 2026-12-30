@@ -35,6 +35,7 @@ const studentMockExamBookingsRoutes = require("./routes/studentMockExamBookings.
 const courseRegistrationRoutes = require("./routes/courseRegistration.routes");
 const websiteAccountRoutes = require("./routes/websiteAccount.routes");
 const superAdminRoutes = require("./routes/superAdmin.routes");
+const registrationsRoutes = require("./routes/registrations.routes");
 const { staffAccess } = require("./middleware/staffAccess.middleware");
 
 
@@ -67,6 +68,7 @@ app.use("/api/website/course-registrations", courseRegistrationRoutes.websiteRou
 app.use("/api/website/users", websiteAccountRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/super-admin", superAdminRoutes);
+app.use("/api/admin/registrations", registrationsRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/courses", courseRoutes);
 app.use("/api/payments", paymentRoute);

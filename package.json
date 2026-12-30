@@ -30,6 +30,7 @@
     "test:mock-exams": "node tests/mock_exam_bookings.test.js",
     "test:course-registrations": "node tests/course_registrations.test.js",
     "test:lms-charge:db": "node tests/lms_charge.integration.test.js",
+    "test:resets-reminders:db": "node tests/resets_reminders.integration.test.js",
     "test:website-accounts": "node tests/website_accounts.test.js",
     "db:migrate-website": "node scripts/migrate_website_db.js",
     "seed:admin": "node scripts/seed_admin.js",
