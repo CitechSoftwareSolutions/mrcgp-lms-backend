@@ -219,6 +219,16 @@ async function updateBatchGroupLink(req, res) {
   }
 }
 
+/** PATCH /api/batches/:batchId/live-class - set or clear the batch's online class link */
+async function updateBatchLiveClassLink(req, res) {
+  try {
+    const batch = await batchService.updateBatchLiveClassLink(req.params.batchId, req.body);
+    return res.status(200).json({ success: true, message: "Live class link saved", data: batch });
+  } catch (error) {
+    return sendError(res, error, "Error saving batch live class link:");
+  }
+}
+
 /** POST /api/batches/:batchId/send-group-link - email the link to every student in the batch */
 async function sendBatchGroupLink(req, res) {
   try {
@@ -230,6 +240,7 @@ async function sendBatchGroupLink(req, res) {
 }
 
 module.exports = {
+  updateBatchLiveClassLink,
   updateBatchGroupLink,
   sendBatchGroupLink,
   createBatch,
