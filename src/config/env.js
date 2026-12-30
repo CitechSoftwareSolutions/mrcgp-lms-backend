@@ -16,6 +16,7 @@ module.exports = {
     PUBLIC_BASE_URL: process.env.R2_PUBLIC_BASE_URL,
     SIGNED_URL_TTL_SECONDS: parseInt(process.env.R2_SIGNED_URL_TTL_SECONDS || "300", 10),
     get ENDPOINT() {
+      if (process.env.R2_ENDPOINT) return process.env.R2_ENDPOINT;
       return process.env.R2_ACCOUNT_ID
         ? `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
         : undefined;

@@ -80,7 +80,7 @@ const basePrisma = new PrismaClient({
 	adapter,
 	// Many endpoints return whole batch records. The online class link is only for the batch's
 	// own students and staff, so it is left out unless a query asks for it by name.
-	omit: { batch: { liveClassUrl: true } },
+	omit: { batch: { liveClassUrl: true }, lectureMaterial: { zoomUrl: true, youtubeVideoId: true } },
 });
 
 /**

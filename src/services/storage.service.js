@@ -3,6 +3,12 @@ const {
   PutObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  ListPartsCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand,
 } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const path = require("path");
@@ -26,6 +32,10 @@ function getS3Client() {
     s3Client = new S3Client({
       region: "auto",
       endpoint: env.R2.ENDPOINT,
+      // R2_ENDPOINT points at a stand-in storage server in tests
+      forcePathStyle: Boolean(process.env.R2_ENDPOINT),
+      // Otherwise a presigned upload URL carries the checksum of an empty body, and R2 refuses the real one
+      requestChecksumCalculation: "WHEN_REQUIRED",
       credentials: {
         accessKeyId: env.R2.ACCESS_KEY_ID,
         secretAccessKey: env.R2.SECRET_ACCESS_KEY,
@@ -198,7 +208,84 @@ async function getSignedDownloadUrl({ key, downloadFileName, inline = false, exp
   return await getSignedUrl(client, new GetObjectCommand(commandInput), { expiresIn: ttl });
 }
 
+/** The bucket, or a clear error when it is not configured */
+function requireBucket() {
+  if (!env.R2.BUCKET_NAME) {
+    const error = new Error("R2_BUCKET_NAME is not configured");
+    error.statusCode = 500;
+    throw error;
+  }
+  return env.R2.BUCKET_NAME;
+}
+
+/**
+ * Start an upload the browser sends straight to R2, in parts. Vercel refuses request bodies over 4.5 MB,
+ * so a video cannot pass through this server.
+ */
+async function startDirectUpload({ originalname, mimetype, partCount, folder, expiresIn }) {
+  const client = getS3Client();
+  const Bucket = requireBucket();
+  const Key = `${folder}/${Date.now()}-${crypto.randomBytes(16).toString("hex")}-${sanitizeFilename(originalname)}`;
+  const { UploadId } = await client.send(new CreateMultipartUploadCommand({ Bucket, Key, ContentType: mimetype }));
+  const partUrls = await Promise.all(
+    Array.from({ length: partCount }, (_, i) =>
+      getSignedUrl(client, new UploadPartCommand({ Bucket, Key, UploadId, PartNumber: i + 1 }), { expiresIn })
+    )
+  );
+  return { key: Key, uploadId: UploadId, partUrls };
+}
+
+/** The size of a stored object, or null when there is none */
+async function objectSize(key) {
+  try {
+    const head = await getS3Client().send(new HeadObjectCommand({ Bucket: requireBucket(), Key: key }));
+    return head.ContentLength ?? 0;
+  } catch (error) {
+    if (error.$metadata?.httpStatusCode === 404) return null;
+    throw error;
+  }
+}
+
+/** Join the uploaded parts into one file. Safe to repeat. Returns its size, or null when parts are missing */
+async function finishDirectUpload({ key, uploadId, partCount }) {
+  const existing = await objectSize(key);
+  if (existing !== null) return existing;
+
+  const client = getS3Client();
+  const target = { Bucket: requireBucket(), Key: key, UploadId: uploadId };
+  let listed;
+  try {
+    listed = await client.send(new ListPartsCommand(target));
+  } catch (error) {
+    if (error.$metadata?.httpStatusCode === 404) return null;
+    throw error;
+  }
+  const Parts = (listed.Parts || []).map(({ ETag, PartNumber }) => ({ ETag, PartNumber }));
+  if (Parts.length !== partCount) return null;
+  await client.send(new CompleteMultipartUploadCommand({ ...target, MultipartUpload: { Parts } }));
+  return await objectSize(key);
+}
+
+/** Drop an upload that was given up */
+async function abortDirectUpload({ key, uploadId }) {
+  try {
+    await getS3Client().send(new AbortMultipartUploadCommand({ Bucket: requireBucket(), Key: key, UploadId: uploadId }));
+  } catch (error) {
+    if (error.$metadata?.httpStatusCode !== 404) throw error;
+  }
+}
+
+/** The address saved in the database for a stored object. It is private: it only opens once signed */
+function fileUrlForKey(key) {
+  const base = env.R2.PUBLIC_BASE_URL ? env.R2.PUBLIC_BASE_URL.replace(/\/$/, "") : `${env.R2.ENDPOINT}/${env.R2.BUCKET_NAME}`;
+  return `${base}/${key}`;
+}
+
 module.exports = {
+  startDirectUpload,
+  finishDirectUpload,
+  abortDirectUpload,
+  fileUrlForKey,
   uploadFile,
   deleteFile,
   sanitizeFilename,

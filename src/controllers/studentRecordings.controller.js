@@ -1,6 +1,6 @@
 const prisma = require("../config/db");
 const paymentAccessService = require("../services/paymentAccess.service");
-const storageService = require("../services/storage.service");
+const videos = require("../services/recordingVideo.service");
 
 /**
  * The student a request is for: always the signed-in student. An administrator may look through one
@@ -174,7 +174,6 @@ async function getStudentRecordings(req, res) {
         material_id: m.materialId,
         title: m.title,
         description: m.description,
-        file_url: isLocked ? "" : m.fileUrl,
         thumbnail_url: m.thumbnailUrl,
         duration_secs: durationSecs,
         duration_label: durationLabel,
@@ -216,54 +215,83 @@ async function getStudentRecordings(req, res) {
 }
 
 /**
+ * The recording a request names, once it is certain this student may watch it now: their own open batch,
+ * visible, before its deadline, and not locked by an overdue installment. Otherwise it answers the request
+ * itself and returns null.
+ */
+async function openRecording(req, res) {
+  const materialId = Number(req.params.id);
+  if (isNaN(materialId)) {
+    res.status(400).json({ success: false, message: "Invalid recording ID" });
+    return null;
+  }
+  const student = await resolveStudentFromReq(req);
+  if (!student) {
+    res.status(403).json({ success: false, message: NOT_A_STUDENT_MESSAGE });
+    return null;
+  }
+  const { studentId } = student;
+  const visibleToStudent = studentVisibleWhere(await accessibleBatchIds(studentId), new Date());
+  const material = await prisma.lectureMaterial.findFirst({
+    where: { materialId, ...visibleToStudent },
+    omit: { zoomUrl: false, youtubeVideoId: false },
+    include: { module: { include: { course: true } }, materialProgress: { where: { studentId } } },
+  });
+  if (!material) {
+    res.status(404).json({ success: false, message: "Recording not found" });
+    return null;
+  }
+  const accessEval = await paymentAccessService.evaluateStudentAccess(studentId);
+  if (!paymentAccessService.checkMaterialAccess(material, accessEval).isAccessible) {
+    res.status(403).json({
+      success: false,
+      message: "This lecture recording is locked because an installment payment is pending. Please settle your installment to unlock.",
+      is_payment_locked: true,
+      lock_reason: "PAYMENT_OVERDUE",
+      overdue_installments: accessEval?.overdueInstallments || [],
+    });
+    return null;
+  }
+  return { material, materialId, student, studentId, visibleToStudent, accessEval };
+}
+
+/**
+ * GET /api/students/recordings/:id/link?download=1
+ * A short-lived link to an uploaded video. The player asks again when it runs out, and every time the
+ * student's access is checked again. With download=1, a link to save it, only where downloading is allowed.
+ */
+async function getStudentRecordingLink(req, res) {
+  try {
+    const opened = await openRecording(req, res);
+    if (!opened) return undefined;
+    const { material } = opened;
+    const source = videos.sourceOf(material);
+    const download = req.query.download === "1";
+    if (download && !videos.canDownload(material)) {
+      return res.status(403).json({ success: false, message: "This recording cannot be downloaded" });
+    }
+    if (!download && source !== "FILE") {
+      return res.status(404).json({ success: false, message: "This recording has no video file" });
+    }
+    const url = source === "ZOOM" ? material.zoomUrl : await videos.signedFileUrl(material, { download });
+    if (!url) return res.status(404).json({ success: false, message: "The video file is missing" });
+    res.set("Cache-Control", "no-store");
+    return res.json({ success: true, data: { url, expires_in: videos.PLAYBACK_TTL_SECS } });
+  } catch (error) {
+    console.error("getStudentRecordingLink error:", error);
+    return res.status(500).json({ success: false, message: "Failed to open the video" });
+  }
+}
+
+/**
  * GET /api/students/recordings/:id or /api/student-portal/recordings/:id
  * Get single recording details for high restricted secure player
  */
 async function getStudentRecordingById(req, res) {
   try {
-    const materialId = Number(req.params.id);
-
-    if (isNaN(materialId)) {
-      return res.status(400).json({ success: false, message: "Invalid recording ID" });
-    }
-
-    const student = await resolveStudentFromReq(req);
-    if (!student) {
-      return res.status(403).json({ success: false, message: NOT_A_STUDENT_MESSAGE });
-    }
-    const studentId = student.studentId;
-    const visibleToStudent = studentVisibleWhere(await accessibleBatchIds(studentId), new Date());
-
-    const material = await prisma.lectureMaterial.findFirst({
-      where: { materialId, ...visibleToStudent },
-      include: {
-        module: {
-          include: {
-            course: true,
-          },
-        },
-        materialProgress: {
-          where: studentId ? { studentId } : undefined,
-        },
-      },
-    });
-
-    if (!material) {
-      return res.status(404).json({ success: false, message: "Recording not found" });
-    }
-
-    const accessEval = studentId ? await paymentAccessService.evaluateStudentAccess(studentId) : null;
-    const access = paymentAccessService.checkMaterialAccess(material, accessEval);
-
-    if (!access.isAccessible) {
-      return res.status(403).json({
-        success: false,
-        message: "This lecture recording is locked because an installment payment is pending. Please settle your installment to unlock.",
-        is_payment_locked: true,
-        lock_reason: "PAYMENT_OVERDUE",
-        overdue_installments: accessEval?.overdueInstallments || [],
-      });
-    }
+    const opened = await openRecording(req, res);
+    if (!opened) return undefined;
+    const { material, materialId, student, studentId, visibleToStudent, accessEval } = opened;
 
     // Fetch sibling module recordings for right sidebar list
     const moduleRecordings = await prisma.lectureMaterial.findMany({
@@ -297,22 +325,6 @@ async function getStudentRecordingById(req, res) {
 
     const completedCount = formattedModuleRecordings.filter((m) => m.is_completed).length;
 
-    let playbackUrl = material.fileUrl || "";
-    if (material.fileUrl) {
-      const key = storageService.extractKeyFromUrl(material.fileUrl);
-      if (key) {
-        try {
-          playbackUrl = await storageService.getSignedDownloadUrl({
-            key,
-            inline: true,
-            expiresIn: 7200, // 2 hours valid playback URL
-          });
-        } catch (e) {
-          console.warn("Could not generate signed playback URL, falling back to stored URL:", e.message);
-        }
-      }
-    }
-
     return res.json({
       success: true,
       data: {
@@ -320,8 +332,11 @@ async function getStudentRecordingById(req, res) {
           material_id: material.materialId,
           title: material.title,
           description: material.description,
-          file_url: playbackUrl,
+          // An uploaded video or a Zoom page is opened through /recordings/:id/link
+          source: videos.sourceOf(material),
+          can_download: videos.canDownload(material),
           vimeo_video_id: material.vimeoVideoId || null,
+          youtube_video_id: material.youtubeVideoId || null,
           thumbnail_url: material.thumbnailUrl,
           duration_secs: material.durationSecs || 0,
           module_id: material.moduleId,
@@ -417,5 +432,6 @@ async function saveStudentRecordingProgress(req, res) {
 module.exports = {
   getStudentRecordings,
   getStudentRecordingById,
+  getStudentRecordingLink,
   saveStudentRecordingProgress,
 };
