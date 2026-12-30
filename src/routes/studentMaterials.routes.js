@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const { authenticateToken } = require("../middleware/auth.middleware");
 const studentMaterialController = require("../controllers/studentMaterial.controller");
+const liveClassController = require("../controllers/liveClass.controller");
 
 /**
  * Student-facing course materials (LMS-MAT-06).
@@ -15,6 +16,9 @@ const studentMaterialController = require("../controllers/studentMaterial.contro
  * GET /:id and would otherwise capture "/materials" and answer with an
  * invalid-student-ID error.
  */
+
+// The online class links of the student's own batches; here for the same mounting reason
+router.get("/live-classes", authenticateToken, liveClassController.listMyLiveClasses);
 
 // More specific paths first, so ":materialId" cannot swallow them.
 router.get(

@@ -1,5 +1,8 @@
 const prisma = require("../config/db");
 
+/** Staff batch pages show the online class link, which queries leave out by default (see config/db.js) */
+const WITH_LIVE_CLASS_URL = { liveClassUrl: false };
+
 /**
  * Create a new batch record in the database
  * @param {object} batchData
@@ -7,6 +10,7 @@ const prisma = require("../config/db");
  */
 async function createBatch(batchData) {
   return await prisma.batch.create({
+    omit: WITH_LIVE_CLASS_URL,
     data: batchData,
   });
 }
@@ -33,6 +37,7 @@ async function getCourseById(courseId) {
  */
 async function getBatches({ where = {}, orderBy = { createdAt: "desc" } } = {}) {
   return await prisma.batch.findMany({
+    omit: WITH_LIVE_CLASS_URL,
     where,
     orderBy,
     include: {
@@ -53,6 +58,7 @@ async function getBatches({ where = {}, orderBy = { createdAt: "desc" } } = {}) 
  */
 async function getBatchById(batchId) {
   return await prisma.batch.findUnique({
+    omit: WITH_LIVE_CLASS_URL,
     where: {
       batchId,
     },
@@ -171,7 +177,7 @@ async function createEnrollment(enrollmentData) {
  * @returns {Promise<object>}
  */
 async function updateBatch(batchId, data) {
-  return await prisma.batch.update({ where: { batchId }, data });
+  return await prisma.batch.update({ omit: WITH_LIVE_CLASS_URL, where: { batchId }, data });
 }
 
 /**

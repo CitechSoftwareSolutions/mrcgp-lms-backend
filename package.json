@@ -19,6 +19,7 @@
     "test:materials": "node tests/material_isolation.test.js",
     "test:announcements": "node tests/announcements.test.js",
     "test:student-materials": "node tests/student_materials.test.js",
+    "test:live-class:db": "node tests/live_class_link.integration.test.js",
     "test:materials:db": "node tests/materials.integration.test.js",
     "test:courses": "node tests/course_formats_free_cover.test.js",
     "test:public-courses": "node tests/public_course_catalogue.test.js",
