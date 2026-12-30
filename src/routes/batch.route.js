@@ -46,6 +46,14 @@ router.patch(
   batchController.updateBatchGroupLink
 );
 
+// PATCH /api/batches/:batchId/live-class - set or clear the batch's online class (Zoom) link (ADMIN)
+router.patch(
+  "/:batchId/live-class",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  batchController.updateBatchLiveClassLink
+);
+
 // POST /api/batches/:batchId/send-group-link - email the group link to the batch's students (ADMIN)
 router.post(
   "/:batchId/send-group-link",

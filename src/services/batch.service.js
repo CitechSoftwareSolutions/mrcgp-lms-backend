@@ -2,6 +2,7 @@ const batchRepository = require("../repositories/batch.repository");
 const coursePriceService = require("./coursePrice.service");
 const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams");
 const { parseWhatsappGroupUrl } = require("../utils/whatsappGroupUrl");
+const { parseLiveClassUrl } = require("../utils/liveClassUrl");
 const groupInviteService = require("./groupInvite.service");
 
 const ALLOWED_ACCESS_STATUSES = ["OPEN", "CLOSED"];
@@ -30,6 +31,7 @@ async function createBatch(inputData) {
     accessStatus,
     status,
     whatsappGroupUrl,
+    liveClassUrl,
     batchId,
     createdAt,
   } = inputData;
@@ -214,6 +216,7 @@ async function createBatch(inputData) {
     accessStatus: normalizedAccessStatus,
     status: normalizedStatus,
     whatsappGroupUrl: parseWhatsappGroupUrl(whatsappGroupUrl),
+    liveClassUrl: parseLiveClassUrl(liveClassUrl),
   };
 
   return await batchRepository.createBatch(batchPayload);
@@ -613,6 +616,24 @@ async function updateBatchGroupLink(batchIdParam, inputData) {
 }
 
 /**
+ * Set or clear the online class (Zoom) link of a batch
+ * @param {string|number} batchIdParam
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function updateBatchLiveClassLink(batchIdParam, inputData) {
+  const batch = await getBatchById(batchIdParam);
+  if (!inputData || inputData.liveClassUrl === undefined) {
+    const error = new Error("liveClassUrl is required (send an empty value to remove the link)");
+    error.statusCode = 400;
+    throw error;
+  }
+  return await batchRepository.updateBatch(batch.batchId, {
+    liveClassUrl: parseLiveClassUrl(inputData.liveClassUrl),
+  });
+}
+
+/**
  * Email the batch's WhatsApp group link to every student registered in it
  * @param {string|number} batchIdParam
  * @returns {Promise<{total: number, sent: number, failed: number}>}
@@ -687,6 +708,7 @@ module.exports = {
   getBatchById,
   assignStudentToBatch,
   updateBatchGroupLink,
+  updateBatchLiveClassLink,
   sendBatchGroupLink,
   deleteBatch,
   ALLOWED_ACCESS_STATUSES,

@@ -444,6 +444,8 @@ model Batch {
   status           BatchStatus  @map("status")
   /// Invite link of the batch's WhatsApp group; emailed to every student registered in the batch
   whatsappGroupUrl String?      @map("whatsapp_group_url")
+  /// Online class (Zoom) link. Left out of every query unless asked for by name (see config/db.js)
+  liveClassUrl     String?      @map("live_class_url")
   createdAt        DateTime     @default(now()) @map("created_at")
 
   course              Course               @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
