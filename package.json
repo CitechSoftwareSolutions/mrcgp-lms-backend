@@ -16,6 +16,7 @@
     "test:payments:db": "node tests/payment_slips.integration.test.js",
     "test:vimeo": "node tests/vimeo.test.js",
     "test:recordings:db": "node tests/recordings.integration.test.js",
+    "test:recording-sources:db": "node tests/recording_sources.integration.test.js",
     "test:materials": "node tests/material_isolation.test.js",
     "test:announcements": "node tests/announcements.test.js",
     "test:student-materials": "node tests/student_materials.test.js",
