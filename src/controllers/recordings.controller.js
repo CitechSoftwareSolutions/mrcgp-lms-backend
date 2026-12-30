@@ -1,10 +1,11 @@
 const prisma = require("../config/db");
 const { parseVimeoVideoId, fetchVimeoDetails } = require("../utils/vimeo");
 const { BadRequestError, NotFoundError } = require("../utils/errors");
-const storageService = require("../services/storage.service");
+const { parseYoutubeVideoId, fetchYoutubeDetails } = require("../utils/videoLinks");
+const videos = require("../services/recordingVideo.service");
 
-const INVALID_VIMEO_MESSAGE =
-  "That is not a valid Vimeo link. Paste the video's link from Vimeo, e.g. https://vimeo.com/123456789";
+/** The video's address is left out of ordinary reads (see config/db.js); recordings need it */
+const WITH_VIDEO = { zoomUrl: false, youtubeVideoId: false };
 
 const RECORDING_INCLUDE = {
   module: { include: { course: true } },
@@ -36,11 +37,16 @@ function formatRecording(m) {
     material_id: m.materialId,
     title: m.title,
     description: m.description,
-    file_url: m.fileUrl,
+    source: videos.sourceOf(m),
+    // Signed when one recording is opened; the stored address is never sent out
+    file_url: null,
     file_name: m.fileName || null,
     file_size_bytes: m.fileSizeBytes || null,
     mime_type: m.mimeType || null,
     vimeo_video_id: m.vimeoVideoId,
+    youtube_video_id: m.youtubeVideoId ?? null,
+    zoom_url: m.zoomUrl ?? null,
+    allow_download: videos.canDownload(m),
     thumbnail_url: m.thumbnailUrl,
     duration_secs: m.durationSecs,
     duration_label: durationLabel(m.durationSecs),
@@ -170,6 +176,7 @@ async function listRecordings(req, res) {
         take: limitNum,
         // Inside one module, in the order they were given; otherwise newest first
         orderBy: { uploadedAt: positiveInt(module_id) ? "asc" : "desc" },
+        omit: WITH_VIDEO,
         include: RECORDING_INCLUDE,
       }),
       prisma.lectureMaterial.count({ where: all }),
@@ -210,6 +217,7 @@ async function getRecordingById(req, res) {
 
     const material = await prisma.lectureMaterial.findFirst({
       where: { materialId, materialType: "VIDEO" },
+      omit: WITH_VIDEO,
       include: RECORDING_INCLUDE,
     });
     if (!material) {
@@ -217,20 +225,7 @@ async function getRecordingById(req, res) {
     }
 
     const formatted = formatRecording(material);
-    if (material.fileUrl) {
-      const key = storageService.extractKeyFromUrl(material.fileUrl);
-      if (key) {
-        try {
-          formatted.file_url = await storageService.getSignedDownloadUrl({
-            key,
-            inline: true,
-            expiresIn: 7200, // 2 hours valid preview URL
-          });
-        } catch (e) {
-          console.warn("Could not generate signed playback URL for recording:", e.message);
-        }
-      }
-    }
+    if (formatted.source === "FILE") formatted.file_url = await videos.signedFileUrl(material);
 
     return res.json({ success: true, data: formatted });
   } catch (error) {
@@ -240,8 +235,8 @@ async function getRecordingById(req, res) {
 
 /**
  * POST /api/recordings
- * Create a recording. Supports video file upload directly to Cloudflare R2 (up to 250MB)
- * OR a Vimeo link.
+ * Create a recording from a Vimeo, YouTube or Zoom recording link, or a file the browser has uploaded
+ * (see startRecordingUpload).
  */
 async function createRecording(req, res) {
   try {
@@ -250,7 +245,6 @@ async function createRecording(req, res) {
       batch_id,
       module_id,
       description,
-      vimeo_video_id,
       thumbnail_url,
       duration_secs,
       visibility,
@@ -259,36 +253,10 @@ async function createRecording(req, res) {
 
     if (isBlank(title)) throw new BadRequestError("Title is required");
 
-    let fileUrl = null;
-    let fileName = null;
-    let fileSizeBytes = null;
-    let mimeType = null;
-    let vimeoVideoId = null;
-
-    if (req.file) {
-      // Validate file size (max 250MB)
-      if (req.file.size > 250 * 1024 * 1024) {
-        throw new BadRequestError("Video file size exceeds the 250MB limit. Each video must be 250MB or less.");
-      }
-
-      // Upload directly to Cloudflare R2
-      const uploadResult = await storageService.uploadFile({
-        buffer: req.file.buffer,
-        originalname: req.file.originalname,
-        mimetype: req.file.mimetype || "video/mp4",
-        folder: "recordings",
-      });
-
-      fileUrl = uploadResult.fileUrl;
-      fileName = req.file.originalname;
-      fileSizeBytes = req.file.size;
-      mimeType = req.file.mimetype;
-    } else if (!isBlank(vimeo_video_id)) {
-      vimeoVideoId = parseVimeoVideoId(vimeo_video_id);
-      if (!vimeoVideoId) throw new BadRequestError(INVALID_VIMEO_MESSAGE);
-    } else {
-      throw new BadRequestError("Please upload a video file (up to 250MB) or provide a Vimeo link");
-    }
+    const video = videos.readVideo(req.body, req.user.userId);
+    if (!video) throw new BadRequestError("Paste a video link or upload a video file");
+    const allowDownload = req.body.allow_download === true;
+    videos.assertProtectable(video.columns, allowDownload);
 
     // The batch is optional: it can be assigned later
     const batchId = isBlank(batch_id) ? null : positiveInt(batch_id);
@@ -297,26 +265,26 @@ async function createRecording(req, res) {
     if (!moduleId) throw new BadRequestError("Module is required");
     await resolveBatchAndModule(batchId, moduleId);
 
+    const data = {
+      title: String(title).trim(),
+      description: isBlank(description) ? null : String(description).trim(),
+      batchId,
+      moduleId,
+      materialType: "VIDEO",
+      ...video.columns,
+      allowDownload,
+      thumbnailUrl: isBlank(thumbnail_url) ? null : parseThumbnail(thumbnail_url),
+      durationSecs: isBlank(duration_secs) ? null : parseDuration(duration_secs),
+      version: 1,
+      visibility: isBlank(visibility) ? "VISIBLE" : parseVisibility(visibility),
+      deadlineAt: isBlank(deadline_at) ? null : parseDeadline(deadline_at),
+      uploadedBy: req.user.userId,
+      status: "ACTIVE",
+    };
+    await videos.finishUpload(video);
     const created = await prisma.lectureMaterial.create({
-      data: {
-        title: String(title).trim(),
-        description: isBlank(description) ? null : String(description).trim(),
-        batchId,
-        moduleId,
-        materialType: "VIDEO",
-        fileUrl,
-        fileName,
-        fileSizeBytes,
-        mimeType,
-        vimeoVideoId,
-        thumbnailUrl: isBlank(thumbnail_url) ? null : parseThumbnail(thumbnail_url),
-        durationSecs: isBlank(duration_secs) ? null : parseDuration(duration_secs),
-        version: 1,
-        visibility: isBlank(visibility) ? "VISIBLE" : parseVisibility(visibility),
-        deadlineAt: isBlank(deadline_at) ? null : parseDeadline(deadline_at),
-        uploadedBy: req.user.userId,
-        status: "ACTIVE",
-      },
+      data,
+      omit: WITH_VIDEO,
       include: RECORDING_INCLUDE,
     });
 
@@ -332,7 +300,7 @@ async function createRecording(req, res) {
 
 /**
  * PUT /api/recordings/:id
- * Update an existing recording (supports uploading a replacement video file or updating Vimeo link)
+ * Update an existing recording. A new link or uploaded file replaces the video it had.
  */
 async function updateRecording(req, res) {
   try {
@@ -346,7 +314,6 @@ async function updateRecording(req, res) {
       batch_id,
       module_id,
       description,
-      vimeo_video_id,
       thumbnail_url,
       duration_secs,
       visibility,
@@ -355,7 +322,7 @@ async function updateRecording(req, res) {
       version,
     } = req.body;
 
-    const existing = await prisma.lectureMaterial.findFirst({ where: { materialId, materialType: "VIDEO" } });
+    const existing = await prisma.lectureMaterial.findFirst({ where: { materialId, materialType: "VIDEO" }, omit: WITH_VIDEO });
     if (!existing) {
       return res.status(404).json({ success: false, message: "Recording not found" });
     }
@@ -379,50 +346,12 @@ async function updateRecording(req, res) {
       data.moduleId = moduleId;
     }
 
-    if (req.file) {
-      // Validate file size (max 250MB)
-      if (req.file.size > 250 * 1024 * 1024) {
-        throw new BadRequestError("Video file size exceeds the 250MB limit. Each video must be 250MB or less.");
-      }
-
-      // Delete old file from R2 if present
-      if (existing.fileUrl) {
-        const oldKey = storageService.extractKeyFromUrl(existing.fileUrl);
-        if (oldKey) {
-          await storageService.deleteFile(oldKey);
-        }
-      }
-
-      const uploadResult = await storageService.uploadFile({
-        buffer: req.file.buffer,
-        originalname: req.file.originalname,
-        mimetype: req.file.mimetype || "video/mp4",
-        folder: "recordings",
-      });
-
-      data.fileUrl = uploadResult.fileUrl;
-      data.fileName = req.file.originalname;
-      data.fileSizeBytes = req.file.size;
-      data.mimeType = req.file.mimetype;
-      data.vimeoVideoId = null; // video file replaces any Vimeo link
-    } else if (vimeo_video_id !== undefined && !isBlank(vimeo_video_id)) {
-      const vimeoVideoId = parseVimeoVideoId(vimeo_video_id);
-      if (!vimeoVideoId) {
-        throw new BadRequestError(INVALID_VIMEO_MESSAGE);
-      }
-      // Delete old file from R2 if present
-      if (existing.fileUrl) {
-        const oldKey = storageService.extractKeyFromUrl(existing.fileUrl);
-        if (oldKey) {
-          await storageService.deleteFile(oldKey);
-        }
-      }
-      data.vimeoVideoId = vimeoVideoId;
-      data.fileUrl = null;
-      data.fileName = null;
-      data.fileSizeBytes = null;
-      data.mimeType = null;
-    }
+    const video = videos.readVideo(req.body, req.user.userId);
+    if (video) Object.assign(data, video.columns);
+    // A new video starts protected unless the request says otherwise
+    if (video || req.body.allow_download !== undefined) data.allowDownload = req.body.allow_download === true;
+    const after = { ...existing, ...data };
+    videos.assertProtectable(after, videos.canDownload(after));
 
     if (thumbnail_url !== undefined) data.thumbnailUrl = parseThumbnail(thumbnail_url === "" ? null : thumbnail_url);
     if (duration_secs !== undefined) data.durationSecs = parseDuration(duration_secs);
@@ -439,11 +368,16 @@ async function updateRecording(req, res) {
       data.version = versionNumber;
     }
 
+    await videos.finishUpload(video);
     const updated = await prisma.lectureMaterial.update({
       where: { materialId },
       data,
+      omit: WITH_VIDEO,
       include: RECORDING_INCLUDE,
     });
+
+    // Only once the new video is saved
+    if (video && existing.fileUrl) await videos.removeFile(existing.fileUrl);
 
     return res.json({
       success: true,
@@ -466,20 +400,13 @@ async function deleteRecording(req, res) {
       return res.status(400).json({ success: false, message: "Invalid recording ID" });
     }
 
-    const existing = await prisma.lectureMaterial.findFirst({ where: { materialId, materialType: "VIDEO" } });
+    const existing = await prisma.lectureMaterial.findFirst({ where: { materialId, materialType: "VIDEO" }, omit: WITH_VIDEO });
     if (!existing) {
       return res.status(404).json({ success: false, message: "Recording not found" });
     }
 
-    // Clean up R2 video file if exists
-    if (existing.fileUrl) {
-      const key = storageService.extractKeyFromUrl(existing.fileUrl);
-      if (key) {
-        await storageService.deleteFile(key);
-      }
-    }
-
     await prisma.lectureMaterial.delete({ where: { materialId } });
+    await videos.removeFile(existing.fileUrl);
 
     return res.json({
       success: true,
@@ -553,16 +480,41 @@ async function getRecordingOverview(req, res) {
 }
 
 /**
- * GET /api/recordings/vimeo-details?link=... (admin)
- * The title, description, thumbnail and length Vimeo publishes for a pasted link, asked on behalf of the
- * LMS site so it works whatever the admin's browser sends.
+ * POST /api/recordings/uploads
+ * Start uploading a video file: the browser sends its parts straight to storage with the links returned here,
+ * then names the upload_token when it saves the recording.
  */
-async function getVimeoDetails(req, res) {
+async function startRecordingUpload(req, res) {
+  try {
+    const data = await videos.startUpload(req.body || {}, req.user.userId);
+    return res.status(201).json({ success: true, data });
+  } catch (error) {
+    return handleError(res, error, "startRecordingUpload", "Failed to start the upload");
+  }
+}
+
+/** POST /api/recordings/uploads/abort: give up an upload that was not saved */
+async function abortRecordingUpload(req, res) {
+  try {
+    await videos.abortUpload(req.body?.upload_token, req.user.userId);
+    return res.json({ success: true });
+  } catch (error) {
+    return handleError(res, error, "abortRecordingUpload", "Failed to cancel the upload");
+  }
+}
+
+/**
+ * GET /api/recordings/video-details?link=... (admin)
+ * The title, thumbnail and so on that Vimeo or YouTube publishes for a pasted link. Vimeo is asked on behalf
+ * of the LMS site, so it works whatever the admin's browser sends.
+ */
+async function getVideoDetails(req, res) {
   try {
     const link = typeof req.query.link === "string" ? req.query.link : "";
-    if (!parseVimeoVideoId(link)) throw new BadRequestError(INVALID_VIMEO_MESSAGE);
+    const youtubeId = parseYoutubeVideoId(link);
+    if (!youtubeId && !parseVimeoVideoId(link)) throw new BadRequestError(videos.INVALID_VIMEO_MESSAGE);
     const siteUrl = String(process.env.FRONTEND_URL || "").split(",")[0].trim();
-    const details = await fetchVimeoDetails(link, siteUrl);
+    const details = youtubeId ? await fetchYoutubeDetails(youtubeId) : await fetchVimeoDetails(link, siteUrl);
     let site = null;
     try {
       site = new URL(siteUrl).host;
@@ -582,12 +534,14 @@ async function getVimeoDetails(req, res) {
       },
     });
   } catch (error) {
-    return handleError(res, error, "getVimeoDetails", "Failed to read the video details from Vimeo");
+    return handleError(res, error, "getVideoDetails", "Failed to read the video details");
   }
 }
 
 module.exports = {
-  getVimeoDetails,
+  getVideoDetails,
+  startRecordingUpload,
+  abortRecordingUpload,
   getRecordingOverview,
   listRecordings,
   getRecordingById,

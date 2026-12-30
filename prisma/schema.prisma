@@ -560,6 +560,9 @@ model LectureMaterial {
   /// Draw the student's name and email over the material in the LMS viewer
   showWatermark Boolean            @default(true) @map("show_watermark")
   vimeoVideoId  String?            @map("vimeo_video_id")
+  youtubeVideoId String?           @map("youtube_video_id")
+  /// A Zoom cloud recording page. It opens on Zoom, so the LMS cannot protect it
+  zoomUrl       String?            @map("zoom_url")
   thumbnailUrl  String?            @map("thumbnail_url")
   durationSecs  Int?               @map("duration_secs")
   pageCount     Int?               @map("page_count")
