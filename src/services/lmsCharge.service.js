@@ -1,5 +1,5 @@
 const prisma = require("../config/db");
-const { BadRequestError, ServiceUnavailableError } = require("../utils/errors");
+const { BadRequestError, NotFoundError, ServiceUnavailableError } = require("../utils/errors");
 const exchangeRate = require("./exchangeRate.service");
 const { courseChargeUsd, chargeFields, chargeView, round2 } = require("../utils/lmsCharge");
 
@@ -155,6 +155,11 @@ async function forEvent({ fee, currencyCode }) {
   return chargeFields(settings, { chargeUsd: settings?.eventChargeUsd ?? 0, fee, currencyCode });
 }
 
+/** What an enrollment made by staff needs to record its LMS charge */
+async function forManual(addedBy) {
+  return { settings: await getSettings(), addedBy: addedBy ?? null };
+}
+
 /** Add `lmsCharge` (or null) to public events, so the charge shows before registering */
 async function withEventCharge(events) {
   if (events.length === 0) return events;
@@ -190,27 +195,71 @@ function dayBound(value, label, end) {
   return date;
 }
 
-/** Every paid registration that carried an LMS charge, newest first, with totals */
+/** Charges for students added by staff, as earnings rows. `reference` is unique across all rows */
+async function listManualEarnings(createdAt) {
+  const rows = await prisma.manualEnrollmentCharge.findMany({ where: { cancelledAt: null, ...(createdAt && { createdAt }) } });
+  const studentId = { in: rows.map((r) => r.studentId) };
+  const [enrollments, staff] = await Promise.all([
+    prisma.enrollment.findMany({ where: { studentId }, select: { studentId: true, batch: { select: { courseId: true } } } }),
+    prisma.user.findMany({ where: { userId: { in: rows.map((r) => r.addedBy).filter(Boolean) } }, select: { userId: true, fullName: true } }),
+  ]);
+  const enrolled = new Set(enrollments.map((e) => `${e.studentId}:${e.batch.courseId}`));
+  const names = new Map(staff.map((u) => [u.userId, u.fullName]));
+  return rows.map((r) => ({
+    kind: "COURSE",
+    source: "STAFF",
+    chargeId: r.chargeId,
+    title: r.courseName,
+    durationWeeks: r.durationWeeks,
+    reference: `staff-${r.chargeId}`,
+    name: r.studentName,
+    email: r.studentEmail,
+    currencyCode: r.currencyCode,
+    instituteAmount: Number(r.fee),
+    chargeUsd: Number(r.lmsChargeUsd),
+    rate: Number(r.lmsChargeRate),
+    chargeAmount: Number(r.lmsChargeAmount),
+    totalPaid: null,
+    paidAt: r.createdAt,
+    addedBy: names.get(r.addedBy) ?? null,
+    stillEnrolled: enrolled.has(`${r.studentId}:${r.courseId}`),
+  }));
+}
+
+/** Cancel the charge for a student added by mistake */
+async function cancelManualCharge(chargeIdParam) {
+  const chargeId = Number(chargeIdParam);
+  const { count } = Number.isInteger(chargeId) && chargeId > 0 && chargeId < 2 ** 31
+    ? await prisma.manualEnrollmentCharge.updateMany({ where: { chargeId, cancelledAt: null }, data: { cancelledAt: new Date() } })
+    : { count: 0 };
+  if (count === 0) throw new NotFoundError("This charge was not found, or is already cancelled");
+  return { chargeId };
+}
+
+/** Every registration that carried an LMS charge (paid online, or added by staff), newest first, with totals */
 async function getEarnings(query = {}) {
   const gte = dayBound(query.startDate, "startDate", false);
   const lte = dayBound(query.endDate, "endDate", true);
+  const period = gte || lte ? { ...(gte && { gte }), ...(lte && { lte }) } : undefined;
   const where = {
     status: "PAID",
     lmsChargeAmount: { gt: 0 },
-    ...(gte || lte ? { paidAt: { ...(gte && { gte }), ...(lte && { lte }) } } : {}),
+    ...(period && { paidAt: period }),
   };
   const common = {
     reference: true, firstName: true, lastName: true, email: true, amount: true, currencyCode: true,
     lmsChargeUsd: true, lmsChargeRate: true, lmsChargeAmount: true, paidAt: true,
   };
-  const [courses, workshops, mockExams] = await Promise.all([
+  const [courses, workshops, mockExams, manual] = await Promise.all([
     prisma.courseRegistration.findMany({ where, select: { ...common, course: { select: { courseName: true, durationWeeks: true } } } }),
     prisma.workshopBooking.findMany({ where, select: { ...common, workshop: { select: { title: true } } } }),
     prisma.mockExamBooking.findMany({ where, select: { ...common, mockExam: { select: { title: true } } } }),
+    listManualEarnings(period),
   ]);
 
   const row = (kind, title, durationWeeks) => (r) => ({
     kind,
+    source: "ONLINE",
     title: title(r),
     durationWeeks: durationWeeks ? durationWeeks(r) : null,
     reference: r.reference,
@@ -228,6 +277,7 @@ async function getEarnings(query = {}) {
     ...courses.map(row("COURSE", (r) => r.course.courseName, (r) => r.course.durationWeeks)),
     ...workshops.map(row("WORKSHOP", (r) => r.workshop.title)),
     ...mockExams.map(row("MOCK_EXAM", (r) => r.mockExam.title)),
+    ...manual,
   ].sort((a, b) => new Date(b.paidAt) - new Date(a.paidAt));
 
   const total = (rows) => ({
@@ -237,6 +287,8 @@ async function getEarnings(query = {}) {
   });
   return {
     total: total(registrations),
+    /** Part of the total that the institute still has to hand over: no candidate paid it online */
+    addedByStaff: total(registrations.filter((r) => r.source === "STAFF")),
     byKind: Object.fromEntries(
       ["COURSE", "WORKSHOP", "MOCK_EXAM"].map((kind) => [kind, total(registrations.filter((r) => r.kind === kind))])
     ),
@@ -255,6 +307,9 @@ async function getChargeTotals(from, to) {
       prisma.courseRegistration.findMany(args),
       prisma.workshopBooking.findMany(args),
       prisma.mockExamBooking.findMany(args),
+      prisma.manualEnrollmentCharge
+        .findMany({ where: { cancelledAt: null }, select: { lmsChargeUsd: true, lmsChargeAmount: true, currencyCode: true, createdAt: true } })
+        .then((list) => list.map(({ createdAt, ...r }) => ({ ...r, paidAt: createdAt, byStaff: true }))),
     ])
   ).flat();
   const total = (list) => ({
@@ -262,7 +317,7 @@ async function getChargeTotals(from, to) {
     usd: round2(list.reduce((sum, r) => sum + Number(r.lmsChargeUsd), 0)),
     lkr: round2(list.filter((r) => r.currencyCode === "LKR").reduce((sum, r) => sum + Number(r.lmsChargeAmount), 0)),
   });
-  return { total: total(rows), period: total(rows.filter((r) => r.paidAt >= from && r.paidAt <= to)) };
+  return { total: total(rows), addedByStaff: total(rows.filter((r) => r.byStaff)), period: total(rows.filter((r) => r.paidAt >= from && r.paidAt <= to)) };
 }
 
-module.exports = { getMarketRate, getChargeTotals, getSettings, saveSettings, forCourse, forEvent, withEventCharge, withCourseCharge, getEarnings };
+module.exports = { getMarketRate, getChargeTotals, getSettings, saveSettings, forCourse, forEvent, forManual, cancelManualCharge, withEventCharge, withCourseCharge, getEarnings };

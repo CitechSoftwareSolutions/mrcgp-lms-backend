@@ -246,6 +246,11 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice }) {
       }
     }
 
+    // Staff had already added this student to the course: this payment carries the LMS charge instead
+    if (student && Number(reg.lmsChargeAmount) > 0) {
+      await tx.manualEnrollmentCharge.deleteMany({ where: { studentId: student.studentId, courseId: reg.courseId } });
+    }
+
     const registration = await tx.courseRegistration.update({
       where: { registrationId },
       data: {

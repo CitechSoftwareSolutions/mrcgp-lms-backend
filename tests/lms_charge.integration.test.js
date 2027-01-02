@@ -397,6 +397,123 @@ async function main() {
     assert.deepStrictEqual([after.overdue.students - before.overdue.students, after.overdue.installments - before.overdue.installments, after.overdue.amount - before.overdue.amount], [1, 2, 2000]);
   });
 
+  console.log("\nStudents added by staff");
+  await call("PUT", "/super-admin/lms-charge", { token: bossToken, body: settings() });
+  const mkCourse = (name, over = {}) => prisma.course.create({
+    data: { courseName: `${name} ${tag}`, durationWeeks: 24, price: 40000, status: "ACTIVE", currencyCode: "LKR", ...over,
+      batches: { create: [1, 2].map((n) => ({ batchName: `${name}${n}-${tag}`, startDate: new Date(), capacity: 10, accessStatus: "OPEN", status: "ACTIVE" })) } },
+    include: { batches: true },
+  });
+  const long = await mkCourse("Long");
+  const short = await mkCourse("Short", { durationWeeks: 12 });
+  const free = await mkCourse("Free", { price: 0, isFree: true });
+  const mkStudent = async (n) => {
+    const u = await mk(n, "STUDENT");
+    return prisma.student.create({ data: { studentCode: `${n}-${tag}`, userId: u.userId } });
+  };
+  const earnings = async () => (await call("GET", "/super-admin/lms-earnings", { token: bossToken })).body.data;
+  const staffRows = async (studentCode) => {
+    const email = `${studentCode}@example.test`;
+    return (await earnings()).registrations.filter((r) => r.source === "STAFF" && r.email === email);
+  };
+  const assign = (s, batch, token = adminToken) => call("POST", `/students/${s.studentId}/batches`, { token, body: { batchId: batch.batchId } });
+  const add = (n, body, token = adminToken) => call("POST", "/students/register", { token, body: { fullName: `Added ${n}`, email: `${n}-${tag}@example.test`, password: PASSWORD, ...body } });
+
+  await test("adding a new student to a course records the charge, and the admin is not told", async () => {
+    const r = await add("new", { batchId: long.batches[0].batchId });
+    assert.strictEqual(r.status, 201, JSON.stringify(r.body));
+    assert.ok(!hasCharge(r.body));
+    const [row, ...more] = await staffRows(`new-${tag}`);
+    assert.strictEqual(more.length, 0);
+    assert.deepStrictEqual([row.chargeUsd, row.chargeAmount, row.instituteAmount, row.totalPaid, row.addedBy, row.stillEnrolled, row.durationWeeks], [15, 4500, 40000, null, "admin", true, 24]);
+  });
+  await test("an individual place is charged; someone registering themselves is not", async () => {
+    assert.strictEqual((await add("solo", { courseId: short.courseId })).status, 201);
+    assert.deepStrictEqual((await staffRows(`solo-${tag}`)).map((r) => r.chargeUsd), [10]);
+    assert.strictEqual((await call("POST", "/students/register", { body: { fullName: "Self", email: `self-${tag}@example.test`, password: PASSWORD, batchId: long.batches[0].batchId } })).status, 201);
+    assert.deepStrictEqual(await staffRows(`self-${tag}`), []);
+  });
+  await test("free courses and scholarships are not charged", async () => {
+    const s = await mkStudent("nofee");
+    assert.strictEqual((await assign(s, free.batches[0])).status, 201);
+    assert.deepStrictEqual(await staffRows(s.studentCode), []);
+    const r = await add("waived", { batchId: long.batches[0].batchId, paymentPlan: { type: "FREE" } });
+    assert.strictEqual(r.status, 201, JSON.stringify(r.body));
+    assert.strictEqual(await prisma.payment.count({ where: { paymentMethod: "SCHOLARSHIP_WAIVER", enrollment: { student: { user: { email: `waived-${tag}@example.test` } } } } }), 1);
+    assert.deepStrictEqual(await staffRows(`waived-${tag}`), []);
+  });
+  await test("all three ways of adding an existing student are charged, once per course", async () => {
+    const [a, b, c] = [await mkStudent("sa"), await mkStudent("sb"), await mkStudent("sc")];
+    assert.strictEqual((await assign(a, long.batches[0])).status, 201);
+    assert.strictEqual((await call("POST", `/batches/${long.batches[0].batchId}/students`, { token: adminToken, body: { studentId: b.studentId } })).status, 201);
+    const bulk = await call("POST", "/students/batches/bulk-assign", { token: adminToken, body: { batchId: long.batches[1].batchId, studentIds: [a.studentId, b.studentId, c.studentId] } });
+    assert.strictEqual(bulk.status, 201, JSON.stringify(bulk.body));
+    for (const s of [a, b, c]) assert.deepStrictEqual((await staffRows(s.studentCode)).map((r) => r.chargeUsd), [15], s.studentCode);
+  });
+  await test("someone who paid online for the course is not charged again", async () => {
+    const user = await prisma.user.findUnique({ where: { email: person("buyer").email }, include: { student: true } });
+    const second = await prisma.batch.create({ data: { courseId: course.courseId, batchName: `X-${tag}`, startDate: new Date(), capacity: 5, accessStatus: "OPEN", status: "ACTIVE" } });
+    assert.strictEqual((await assign(user.student, second)).status, 201);
+    assert.deepStrictEqual(await staffRows(user.email.split("@")[0]), []);
+  });
+  await test("paying online after staff added them replaces the staff charge", async () => {
+    const reg = (await register("later")).body.data;
+    const s = await mkStudent("later");
+    const batch = await prisma.batch.findFirst({ where: { courseId: course.courseId } });
+    assert.strictEqual((await assign(s, batch)).status, 201);
+    assert.strictEqual((await staffRows(s.studentCode)).length, 1);
+    let co = await checkout(reg.reference);
+    if (co.status === 409) co = await checkout(reg.reference);
+    orders.get(co.body.data.registration.orderId).paid = true;
+    assert.strictEqual((await call("POST", `/public/course-registrations/${reg.reference}/verify`)).body.data.isPaid, true);
+    const mine = (await earnings()).registrations.filter((r) => r.email === person("later").email);
+    assert.deepStrictEqual(mine.map((r) => r.source), ["ONLINE"]);
+  });
+  await test("moving batch keeps the charge; moving course changes it instead of adding one", async () => {
+    const s = await mkStudent("mover");
+    await assign(s, long.batches[0]);
+    const before = (await staffRows(s.studentCode))[0];
+    const move = (from, to) => call("POST", `/students/${s.studentId}/batches/transfer`, { token: adminToken, body: { fromBatchId: from.batchId, toBatchId: to.batchId } });
+    assert.strictEqual((await move(long.batches[0], long.batches[1])).status, 200);
+    assert.deepStrictEqual((await staffRows(s.studentCode)).map((r) => r.chargeId), [before.chargeId]);
+    assert.strictEqual((await move(long.batches[1], short.batches[0])).status, 200);
+    assert.deepStrictEqual((await staffRows(s.studentCode)).map((r) => [r.chargeUsd, r.paidAt]), [[10, before.paidAt]]);
+  });
+  await test("removing the student keeps the charge until the super admin cancels it; adding again charges again", async () => {
+    const s = await mkStudent("gone");
+    await assign(s, long.batches[0]);
+    await call("DELETE", `/students/${s.studentId}/batches/${long.batches[0].batchId}`, { token: adminToken, body: {} });
+    await prisma.enrollment.deleteMany({ where: { studentId: s.studentId } });
+    const [row] = await staffRows(s.studentCode);
+    assert.strictEqual(row.stillEnrolled, false);
+    const cancel = (id, token = bossToken) => call("DELETE", `/super-admin/lms-earnings/staff/${id}`, { token });
+    assert.strictEqual((await cancel(row.chargeId, adminToken)).status, 403);
+    assert.strictEqual((await cancel(row.chargeId)).status, 200);
+    for (const id of [row.chargeId, 99999999, "abc"]) assert.strictEqual((await cancel(id)).status, 404);
+    assert.deepStrictEqual(await staffRows(s.studentCode), []);
+    await assign(s, long.batches[0]);
+    assert.strictEqual((await staffRows(s.studentCode)).length, 1);
+  });
+  await test("nothing is recorded while the charge is switched off", async () => {
+    await call("PUT", "/super-admin/lms-charge", { token: bossToken, body: settings({ isEnabled: false }) });
+    const s = await mkStudent("off");
+    assert.strictEqual((await assign(s, long.batches[0])).status, 201);
+    assert.deepStrictEqual(await staffRows(s.studentCode), []);
+    await call("PUT", "/super-admin/lms-charge", { token: bossToken, body: settings() });
+  });
+  await test("the dashboard total includes staff additions for the super admin only", async () => {
+    const dash = async (token) => (await call("GET", "/admin/dashboard?timeRange=month", { token })).body.data.overview;
+    const e = await earnings();
+    const mine = (await dash(bossToken)).systemCharges;
+    assert.deepStrictEqual([mine.total, mine.period, mine.addedByStaff], [e.total, e.total, e.addedByStaff]);
+    assert.ok(e.addedByStaff.count >= 7 && e.addedByStaff.count < e.total.count);
+    for (const path of ["/admin/dashboard", "/students", "/payments", "/batches"]) {
+      const r = await call("GET", path, { token: adminToken });
+      assert.strictEqual(r.status, 200, path);
+      assert.ok(!hasCharge(r.body) && !/systemCharges|manualEnrollmentCharge/.test(JSON.stringify(r.body)), path);
+    }
+  });
+
   server.close();
   console.log(`\nLMS CHARGE TESTS: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed ? 1 : 0);

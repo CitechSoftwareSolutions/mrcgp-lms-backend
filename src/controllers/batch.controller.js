@@ -119,7 +119,8 @@ async function assignStudentToBatch(req, res, next) {
   try {
     const enrollment = await batchService.assignStudentToBatch(
       req.params.batchId,
-      req.body
+      req.body,
+      req.user
     );
 
     return res.status(201).json({
