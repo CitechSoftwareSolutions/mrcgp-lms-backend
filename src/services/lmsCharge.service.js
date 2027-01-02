@@ -222,17 +222,35 @@ async function listManualEarnings(createdAt) {
     totalPaid: null,
     paidAt: r.createdAt,
     addedBy: names.get(r.addedBy) ?? null,
+    receivedAt: r.receivedAt,
     stillEnrolled: enrolled.has(`${r.studentId}:${r.courseId}`),
   }));
+}
+
+/**
+ * Mark charges for students added by staff as received from the institute, or not received.
+ * @param {{ chargeIds: number[], received: boolean }} input
+ */
+async function setManualChargesReceived({ chargeIds, received } = {}) {
+  const valid = (id) => Number.isInteger(id) && id > 0 && id < 2 ** 31;
+  if (!Array.isArray(chargeIds) || chargeIds.length === 0 || chargeIds.length > 1000 || !chargeIds.every(valid)) {
+    throw new BadRequestError("Choose at least one charge");
+  }
+  if (typeof received !== "boolean") throw new BadRequestError("received must be true or false");
+  const { count } = await prisma.manualEnrollmentCharge.updateMany({
+    where: { chargeId: { in: chargeIds }, cancelledAt: null, receivedAt: received ? null : { not: null } },
+    data: { receivedAt: received ? new Date() : null },
+  });
+  return { updated: count };
 }
 
 /** Cancel the charge for a student added by mistake */
 async function cancelManualCharge(chargeIdParam) {
   const chargeId = Number(chargeIdParam);
   const { count } = Number.isInteger(chargeId) && chargeId > 0 && chargeId < 2 ** 31
-    ? await prisma.manualEnrollmentCharge.updateMany({ where: { chargeId, cancelledAt: null }, data: { cancelledAt: new Date() } })
+    ? await prisma.manualEnrollmentCharge.updateMany({ where: { chargeId, cancelledAt: null, receivedAt: null }, data: { cancelledAt: new Date() } })
     : { count: 0 };
-  if (count === 0) throw new NotFoundError("This charge was not found, or is already cancelled");
+  if (count === 0) throw new NotFoundError("This charge was not found, is already cancelled, or is marked as received");
   return { chargeId };
 }
 
@@ -287,8 +305,10 @@ async function getEarnings(query = {}) {
   });
   return {
     total: total(registrations),
-    /** Part of the total that the institute still has to hand over: no candidate paid it online */
+    /** Part of the total that no candidate paid online, so the institute hands it over */
     addedByStaff: total(registrations.filter((r) => r.source === "STAFF")),
+    staffReceived: total(registrations.filter((r) => r.source === "STAFF" && r.receivedAt)),
+    staffOwed: total(registrations.filter((r) => r.source === "STAFF" && !r.receivedAt)),
     byKind: Object.fromEntries(
       ["COURSE", "WORKSHOP", "MOCK_EXAM"].map((kind) => [kind, total(registrations.filter((r) => r.kind === kind))])
     ),
@@ -308,7 +328,7 @@ async function getChargeTotals(from, to) {
       prisma.workshopBooking.findMany(args),
       prisma.mockExamBooking.findMany(args),
       prisma.manualEnrollmentCharge
-        .findMany({ where: { cancelledAt: null }, select: { lmsChargeUsd: true, lmsChargeAmount: true, currencyCode: true, createdAt: true } })
+        .findMany({ where: { cancelledAt: null }, select: { lmsChargeUsd: true, lmsChargeAmount: true, currencyCode: true, createdAt: true, receivedAt: true } })
         .then((list) => list.map(({ createdAt, ...r }) => ({ ...r, paidAt: createdAt, byStaff: true }))),
     ])
   ).flat();
@@ -317,7 +337,7 @@ async function getChargeTotals(from, to) {
     usd: round2(list.reduce((sum, r) => sum + Number(r.lmsChargeUsd), 0)),
     lkr: round2(list.filter((r) => r.currencyCode === "LKR").reduce((sum, r) => sum + Number(r.lmsChargeAmount), 0)),
   });
-  return { total: total(rows), addedByStaff: total(rows.filter((r) => r.byStaff)), period: total(rows.filter((r) => r.paidAt >= from && r.paidAt <= to)) };
+  return { total: total(rows), addedByStaff: total(rows.filter((r) => r.byStaff)), staffOwed: total(rows.filter((r) => r.byStaff && !r.receivedAt)), period: total(rows.filter((r) => r.paidAt >= from && r.paidAt <= to)) };
 }
 
-module.exports = { getMarketRate, getChargeTotals, getSettings, saveSettings, forCourse, forEvent, forManual, cancelManualCharge, withEventCharge, withCourseCharge, getEarnings };
+module.exports = { getMarketRate, getChargeTotals, getSettings, saveSettings, forCourse, forEvent, forManual, cancelManualCharge, setManualChargesReceived, withEventCharge, withCourseCharge, getEarnings };

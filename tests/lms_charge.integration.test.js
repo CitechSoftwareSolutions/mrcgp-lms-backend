@@ -514,6 +514,136 @@ async function main() {
     }
   });
 
+  console.log("\nMarking as paid");
+  const receive = (chargeIds, received = true, token = bossToken) => call("PUT", "/super-admin/lms-earnings/staff/received", { token, body: { chargeIds, received } });
+  await test("LMS charges can be marked received and back, by the super admin only", async () => {
+    const [a, b] = [await mkStudent("rca"), await mkStudent("rcb")];
+    for (const s of [a, b]) await assign(s, long.batches[0]);
+    const ids = [(await staffRows(a.studentCode))[0].chargeId, (await staffRows(b.studentCode))[0].chargeId];
+    const before = await earnings();
+    assert.strictEqual((await receive(ids, true, adminToken)).status, 403);
+    assert.deepStrictEqual((await receive(ids)).body.data, { updated: 2 });
+    assert.deepStrictEqual((await receive(ids)).body.data, { updated: 0 });
+    const after = await earnings();
+    assert.deepStrictEqual([after.staffReceived.usd - before.staffReceived.usd, before.staffOwed.usd - after.staffOwed.usd], [30, 30]);
+    assert.deepStrictEqual([after.total, after.addedByStaff], [before.total, before.addedByStaff]);
+    const overview = (await call("GET", "/admin/dashboard?timeRange=month", { token: bossToken })).body.data.overview;
+    assert.deepStrictEqual(overview.systemCharges.staffOwed, after.staffOwed);
+    assert.strictEqual((await call("DELETE", `/super-admin/lms-earnings/staff/${ids[0]}`, { token: bossToken })).status, 404);
+    await receive([ids[0]], false);
+    assert.strictEqual((await staffRows(a.studentCode))[0].receivedAt, null);
+    for (const bad of [[], ["x"], null]) assert.strictEqual((await receive(bad)).status, 400);
+  });
+  await test("a received charge keeps its amount when the student changes course, and is not charged twice", async () => {
+    const s = await mkStudent("rcmove");
+    await assign(s, long.batches[0]);
+    const [row] = await staffRows(s.studentCode);
+    await receive([row.chargeId]);
+    const r = await call("POST", `/students/${s.studentId}/batches/transfer`, { token: adminToken, body: { fromBatchId: long.batches[0].batchId, toBatchId: short.batches[0].batchId } });
+    assert.strictEqual(r.status, 200);
+    await assign(s, short.batches[1]);
+    const rows = await staffRows(s.studentCode);
+    assert.deepStrictEqual(rows.map((x) => [x.chargeId, x.chargeUsd, x.durationWeeks, Boolean(x.receivedAt)]), [[row.chargeId, 15, 12, true]]);
+  });
+
+  const balances = async (s, token = adminToken) => (await call("GET", `/payments/students/${s.studentId}/balances`, { token })).body.data;
+  const markPaid = (enrollmentId, body = {}, token = adminToken) => call("POST", `/payments/enrollments/${enrollmentId}/mark-paid`, { token, body: { paymentMethod: "Cash", ...body } });
+  const undo = (id, token = adminToken) => call("POST", `/payments/${id}/undo`, { token });
+  const revenue = async () => (await call("GET", "/admin/dashboard?timeRange=month", { token: adminToken })).body.data.overview.revenue.courses.total;
+  await prisma.batch.update({ where: { batchId: long.batches[0].batchId }, data: { capacity: 100 } });
+  const owing = async (n) => { const s = await mkStudent(n); assert.strictEqual((await assign(s, long.batches[0])).status, 201); return { s, e: (await balances(s)).enrollments[0] }; };
+
+  await test("a full course fee can be marked paid once, counts as revenue, and can be undone", async () => {
+    const { s, e } = await owing("cash");
+    assert.deepStrictEqual([e.balance, e.unpaidInstallments, e.blockedReason], [40000, [], null]);
+    const start = await revenue();
+    const results = await Promise.all([1, 2].map(() => markPaid(e.enrollmentId, { expectedAmount: 40000 })));
+    assert.deepStrictEqual(results.map((r) => r.status).sort(), [201, 409]);
+    const ok = results.find((r) => r.status === 201).body;
+    assert.ok(!hasCharge(ok));
+    assert.strictEqual((await revenue()) - start, 40000);
+    const after = await balances(s);
+    assert.ok(!hasCharge(after));
+    assert.deepStrictEqual([after.enrollments[0].balance, after.recordedPayments], [0, [{ paymentId: ok.data.paymentId, recordedBy: "admin" }]]);
+    assert.strictEqual((await undo(ok.data.paymentId)).status, 200);
+    assert.strictEqual((await undo(ok.data.paymentId)).status, 409);
+    assert.deepStrictEqual([await revenue(), (await balances(s)).enrollments[0].balance], [start, 40000]);
+  });
+  await test("one installment or the rest can be marked paid, which clears the overdue list and the lock", async () => {
+    const { s, e } = await owing("plan");
+    const plan = await prisma.paymentPlan.create({ data: { courseId: long.courseId, planName: "P", totalAmount: 40000, numInstallments: 3, status: "ACTIVE" } });
+    await prisma.paymentInstallment.createMany({ data: [-5, -1, 30].map((d, i) => ({ enrollmentId: e.enrollmentId, planId: plan.planId, installmentNo: i + 1, dueDate: new Date(Date.now() + d * 864e5), amountDue: [10000, 10000, 20000][i], status: "UNPAID" })) });
+    const { evaluateStudentAccess } = require("../src/services/paymentAccess.service");
+    const overdue = async () => (await call("GET", `/payments/overdue?search=${s.studentCode}`, { token: adminToken })).body.pagination.total;
+    const locked = async () => (await evaluateStudentAccess(s.studentId)).hasOverduePayment;
+    assert.deepStrictEqual([await overdue(), await locked()], [2, true]);
+    const first = (await balances(s)).enrollments[0].unpaidInstallments[0];
+    const body = { installmentId: first.installmentId, expectedAmount: 10000, paymentMethod: "Bank Transfer", reference: `REF-${tag}` };
+    const one = await markPaid(e.enrollmentId, body);
+    assert.strictEqual(one.status, 201, JSON.stringify(one.body));
+    assert.strictEqual((await markPaid(e.enrollmentId, body)).status, 409);
+    assert.strictEqual(await overdue(), 1);
+    const rest = await markPaid(e.enrollmentId, { expectedAmount: 30000 });
+    assert.deepStrictEqual([rest.status, rest.body.data.installmentsPaid, await overdue(), await locked()], [201, 2, 0, false]);
+    await undo(rest.body.data.paymentId);
+    await undo(one.body.data.paymentId);
+    assert.deepStrictEqual([await overdue(), (await balances(s)).enrollments[0].balance], [2, 40000]);
+    assert.strictEqual((await markPaid(e.enrollmentId, body)).status, 201, "the reference can be used again after undoing");
+    const other = await owing("dupref");
+    assert.strictEqual((await markPaid(other.e.enrollmentId, { expectedAmount: 40000, reference: `REF-${tag}` })).status, 409);
+  });
+  await test("a waiting bank slip blocks it; an abandoned online attempt does not", async () => {
+    const { s, e } = await owing("slip");
+    const pend = (paymentMethod, paidAt) => prisma.payment.create({ data: { enrollmentId: e.enrollmentId, amount: 40000, paymentMethod, transactionRef: crypto.randomUUID(), status: "PENDING", paidAt } });
+    const slip = await pend("Bank Transfer", new Date(Date.now() - 864e5));
+    assert.ok((await balances(s)).enrollments[0].blockedReason);
+    assert.strictEqual((await markPaid(e.enrollmentId, { expectedAmount: 40000 })).status, 409);
+    await prisma.payment.delete({ where: { paymentId: slip.paymentId } });
+    const online = await pend("Online", new Date());
+    assert.strictEqual((await markPaid(e.enrollmentId, { expectedAmount: 40000 })).status, 409);
+    await prisma.payment.update({ where: { paymentId: online.paymentId }, data: { paidAt: new Date(Date.now() - 36e5) } });
+    assert.strictEqual((await markPaid(e.enrollmentId, { expectedAmount: 40000 })).status, 201);
+    assert.strictEqual((await prisma.payment.findUnique({ where: { paymentId: online.paymentId } })).status, "FAILED");
+    assert.strictEqual((await undo(online.paymentId)).status, 404, "only recorded payments can be undone");
+  });
+  await test("bad input is refused, and an earlier payment date is kept", async () => {
+    const { s, e } = await owing("input");
+    const cases = [{}, { expectedAmount: 40000, paymentMethod: "Gold" }, { expectedAmount: 40000, paidOn: "2999-01-01" }, { expectedAmount: 40000, paidOn: "2026-02-31" }];
+    for (const body of cases) assert.strictEqual((await markPaid(e.enrollmentId, body)).status, 400, JSON.stringify(body));
+    assert.strictEqual((await markPaid(e.enrollmentId, { expectedAmount: 1 })).status, 409);
+    assert.strictEqual((await markPaid(99999999, { expectedAmount: 1 })).status, 404);
+    const r = await markPaid(e.enrollmentId, { expectedAmount: 40000, paidOn: "2026-06-01" });
+    assert.deepStrictEqual([r.status, r.body.data.paidAt], [201, "2026-06-01T06:30:00.000Z"]);
+    const studentToken = (await login(`${s.studentCode}@example.test`)).accessToken;
+    assert.strictEqual((await undo(r.body.data.paymentId, studentToken)).status, 403);
+  });
+  await test("an offer price is kept when the student paid during the offer, and released by undo", async () => {
+    const { s, e } = await owing("offer");
+    const offer = await prisma.courseOffer.create({ data: { courseId: long.courseId, label: "O", startsAt: new Date("2026-06-01"), endsAt: new Date("2026-07-01"), createdBy: admin.userId } });
+    await prisma.enrollment.update({ where: { enrollmentId: e.enrollmentId }, data: { listPrice: 40000, offerPrice: 30000, courseOfferId: offer.offerId } });
+    const r = await markPaid(e.enrollmentId, { expectedAmount: 30000, paidOn: "2026-06-10" });
+    assert.strictEqual(r.status, 201, JSON.stringify(r.body));
+    assert.strictEqual((await balances(s)).enrollments[0].balance, 0);
+    await undo(r.body.data.paymentId);
+    assert.strictEqual((await balances(s)).enrollments[0].balance, 40000);
+  });
+  await test("managers need the Payments area", async () => {
+    const { s, e } = await owing("mgrfee");
+    const as = async (n, staffPermissions) => {
+      const u = await mk(n, "MANAGER");
+      await prisma.user.update({ where: { userId: u.userId }, data: { staffPermissions } });
+      return (await login(u.email)).accessToken;
+    };
+    const no = await as("mgrno", ["STUDENTS"]);
+    const yes = await as("mgryes", ["FINANCE"]);
+    assert.strictEqual((await markPaid(e.enrollmentId, { expectedAmount: 40000 }, no)).status, 403);
+    assert.strictEqual((await receive([1], true, yes)).status, 403);
+    const r = await markPaid(e.enrollmentId, { expectedAmount: 40000 }, yes);
+    assert.strictEqual(r.status, 201);
+    assert.ok(!hasCharge(await balances(s, yes)));
+    assert.strictEqual((await undo(r.body.data.paymentId, yes)).status, 200);
+  });
+
   server.close();
   console.log(`\nLMS CHARGE TESTS: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed ? 1 : 0);
