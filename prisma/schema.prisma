@@ -1002,6 +1002,8 @@ model Payment {
   paidAt          DateTime      @default(now()) @map("paid_at")
   discountOfferId String?       @map("discount_offer_id")
   discountAmount  Decimal?      @map("discount_amount") @db.Decimal(10, 2)
+  /// The staff account (user id) that marked the fee as paid; null for every other payment
+  recordedBy      Int?          @map("recorded_by")
 
   enrollment          Enrollment           @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   paymentInstallments PaymentInstallment[]
@@ -1787,6 +1789,8 @@ model ManualEnrollmentCharge {
   createdAt       DateTime  @default(now()) @map("created_at")
   /// Set when the super admin cancels the charge (a student added by mistake)
   cancelledAt     DateTime? @map("cancelled_at")
+  /// Set when the super admin has received this charge from the institute
+  receivedAt      DateTime? @map("received_at")
 
   @@unique([studentId, courseId])
   @@index([createdAt])

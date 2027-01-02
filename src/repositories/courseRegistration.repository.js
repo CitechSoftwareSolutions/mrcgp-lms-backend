@@ -246,9 +246,10 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice }) {
       }
     }
 
-    // Staff had already added this student to the course: this payment carries the LMS charge instead
+    // Staff had already added this student to the course: this payment carries the LMS charge instead.
+    // A charge the institute has already handed over stays on record
     if (student && Number(reg.lmsChargeAmount) > 0) {
-      await tx.manualEnrollmentCharge.deleteMany({ where: { studentId: student.studentId, courseId: reg.courseId } });
+      await tx.manualEnrollmentCharge.deleteMany({ where: { studentId: student.studentId, courseId: reg.courseId, receivedAt: null } });
     }
 
     const registration = await tx.courseRegistration.update({

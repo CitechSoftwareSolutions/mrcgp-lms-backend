@@ -20,6 +20,7 @@ router.get("/lms-charge", handle("LMS charge settings retrieved", () => lmsCharg
 router.put("/lms-charge", handle("LMS charge settings saved", (req) => lmsChargeService.saveSettings(req.body, req.user.userId)));
 router.get("/exchange-rate", handle("Market exchange rate retrieved", () => lmsChargeService.getMarketRate()));
 router.get("/lms-earnings", handle("LMS earnings retrieved", (req) => lmsChargeService.getEarnings(req.query)));
+router.put("/lms-earnings/staff/received", handle("LMS charges updated", (req) => lmsChargeService.setManualChargesReceived(req.body)));
 router.delete("/lms-earnings/staff/:chargeId", handle("LMS charge cancelled", (req) => lmsChargeService.cancelManualCharge(req.params.chargeId)));
 
 // Admin and manager accounts

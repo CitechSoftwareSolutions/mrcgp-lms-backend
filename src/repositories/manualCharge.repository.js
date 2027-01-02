@@ -56,6 +56,7 @@ async function recordManualCharges(tx, { enrollmentIds, settings, addedBy = null
       addedBy,
       createdAt: at,
       cancelledAt: null,
+      receivedAt: null,
     };
     // Added again after a cancelled charge: charge afresh. Still charged: leave it as it was
     await tx.manualEnrollmentCharge.updateMany({ where: { ...key, cancelledAt: { not: null } }, data });
@@ -63,12 +64,27 @@ async function recordManualCharges(tx, { enrollmentIds, settings, addedBy = null
   }
 }
 
-/** A student moved to another course: the charge moves with them instead of being added twice */
+/**
+ * A student moved to another course: the charge moves with them instead of being added twice.
+ * An unpaid charge becomes the new course's amount; one the institute has paid keeps its amount.
+ */
 async function moveManualCharge(tx, { enrollmentId, studentId, fromCourseId, settings, addedBy }) {
   const stillThere = await tx.enrollment.count({ where: { studentId, batch: { courseId: fromCourseId } } });
   const old = stillThere
     ? null
     : await tx.manualEnrollmentCharge.findFirst({ where: { studentId, courseId: fromCourseId, cancelledAt: null } });
+  if (old?.receivedAt) {
+    const { batch: { course } } = await tx.enrollment.findUnique({
+      where: { enrollmentId },
+      select: { batch: { select: { course: { select: { courseId: true, courseName: true, durationWeeks: true } } } } },
+    });
+    const key = { studentId, courseId: course.courseId };
+    await tx.manualEnrollmentCharge.deleteMany({ where: { ...key, cancelledAt: { not: null } } });
+    // Already charged for the new course as well: both charges stand
+    if (await tx.manualEnrollmentCharge.count({ where: key })) return;
+    await tx.manualEnrollmentCharge.update({ where: { chargeId: old.chargeId }, data: course });
+    return;
+  }
   // With the charge switched off there is nothing to replace it with, so it stays
   if (old && settings?.isEnabled) await tx.manualEnrollmentCharge.delete({ where: { chargeId: old.chargeId } });
   await recordManualCharges(tx, { enrollmentIds: [enrollmentId], settings, addedBy, at: old?.createdAt });
