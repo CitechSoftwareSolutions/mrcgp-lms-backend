@@ -1,4 +1,5 @@
 const prisma = require("../config/db");
+const { recordManualCharges } = require("./manualCharge.repository");
 
 /** Staff batch pages show the online class link, which queries leave out by default (see config/db.js) */
 const WITH_LIVE_CLASS_URL = { liveClassUrl: false };
@@ -162,11 +163,14 @@ async function countBatchActiveEnrollments(batchId) {
 /**
  * Create a new enrollment record (assign student to batch)
  * @param {object} enrollmentData
+ * @param {{ settings: object|null, addedBy: number|null }} manualCharge records the LMS charge for it
  * @returns {Promise<object>}
  */
-async function createEnrollment(enrollmentData) {
-  return await prisma.enrollment.create({
-    data: enrollmentData,
+async function createEnrollment(enrollmentData, manualCharge) {
+  return await prisma.$transaction(async (tx) => {
+    const enrollment = await tx.enrollment.create({ data: enrollmentData });
+    await recordManualCharges(tx, { ...manualCharge, enrollmentIds: [enrollment.enrollmentId] });
+    return enrollment;
   });
 }
 

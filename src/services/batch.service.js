@@ -1,5 +1,6 @@
 const batchRepository = require("../repositories/batch.repository");
 const coursePriceService = require("./coursePrice.service");
+const lmsChargeService = require("./lmsCharge.service");
 const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams");
 const { parseWhatsappGroupUrl } = require("../utils/whatsappGroupUrl");
 const { parseLiveClassUrl } = require("../utils/liveClassUrl");
@@ -441,7 +442,7 @@ const ALLOWED_ENROLLMENT_STATUSES = ["ACTIVE", "SUSPENDED", "COMPLETED"];
  * @param {object} inputData
  * @returns {Promise<object>}
  */
-async function assignStudentToBatch(batchIdParam, inputData) {
+async function assignStudentToBatch(batchIdParam, inputData, requestingUser) {
   // 1. Validate batchIdParam
   if (
     batchIdParam === undefined ||
@@ -582,7 +583,7 @@ async function assignStudentToBatch(batchIdParam, inputData) {
     status: normalizedStatus,
     ...(normalizedTeam && { team: normalizedTeam }),
     ...priceSnapshot,
-  });
+  }, await lmsChargeService.forManual(requestingUser?.userId));
 
   // A student added to a batch that has a WhatsApp group is invited to it straight away
   if (batch.whatsappGroupUrl && student.user.email) {

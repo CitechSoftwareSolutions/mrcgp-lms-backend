@@ -1764,6 +1764,35 @@ model MockExamSittingAnswer {
 
 /// LMS charge settings. Every save adds a row, so who changed what stays on record;
 /// the newest row is the one in force.
+/// LMS charge for a student whom staff added to a course themselves. The student does not pay it:
+/// it is what the institute owes the LMS. Kept in its own table, with no relations, so it never
+/// travels with an enrollment to admins or managers, and survives the student being removed.
+model ManualEnrollmentCharge {
+  chargeId        Int       @id @default(autoincrement()) @map("charge_id")
+  studentId       Int       @map("student_id")
+  courseId        Int       @map("course_id")
+  studentCode     String    @map("student_code")
+  studentName     String    @map("student_name")
+  studentEmail    String    @map("student_email")
+  courseName      String    @map("course_name")
+  durationWeeks   Int       @map("duration_weeks")
+  /// The course fee when the student was added
+  fee             Decimal   @map("fee") @db.Decimal(10, 2)
+  currencyCode    String    @map("currency_code") @db.VarChar(3)
+  lmsChargeUsd    Decimal   @map("lms_charge_usd") @db.Decimal(10, 2)
+  lmsChargeRate   Decimal   @map("lms_charge_rate") @db.Decimal(12, 4)
+  lmsChargeAmount Decimal   @map("lms_charge_amount") @db.Decimal(10, 2)
+  /// The staff account that added the student
+  addedBy         Int?      @map("added_by")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  /// Set when the super admin cancels the charge (a student added by mistake)
+  cancelledAt     DateTime? @map("cancelled_at")
+
+  @@unique([studentId, courseId])
+  @@index([createdAt])
+  @@map("manual_enrollment_charges")
+}
+
 model LmsChargeSetting {
   settingId      Int      @id @default(autoincrement()) @map("setting_id")
   isEnabled      Boolean  @default(true) @map("is_enabled")

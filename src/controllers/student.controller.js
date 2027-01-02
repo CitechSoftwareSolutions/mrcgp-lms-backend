@@ -5,12 +5,10 @@ const { verifyToken } = require("../middleware/auth.middleware");
  * The registration route is open to everyone, so whether an administrator is behind a request
  * is read from the bearer token if one is sent (a bad or missing token simply means "not an admin").
  */
-function isAdminRequest(req) {
-  if (req.user) return req.user.role === "ADMIN";
-  const header = req.headers.authorization || "";
-  const [scheme, token] = header.split(" ");
-  if (!token || String(scheme).toLowerCase() !== "bearer") return false;
-  return verifyToken(token)?.role === "ADMIN";
+function findAdmin(req) {
+  const [scheme, token] = (req.headers.authorization || "").split(" ");
+  const user = req.user || (String(scheme).toLowerCase() === "bearer" ? verifyToken(token) : null);
+  return user?.role === "ADMIN" ? user : null;
 }
 
 /**
@@ -21,7 +19,8 @@ function isAdminRequest(req) {
  */
 async function registerStudent(req, res, next) {
   try {
-    const data = await studentService.registerStudent(req.body, { isAdmin: isAdminRequest(req) });
+    const admin = findAdmin(req);
+    const data = await studentService.registerStudent(req.body, { isAdmin: Boolean(admin), userId: admin?.userId });
 
     return res.status(201).json({
       success: true,
