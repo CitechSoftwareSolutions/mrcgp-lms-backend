@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const prisma = require("../config/db");
+const { recordManualCharges, moveManualCharge } = require("./manualCharge.repository");
 
 /**
  * Find user by unique email address
@@ -31,9 +32,10 @@ async function findStudentByCode(studentCode) {
  * @param {object} [params.enrollmentData]
  * @param {object} [params.paymentData] plan and installments to bill for the enrollment (needs enrollmentData);
  *   `waiver` settles it with a zero-value scholarship payment, `updateCoursePrice` makes its total the course's fee
+ * @param {{ settings: object|null, addedBy: number|null }} [params.manualCharge] set when staff add the student: records the LMS charge
  * @returns {Promise<{user: object, student: object, enrollment: object|null, installmentCount: number}>}
  */
-async function createStudentWithUser({ userData, studentData, enrollmentData, paymentData }) {
+async function createStudentWithUser({ userData, studentData, enrollmentData, paymentData, manualCharge }) {
   return await prisma.$transaction(
     async (tx) => {
       const user = await tx.user.create({
@@ -137,6 +139,14 @@ async function createStudentWithUser({ userData, studentData, enrollmentData, pa
             data: { price: paymentData.totalAmount },
           });
         }
+      }
+
+      if (enrollment && manualCharge) {
+        await recordManualCharges(tx, {
+          ...manualCharge,
+          enrollmentIds: [enrollment.enrollmentId],
+          fee: paymentData ? (paymentData.waiver ? 0 : paymentData.totalAmount) : undefined,
+        });
       }
 
       return { user, student, enrollment, installmentCount };
@@ -644,53 +654,57 @@ async function findEnrollment(studentId, batchId) {
  * @param {string} [params.status]
  * @returns {Promise<object>}
  */
-async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE", team, priceSnapshot }) {
-  return await prisma.enrollment.create({
-    data: {
-      studentId,
-      batchId,
-      accessStatus,
-      status,
-      ...(team && { team }),
-      ...(priceSnapshot || {}),
-    },
-    include: {
-      student: {
-        select: {
-          studentId: true,
-          studentCode: true,
-          user: {
-            select: {
-              userId: true,
-              fullName: true,
-              email: true,
-              phone: true,
-              status: true,
+async function createEnrollment({ studentId, batchId, accessStatus = "OPEN", status = "ACTIVE", team, priceSnapshot, manualCharge }) {
+  return await prisma.$transaction(async (tx) => {
+    const enrollment = await tx.enrollment.create({
+      data: {
+        studentId,
+        batchId,
+        accessStatus,
+        status,
+        ...(team && { team }),
+        ...(priceSnapshot || {}),
+      },
+      include: {
+        student: {
+          select: {
+            studentId: true,
+            studentCode: true,
+            user: {
+              select: {
+                userId: true,
+                fullName: true,
+                email: true,
+                phone: true,
+                status: true,
+              },
+            },
+          },
+        },
+        batch: {
+          select: {
+            batchId: true,
+            batchName: true,
+            startDate: true,
+            endDate: true,
+            capacity: true,
+            accessStatus: true,
+            status: true,
+            courseId: true,
+            course: {
+              select: {
+                courseId: true,
+                courseName: true,
+                durationWeeks: true,
+                status: true,
+              },
             },
           },
         },
       },
-      batch: {
-        select: {
-          batchId: true,
-          batchName: true,
-          startDate: true,
-          endDate: true,
-          capacity: true,
-          accessStatus: true,
-          status: true,
-          courseId: true,
-          course: {
-            select: {
-              courseId: true,
-              courseName: true,
-              durationWeeks: true,
-              status: true,
-            },
-          },
-        },
-      },
-    },
+    });
+    if (manualCharge) await recordManualCharges(tx, { ...manualCharge, enrollmentIds: [enrollment.enrollmentId] });
+    return enrollment;
   });
 }
 
@@ -723,7 +737,7 @@ async function findStudentsByIds(studentIds) {
  * @param {Array<object>} params.enrollmentsData
  * @returns {Promise<Array<object>>}
  */
-async function createBulkEnrollments({ enrollmentsData }) {
+async function createBulkEnrollments({ enrollmentsData, manualCharge }) {
   return await prisma.$transaction(
     async (tx) => {
       const createdList = await Promise.all(
@@ -748,6 +762,9 @@ async function createBulkEnrollments({ enrollmentsData }) {
           })
         )
       );
+      if (manualCharge) {
+        await recordManualCharges(tx, { ...manualCharge, enrollmentIds: createdList.map((e) => e.enrollmentId) });
+      }
       return createdList;
     },
     { maxWait: 10000, timeout: 20000 }
@@ -870,54 +887,60 @@ async function deleteEnrollment(studentId, batchId) {
  * @param {number} params.toBatchId
  * @returns {Promise<object>}
  */
-async function transferStudentBatch({ studentId, fromBatchId, toBatchId }) {
-  return await prisma.enrollment.update({
-    where: {
-      studentId_batchId: {
-        studentId,
-        batchId: fromBatchId,
+async function transferStudentBatch({ studentId, fromBatchId, toBatchId, manualCharge }) {
+  return await prisma.$transaction(async (tx) => {
+    const enrollment = await tx.enrollment.update({
+      where: {
+        studentId_batchId: {
+          studentId,
+          batchId: fromBatchId,
+        },
       },
-    },
-    data: {
-      batchId: toBatchId,
-    },
-    include: {
-      student: {
-        select: {
-          studentId: true,
-          studentCode: true,
-          user: {
-            select: {
-              userId: true,
-              fullName: true,
-              email: true,
-              phone: true,
-              status: true,
+      data: {
+        batchId: toBatchId,
+      },
+      include: {
+        student: {
+          select: {
+            studentId: true,
+            studentCode: true,
+            user: {
+              select: {
+                userId: true,
+                fullName: true,
+                email: true,
+                phone: true,
+                status: true,
+              },
+            },
+          },
+        },
+        batch: {
+          select: {
+            batchId: true,
+            batchName: true,
+            startDate: true,
+            endDate: true,
+            capacity: true,
+            accessStatus: true,
+            status: true,
+            courseId: true,
+            course: {
+              select: {
+                courseId: true,
+                courseName: true,
+                durationWeeks: true,
+                status: true,
+              },
             },
           },
         },
       },
-      batch: {
-        select: {
-          batchId: true,
-          batchName: true,
-          startDate: true,
-          endDate: true,
-          capacity: true,
-          accessStatus: true,
-          status: true,
-          courseId: true,
-          course: {
-            select: {
-              courseId: true,
-              courseName: true,
-              durationWeeks: true,
-              status: true,
-            },
-          },
-        },
-      },
-    },
+    });
+    if (manualCharge && enrollment.batch.courseId !== manualCharge.fromCourseId) {
+      await moveManualCharge(tx, { ...manualCharge, enrollmentId: enrollment.enrollmentId, studentId });
+    }
+    return enrollment;
   });
 }
 

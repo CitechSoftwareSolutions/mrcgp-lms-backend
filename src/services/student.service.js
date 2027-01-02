@@ -4,6 +4,7 @@ const prisma = require("../config/db");
 const studentRepository = require("../repositories/student.repository");
 const emailService = require("./email.service");
 const coursePriceService = require("./coursePrice.service");
+const lmsChargeService = require("./lmsCharge.service");
 const { createToken } = require("../middleware/auth.middleware");
 const { buildRegistrationPlan } = require("../utils/registrationPaymentPlan");
 
@@ -284,6 +285,7 @@ async function registerStudent(inputData, options = {}) {
     studentData,
     enrollmentData,
     paymentData,
+    manualCharge: options.isAdmin && enrollmentData ? await lmsChargeService.forManual(options.userId) : undefined,
   });
 
   if (paymentData) {
@@ -901,6 +903,7 @@ async function assignStudentToBatch(idParam, payload, requestingUser) {
     status,
     team,
     priceSnapshot,
+    manualCharge: await lmsChargeService.forManual(requestingUser?.userId),
   });
 
   return enrollment;
@@ -1012,7 +1015,10 @@ async function bulkAssignStudentsToBatch(payload, requestingUser) {
     ...priceSnapshot,
   }));
 
-  const createdEnrollments = await studentRepository.createBulkEnrollments({ enrollmentsData });
+  const createdEnrollments = await studentRepository.createBulkEnrollments({
+    enrollmentsData,
+    manualCharge: await lmsChargeService.forManual(requestingUser?.userId),
+  });
 
   return {
     batch: {
@@ -1258,6 +1264,10 @@ async function transferStudentBatch(idParam, payload, requestingUser) {
     studentId,
     fromBatchId,
     toBatchId,
+    manualCharge: {
+      ...(await lmsChargeService.forManual(requestingUser?.userId)),
+      fromCourseId: sourceEnrollment.batch?.courseId,
+    },
   });
 
   return {
